@@ -354,7 +354,20 @@ export {
   type RoutingDecision,
 } from './model-router';
 export { createProviderClient, GoogleModelClient, OpenAICompatibleModelClient } from './provider-clients';
-export { routeCliTier, type CliRouteDecision, type CliRouteRequest, type CliTier } from './cli-router';
+export {
+  AUTO_TIERS,
+  routeCliTier,
+  routeCliTierWithQuota,
+  type AutoTier,
+  type CliRouteDecision,
+  type CliRouteRequest,
+  type CliTier,
+  type QuotaInput,
+  type QuotaRouteDecision,
+  type QuotaRouteRequest,
+  type QuotaWindowInput,
+  type QuotaWindowView,
+} from './cli-router';
 export {
   buildPrReviewComment,
   buildPrReviewExternalContext,
