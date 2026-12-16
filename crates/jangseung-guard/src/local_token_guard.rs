@@ -396,55 +396,242 @@ fn is_identifier(name: &str) -> bool {
     name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// 한 명령을 읽는 동안의 셸 상태: 작업 폴더 후보와 이 명령에서 대입한 변수
+/// 한 낱말의 대입 변수를 풀어 들어가는 깊이 상한. 넘으면(서로 가리키는 대입 등) 걸린 것으로 본다
+const MAX_VAR_DEPTH: usize = 4;
+/// 한 변수의 값 후보, 한 낱말의 펼친 꼴 수의 상한. 넘으면 만들지 않고 걸린 것으로 본다
+const MAX_VALUES: usize = 256;
+/// 셸이 따로 아는 변수. 명령 안에서 대입해도 원래 뜻의 후보를 함께 둔다
+const SPECIAL_VARS: [&str; 4] = ["HOME", "PWD", "OLDPWD", "XDG_CACHE_HOME"];
+
+/// 한 명령을 읽는 동안의 셸 상태: 작업 폴더 후보와 이 명령에서 대입한 변수(값 후보. 비었으면 값을 모르는 대입)
 struct Shell<'a> {
     home: Option<&'a str>,
     bases: Vec<String>,
+    base_set: std::collections::HashSet<String>,
     vars: std::collections::HashMap<String, Vec<String>>,
     assignments: usize,
     zsh: bool,
 }
 
+impl Shell<'_> {
+    /// 이 명령에서 `name`에 값을 정한다(`None`: `read`·명령 치환처럼 값을 모르는 대입). 앞 값을 버리지 않고 후보를 더한다(조건·반복 안의 대입).
+    /// `NAME+=값`은 앞 값마다 덧붙인 꼴과 값만(물려받은 값이 비었을 때), 자기를 가리키는 값(`PATH=$PATH:x`)은 앞 값으로 푼 꼴을 더한다.
+    /// 상한을 넘거나 일의 양이 모자라면 `false`(걸린 것으로 본다)
+    fn assign(&mut self, name: &str, value: Option<&str>, append: bool, budget: &Budget) -> bool {
+        self.assignments += 1;
+        if self.assignments > MAX_ASSIGNMENTS {
+            return false;
+        }
+        let old = self.vars.get(name).cloned().unwrap_or_default();
+        let mut added: Vec<String> = Vec::new();
+        // 명령 치환의 출력은 모른다(받아들인 한계)
+        if let Some(value) = value.filter(|value| !value.contains("$(") && !value.contains('`')) {
+            let self_refs = var_refs(value).filter(|var| var.name == name).count();
+            if append {
+                for previous in &old {
+                    if !budget.spend(cost(previous) + cost(value)) {
+                        return false;
+                    }
+                    added.push(format!("{previous}{value}"));
+                }
+                added.push(value.to_owned());
+            } else if self_refs > 0 {
+                // 물려받은 값만 가리키면 값을 모른다
+                for previous in &old {
+                    if !budget.spend(cost(value) + self_refs as u64 * cost(previous)) {
+                        return false;
+                    }
+                    added.push(replace_var(value, name, previous));
+                }
+            } else {
+                added.push(value.to_owned());
+            }
+        }
+        let values = self.vars.entry(name.to_owned()).or_default();
+        for value in added {
+            if !budget.spend(cost(&value) + 64) {
+                return false;
+            }
+            if !values.contains(&value) {
+                values.push(value);
+            }
+        }
+        values.len() <= MAX_VALUES
+    }
+
+    /// 조각의 낱말에서 대입을 읽는다: `NAME=값`·`NAME+=값`(`export`·`declare`·`local` 뒤도), `for NAME in 목록`(목록 낱말이 값 후보),
+    /// `read NAME…`·`mapfile`·`readarray`·`printf -v NAME`(값을 모름). 상한을 넘으면 `false`
+    fn read_assignments(&mut self, tokens: &[&str], budget: &Budget) -> bool {
+        let folded: Vec<String> = tokens.iter().map(|token| fold_name(token)).collect();
+        if let (Some(keyword), Some(name)) = (folded.first(), tokens.get(1)) {
+            if matches!(keyword.as_str(), "for" | "select") && is_identifier(name) {
+                if tokens.get(2) == Some(&"in") {
+                    for value in &tokens[3..] {
+                        if !self.assign(name, Some(value), false, budget) {
+                            return false;
+                        }
+                    }
+                } else if !self.assign(name, None, false, budget) {
+                    return false;
+                }
+            }
+        }
+        for (at, token) in tokens.iter().enumerate() {
+            if let Some((name, value)) = token.split_once('=') {
+                let (name, append) = match name.strip_suffix('+') {
+                    Some(name) => (name, true),
+                    None => (name, false),
+                };
+                if is_identifier(name) && !self.assign(name, Some(value), append, budget) {
+                    return false;
+                }
+            }
+            let unknown: Vec<&str> = match folded[at].as_str() {
+                "read" | "mapfile" | "readarray" | "vared" => tokens[at + 1..].iter().copied().filter(|name| is_identifier(name)).collect(),
+                "printf" => tokens[at + 1..].windows(2).filter(|pair| pair[0] == "-v").map(|pair| pair[1]).collect(),
+                _ => Vec::new(),
+            };
+            for name in unknown {
+                if !self.assign(name, None, false, budget) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// 낱말 안의 변수 자리(`$NAME`, `${NAME}`, `${NAME<연산자>값}`)
+struct VarRef<'t> {
+    start: usize,
+    end: usize,
+    /// 이름(`${!X}`·`${#X}`처럼 이름 앞에 연산자가 오면 빈 이름)
+    name: &'t str,
+    /// `${NAME<연산자>값}`의 연산자 뒤 글(`:-` `-` `:=` `=` `:+` `+` `:?` `?` `#` `%` `/` `^` `,` `@` `!`를 지운 것). 연산자가 없으면 `None`
+    operand: Option<&'t str>,
+}
+
+/// `${` 뒤에서 짝이 맞는 `}`의 자리(안에 든 `${…}`·`{…}`를 센다). 닫히지 않으면 `None`
+fn brace_close(inner: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, c) in inner.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => return Some(at),
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 낱말 안의 변수 자리들. 닫히지 않은 `${`는 낱말 끝까지다
+fn var_refs(text: &str) -> impl Iterator<Item = VarRef<'_>> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(offset) = text[at..].find('$') {
+            let start = at + offset;
+            let after = &text[start + 1..];
+            if let Some(inner_all) = after.strip_prefix('{') {
+                let close = brace_close(inner_all);
+                let inner = &inner_all[..close.unwrap_or(inner_all.len())];
+                let end = start + 2 + close.map_or(inner_all.len(), |close| close + 1);
+                let name_end = inner.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(inner.len());
+                let rest = &inner[name_end..];
+                at = end;
+                return Some(VarRef { start, end, name: &inner[..name_end], operand: (!rest.is_empty()).then(|| rest.trim_start_matches([':', '-', '=', '+', '?', '#', '%', '/', '^', ',', '@', '!'])) });
+            }
+            let name_end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
+            if name_end > 0 {
+                at = start + 1 + name_end;
+                return Some(VarRef { start, end: at, name: &after[..name_end], operand: None });
+            }
+            at = start + 1;
+        }
+        None
+    })
+}
+
+/// `text` 안의 `name` 자리를 모두 `with`로 바꾼 꼴
+fn replace_var(text: &str, name: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len() + with.len());
+    let mut at = 0;
+    for var in var_refs(text).filter(|var| var.name == name) {
+        out.push_str(&text[at..var.start]);
+        out.push_str(with);
+        at = var.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// 낱말을 `=`·`:`에서 자른 조각(`PATH=~/a:~/b`의 `~`도 bash가 펼친다). `${…}` 안에서는 자르지 않고, 닫히지 않은 `${` 뒤로는 자르지 않는다
+fn split_pieces(word: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut depth = 0usize;
+    let mut from = 0;
+    let mut previous = '\0';
+    for (at, c) in word.char_indices() {
+        match c {
+            '{' if previous == '$' || depth > 0 => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            '=' | ':' if depth == 0 => {
+                pieces.push(&word[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+        previous = c;
+    }
+    pieces.push(&word[from..]);
+    pieces.retain(|piece| !piece.is_empty());
+    pieces
+}
+
 /// 셸 명령의 낱말을 본다. 명령을 단순 명령 조각으로 나누고(bash: `;` `|` `&` `(` `)` 줄바꿈, zsh: 낱말 안의 `( ) | < >`는 글로브라 `;` `&` 줄바꿈만),
-/// 조각의 낱말(빈칸, bash는 `<` `>` `=`도)마다
+/// 조각의 낱말(빈칸, bash는 `<` `>`도)과 그 낱말을 `=`·`:`에서 자른 조각(추가 후보) 모두에서
 /// - 토큰 파일이나 홈 아래의 그 윗폴더(`~/.cache`, `~/.cache/jangseung` 등)로 풀리면 걸린다
 /// - 홈이나 그 위(`~`, `/`)로 풀리면 조각에 찾는·묶는 프로그램이 있을 때만 걸린다(`cd ~`·`ls ~`는 지난다)
 /// - 글로브(`*` `?` `[` `{`, 변수, zsh의 묶음)는 펼친 꼴이 토큰 파일과 맞으면 걸리고, 윗폴더와 맞으면 찾는 프로그램이 있을 때만 걸린다
 ///
-/// 상대 낱말은 작업 폴더와, 앞서 나온 `cd`·`pushd`의 대상 **모두**에 붙여 본다(어느 `cd`가 실제로 돌았는지 모르므로 넓게)
+/// 상대 낱말은 작업 폴더와, 앞서 나온 `cd`·`pushd`의 대상 **모두**에 붙여 본다(어느 `cd`가 실제로 돌았는지 모르므로 넓게).
+/// 후보는 만들기 전에 일의 양에서 치르고, 상한(`MAX_BASES`·`MAX_VALUES`)을 넘으면 만들지 않고 걸린 것으로 본다
 fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, view: &TargetView, zsh: bool) -> bool {
-    let mut shell = Shell { home: targets.home.as_deref(), bases: cwd.map(str::to_owned).into_iter().collect(), vars: std::collections::HashMap::new(), assignments: 0, zsh };
+    let bases: Vec<String> = cwd.map(str::to_owned).into_iter().collect();
+    let mut shell = Shell { home: targets.home.as_deref(), base_set: bases.iter().cloned().collect(), bases, vars: std::collections::HashMap::new(), assignments: 0, zsh };
     // 같은 낱말을 같은 셸 상태에서 두 번 보지 않는다(긴 heredoc의 같은 낱말)
     let mut seen: std::collections::HashSet<(&str, bool)> = std::collections::HashSet::new();
     let segment_split = |c: char| if zsh { matches!(c, ';' | '&' | '\n' | '\r') } else { matches!(c, ';' | '|' | '&' | '(' | ')' | '\n' | '\r') };
-    // `=`와 `:` 뒤의 `~`도 bash가 펼친다(`PATH=~/a:~/b`). `:`에서 나눠도 다른 낱말은 더 짧아질 뿐이다
-    let word_split = |c: char| if zsh { c.is_whitespace() || matches!(c, '=' | ':') } else { c.is_whitespace() || matches!(c, '<' | '>' | '=' | ':') };
+    let word_split = |c: char| c.is_whitespace() || (!zsh && matches!(c, '<' | '>'));
     for segment in plain.split(segment_split) {
         if !view.budget.spend(cost(segment)) {
             return true;
         }
-        // 변수 대입(`NAME=값`, `export NAME=값`). 값은 뒤의 낱말에서 `$NAME`을 풀 때 쓴다
-        for token in segment.split_whitespace() {
-            if let Some((name, value)) = token.split_once('=') {
-                if is_identifier(name) {
-                    shell.assignments += 1;
-                    if shell.assignments > MAX_ASSIGNMENTS {
-                        return true;
-                    }
-                    shell.vars.entry(name.to_owned()).or_default().push(value.to_owned());
-                    seen.clear();
-                }
-            }
+        // 변수 대입. 값은 뒤의 낱말에서 `$NAME`을 풀 때 쓴다
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let assigned = shell.assignments;
+        if !shell.read_assignments(&tokens, view.budget) {
+            return true;
+        }
+        if shell.assignments != assigned {
+            seen.clear();
         }
         let words: Vec<&str> = segment.split(word_split).filter(|word| !word.is_empty()).collect();
-        let recursive = words.iter().any(|word| is_recursive_program(word));
+        // 자르지 않은 낱말과 자른 조각을 모두 본다(센 쪽을 쓴다)
+        let mut all: Vec<&str> = words.clone();
+        for word in &words {
+            if word.contains(['=', ':']) {
+                all.extend(split_pieces(word).into_iter().filter(|piece| piece.len() < word.len()));
+            }
+        }
+        let recursive = all.iter().any(|word| is_recursive_program(word));
         if recursive {
             // 경로를 주지 않은 찾기는 작업 폴더를 읽는다
             if shell.bases.is_empty() || shell.bases.iter().any(|base| view.classify(base).is_some()) {
                 return true;
             }
         }
-        for word in &words {
+        for word in &all {
             if !seen.insert((word, recursive)) {
                 continue;
             }
@@ -458,23 +645,33 @@ fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, 
             }
             let target = words[at + 1..].iter().find(|next| !next.starts_with('-') || **next == "-");
             let next: Vec<String> = match target {
-                None => shell.home.map(str::to_owned).into_iter().collect(),
+                // `cd`만 쓰면 `$HOME`으로 간다(명령 안에서 바꾼 `HOME`도)
+                None => match resolve_word("~", &shell, view) {
+                    Some(next) => next,
+                    None => return true,
+                },
                 Some(&"-") => Vec::new(),
-                Some(target) => resolve_word(target, &shell, 0),
+                Some(target) => match resolve_word(target, &shell, view) {
+                    Some(next) => next,
+                    None => return true,
+                },
             };
             for base in next {
+                if !view.budget.spend(cost(&base) + 64) {
+                    return true;
+                }
                 if is_glob(&base, zsh) {
                     // 펼친 꼴을 따라가지는 못한다. 토큰이나 홈 아래 윗폴더와 맞으면 걸린 것으로 본다
                     if matches!(view.glob_reach(&base, zsh), Some(Reach::File | Reach::Low)) {
                         return true;
                     }
-                } else if !shell.bases.contains(&base) {
+                } else if shell.base_set.insert(base.clone()) {
                     shell.bases.push(base);
+                    if shell.bases.len() > MAX_BASES {
+                        return true;
+                    }
                     seen.clear();
                 }
-            }
-            if shell.bases.len() > MAX_BASES {
-                return true;
             }
         }
     }
@@ -483,14 +680,14 @@ fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, 
 
 /// 낱말의 앞머리
 enum Lead<'w> {
-    /// 앞머리를 펼치지 않는 낱말(`~`·`~/…`·`$HOME`은 `absolute`가 펼친다)
+    /// 앞머리를 펼치지 않는 낱말(`~`·`~/…`은 `absolute`가 펼친다)
     Plain,
     /// `~+`: 작업 폴더
     Pwd(&'w str),
     /// `~이름`: 그 계정의 홈(자기 계정이면 홈), zsh의 이름 붙은 폴더
     Named(&'w str),
-    /// `$NAME`·`${NAME…}`와 나머지
-    Var(&'w str, &'w str),
+    /// `$NAME`·`${NAME…}`: 이름, `${NAME<연산자>값}`의 값, 나머지
+    Var(&'w str, Option<&'w str>, &'w str),
 }
 
 fn leading(word: &str) -> Lead<'_> {
@@ -501,26 +698,17 @@ fn leading(word: &str) -> Lead<'_> {
     }
     if let Some(rest) = word.strip_prefix("~-") {
         if rest.is_empty() || rest.starts_with('/') {
-            return Lead::Var("OLDPWD", rest);
+            return Lead::Var("OLDPWD", None, rest);
         }
     }
     if let Some(after) = word.strip_prefix('~') {
         let end = after.find('/').unwrap_or(after.len());
         return if end == 0 { Lead::Plain } else { Lead::Named(&after[end..]) };
     }
-    if let Some(after) = word.strip_prefix("${") {
-        let Some(end) = after.find('}') else { return Lead::Plain };
-        let inner = &after[..end];
-        let name_end = inner.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(inner.len());
-        return Lead::Var(&inner[..name_end], &after[end + 1..]);
+    match var_refs(word).next() {
+        Some(var) if var.start == 0 && (!var.name.is_empty() || var.operand.is_some()) => Lead::Var(var.name, var.operand, &word[var.end..]),
+        _ => Lead::Plain,
     }
-    if let Some(after) = word.strip_prefix('$') {
-        let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
-        if end > 0 {
-            return Lead::Var(&after[..end], &after[end..]);
-        }
-    }
-    Lead::Plain
 }
 
 /// 모르는 뿌리 뒤의 나머지: 어느 폴더 아래든(`/**`) 그 꼬리가 오는 꼴
@@ -531,35 +719,104 @@ fn anywhere(rest: &str) -> Vec<String> {
     vec![if rest.starts_with('/') { format!("/**{rest}") } else { format!("/**/*{rest}") }]
 }
 
-/// 낱말이 가리킬 수 있는 절대 경로들(글로브일 수 있다)
+/// 이 명령에서 대입한 변수를 낱말 어디에 있든 값 후보로 바꾼 꼴들. 값으로 바꾼 꼴을 다시 풀어(고정점) 깊이 상한까지 들어가고,
+/// 바꾼 자리마다 어느 폴더 아래든 그 꼬리(`/**/꼬리`)도 둔다(조건·함수·하위 셸 안의 대입처럼 읽지 못한 값이 있을 수 있다).
+/// `${NAME<연산자>값}`의 값도 후보다. 깊이·개수 상한을 넘거나 일의 양이 모자라면 `None`(걸린 것으로 본다)
+fn expand_assigned(word: &str, shell: &Shell, budget: &Budget) -> Option<Vec<String>> {
+    // 명령 안에서 바꾼 `HOME`은 `~`도 바꾼다
+    let start = match word.strip_prefix('~') {
+        Some(rest) if shell.vars.contains_key("HOME") && (rest.is_empty() || rest.starts_with('/')) => format!("$HOME{rest}"),
+        _ => word.to_owned(),
+    };
+    if shell.vars.is_empty() || !start.contains('$') {
+        return Some(vec![start]);
+    }
+    let mut done: Vec<String> = Vec::new();
+    let mut todo: Vec<(String, usize)> = vec![(start, 0)];
+    while let Some((form, depth)) = todo.pop() {
+        let Some(var) = var_refs(&form).find(|var| shell.vars.contains_key(var.name)) else {
+            done.push(form);
+            continue;
+        };
+        if depth >= MAX_VAR_DEPTH {
+            return None;
+        }
+        let values = &shell.vars[var.name];
+        if !budget.spend((values.len() as u64 + 2) * (cost(&form) + 64)) {
+            return None;
+        }
+        let (prefix, suffix) = (&form[..var.start], &form[var.end..]);
+        for value in values {
+            todo.push((format!("{prefix}{value}{suffix}"), depth + 1));
+        }
+        if let Some(operand) = var.operand.filter(|operand| !operand.is_empty()) {
+            todo.push((format!("{prefix}{operand}{suffix}"), depth + 1));
+        }
+        done.extend(anywhere(suffix));
+        if SPECIAL_VARS.contains(&var.name) {
+            // 셸이 아는 원래 뜻(`$HOME`은 홈)도 후보다. 이 꼴은 더 풀지 않는다
+            done.push(form.clone());
+        }
+        if done.len() + todo.len() > MAX_VALUES {
+            return None;
+        }
+    }
+    Some(done)
+}
+
+/// 낱말이 가리킬 수 있는 절대 경로들(글로브일 수 있다). `None`은 상한을 넘었거나 끝까지 풀지 못한 것(걸린 것으로 본다)
+/// - 이 명령에서 대입한 변수는 먼저 값 후보로 바꾼다(`expand_assigned`)
 /// - 절대·`~`·`$HOME` 낱말은 하나, 상대 낱말은 작업 폴더 후보마다 하나. `~+`·`$PWD`·`$OLDPWD`·`~-`도 후보마다
 /// - `~이름`은 홈 아래와, 어느 폴더 아래든 그 꼬리(`/**/꼬리`)
-/// - 이 명령에서 대입한 변수는 그 값으로(한 겹), `$XDG_CACHE_HOME`은 `~/.cache`로
-/// - 모르는 변수로 시작하면 어느 폴더 아래든 그 꼬리(`/**/꼬리`). 변수만 있는 낱말은 보지 않는다(`cd $PWD`·`ls $TMPDIR`·`grep -r x $SRC_DIR`)
-fn resolve_word(word: &str, shell: &Shell, depth: usize) -> Vec<String> {
+/// - `$XDG_CACHE_HOME`은 `~/.cache`로, 물려받은 변수로 시작하면 어느 폴더 아래든 그 꼬리. 변수만 있는 낱말은 보지 않는다(`cd $PWD`·`grep -r x $SRC_DIR`)
+/// - `${NAME<연산자>값}`은 그 값과 나머지를 이은 꼴도 본다(`${X:-~/.cache}/…`)
+///
+/// 후보 수(펼친 꼴 수 × 작업 폴더 후보 수)가 상한을 넘으면 만들지 않는다
+fn resolve_word(word: &str, shell: &Shell, view: &TargetView) -> Option<Vec<String>> {
+    let forms = expand_assigned(word, shell, view.budget)?;
+    if forms.len().saturating_mul(shell.bases.len().max(1)) > MAX_BASES {
+        return None;
+    }
+    let mut out = Vec::new();
+    for form in &forms {
+        if !view.budget.spend((shell.bases.len() as u64 + 2) * (cost(form) + 64)) {
+            return None;
+        }
+        resolve_form(form, shell, 0, &mut out)?;
+    }
+    Some(out)
+}
+
+/// 대입 변수를 풀어 낸 한 꼴의 후보들. `${…}`의 값 안의 `${…}`를 따라 깊이 상한까지 들어간다
+fn resolve_form(word: &str, shell: &Shell, depth: usize, out: &mut Vec<String>) -> Option<()> {
+    if depth > MAX_VAR_DEPTH {
+        return None;
+    }
     let home = shell.home;
-    let on_bases = |rest: &str| -> Vec<String> { shell.bases.iter().map(|base| node_path::normalize(&format!("{base}{rest}"))).collect() };
+    let on_bases = |rest: &str, out: &mut Vec<String>| out.extend(shell.bases.iter().map(|base| node_path::normalize(&format!("{base}{rest}"))));
     match leading(word) {
         Lead::Plain => match absolute(word, None, home) {
-            Some(full) => vec![full],
-            None => shell.bases.iter().filter_map(|base| absolute(word, Some(base), home)).collect(),
+            Some(full) => out.push(full),
+            None => out.extend(shell.bases.iter().filter_map(|base| absolute(word, Some(base), home))),
         },
-        Lead::Pwd(rest) => on_bases(rest),
+        Lead::Pwd(rest) => on_bases(rest, out),
         Lead::Named(rest) => {
-            let mut out: Vec<String> = home.map(|home| node_path::normalize(&format!("{home}{rest}"))).into_iter().collect();
+            out.extend(home.map(|home| node_path::normalize(&format!("{home}{rest}"))));
             out.extend(anywhere(rest));
-            out
         }
-        Lead::Var(name, rest) => match name {
-            "HOME" => home.map(|home| node_path::normalize(&format!("{home}{rest}"))).into_iter().collect(),
-            "PWD" | "OLDPWD" => on_bases(rest),
-            "XDG_CACHE_HOME" => home.map(|home| node_path::normalize(&format!("{home}/.cache{rest}"))).into_iter().collect(),
-            _ => match shell.vars.get(name) {
-                Some(values) if depth == 0 => values.iter().flat_map(|value| resolve_word(&format!("{value}{rest}"), shell, depth + 1)).collect(),
-                _ => anywhere(rest),
-            },
-        },
+        Lead::Var(name, operand, rest) => {
+            match name {
+                "HOME" => out.extend(home.map(|home| node_path::normalize(&format!("{home}{rest}")))),
+                "PWD" | "OLDPWD" => on_bases(rest, out),
+                "XDG_CACHE_HOME" => out.extend(home.map(|home| node_path::normalize(&format!("{home}/.cache{rest}")))),
+                _ => out.extend(anywhere(rest)),
+            }
+            if let Some(operand) = operand.filter(|operand| !operand.is_empty()) {
+                resolve_form(&format!("{operand}{rest}"), shell, depth + 1, out)?;
+            }
+        }
     }
+    Some(())
 }
 
 /// 글로브인가(펼친 뒤의 꼴로 본다). zsh로 읽을 때는 `( ) | < > ^ # ~`도 글로브 글자다
@@ -569,7 +826,8 @@ fn is_glob(full: &str, zsh: bool) -> bool {
 
 /// 글로브인지는 `~`·`$HOME`을 펼친 뒤의 꼴로 정한다(`ls $HOME/.cache`와 `ls ~/.cache`가 같게)
 fn word_reaches(word: &str, shell: &Shell, recursive: bool, view: &TargetView) -> bool {
-    resolve_word(word, shell, 0).iter().any(|full| {
+    let Some(candidates) = resolve_word(word, shell, view) else { return true };
+    candidates.iter().any(|full| {
         if !view.budget.spend(cost(full) + 64) {
             return true;
         }

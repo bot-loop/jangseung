@@ -157,12 +157,22 @@ fn zsh로_읽은_꼴은_낱말_안의_묶음만_남긴다() {
 #[test]
 fn 낱말의_앞머리() {
     assert!(matches!(leading("~+/x"), Lead::Pwd("/x")));
-    assert!(matches!(leading("~-"), Lead::Var("OLDPWD", "")));
+    assert!(matches!(leading("~-"), Lead::Var("OLDPWD", None, "")));
     assert!(matches!(leading("~me/.cache"), Lead::Named("/.cache")));
     assert!(matches!(leading("~/x"), Lead::Plain));
-    assert!(matches!(leading("${C:-x}/a"), Lead::Var("C", "/a")));
-    assert!(matches!(leading("$C/a"), Lead::Var("C", "/a")));
+    assert!(matches!(leading("${C:-x}/a"), Lead::Var("C", Some("x"), "/a")));
+    assert!(matches!(leading("${C:-${D}/y}/a"), Lead::Var("C", Some("${D}/y"), "/a")));
+    assert!(matches!(leading("${C}/a"), Lead::Var("C", None, "/a")));
+    assert!(matches!(leading("${!C}"), Lead::Var("", Some("C"), "")));
+    // 닫히지 않은 `${`는 낱말 끝까지다
+    assert!(matches!(leading("${C:-~/x"), Lead::Var("C", Some("~/x"), "")));
+    assert!(matches!(leading("$C/a"), Lead::Var("C", None, "/a")));
     assert!(matches!(leading("$/a"), Lead::Plain));
+    // `=`·`:` 조각은 `${…}` 안과 닫히지 않은 `${` 뒤에서 자르지 않는다
+    assert_eq!(split_pieces("PATH=~/a:~/b"), ["PATH", "~/a", "~/b"]);
+    assert_eq!(split_pieces("${X:-~/.cache}/a:b"), ["${X:-~/.cache}/a", "b"]);
+    assert_eq!(split_pieces("a=${X:-b:c"), ["a", "${X:-b:c"]);
+    assert_eq!(replace_var("$A:${A}/x:${AB}", "A", "v"), "v:v/x:${AB}");
     assert_eq!(anywhere("/.cache/x"), ["/**/.cache/x"]);
     assert!(anywhere("/").is_empty());
 }
@@ -236,4 +246,54 @@ fn 일의_양을_다_쓰면_평범한_명령도_막는다() {
 fn ansi_c_따옴표를_푼다() {
     assert_eq!(ansi_c_decoded("a $'\\x6c\\157c\\u0061l' b").as_deref(), Some("a local b"));
     assert_eq!(ansi_c_decoded("no quotes"), None);
+}
+
+/// 대입 값 여럿 × 상대 `cd` 여럿: 후보를 만들기 전에 곱을 보고 막는다(고치기 전에는 255 × 16에 3초, 상한은 다 만든 뒤에 봤다)
+#[test]
+fn cd_후보와_대입_값의_곱은_만들기_전에_막는다() {
+    let targets = local_token_targets(Some(HOME), None);
+    let run = |command: &str| -> (bool, u64) {
+        let value = input("Bash", &format!(r#"{{"command":{}}}"#, crate::js::json_quote(command)), Some("/w/p"));
+        let budget = Budget::new(WORK_BUDGET);
+        let hit = judge(&value, &targets, &no_links, &budget) || budget.exhausted();
+        (hit, WORK_BUDGET - budget.0.get())
+    };
+    let values = (0..255).map(|i| format!("D=d{i}")).collect::<Vec<_>>().join("; ");
+    let (hit, used) = run(&format!("{values}; {}; ls x", ["cd $D"; 16].join("; ")));
+    println!("[측정] 대입 255 × cd 16: {} / 일의 양 {used}", if hit { "막음" } else { "지남" });
+    assert!(hit);
+    // 상한을 다 써서 막은 것이 아니라 곱을 보고 일찍 멈췄다
+    assert!(used < WORK_BUDGET / 20, "{used}");
+    // 대입 값이 몇 개뿐이면 지난다
+    assert!(!run("D=src; cd $D && cd lib && ls").0);
+    // 서로 가리키는 대입은 깊이 상한에서 막는다
+    assert!(run("A=$B; B=$A; cat $A/x").0);
+    // 자기를 가리키는 대입(`PATH=$PATH:…`)은 앞 값으로 풀어 지난다
+    assert!(!run("export PATH=$PATH:/opt/bin && PATH=$PATH:/x make").0);
+}
+
+/// 후보는 만들기 전에 값을 치르고, 곱이 상한을 넘으면 만들지 않는다(`resolve_word`를 바로 부른다)
+#[test]
+fn 후보는_만들기_전에_치르고_곱이_넘으면_만들지_않는다() {
+    let targets = local_token_targets(Some(HOME), None);
+    let bases: Vec<String> = (0..200).map(|i| format!("/w/{i}")).collect();
+    let shell = |vars: &[(&str, &[&str])]| Shell {
+        home: Some(HOME),
+        base_set: bases.iter().cloned().collect(),
+        bases: bases.clone(),
+        vars: vars.iter().map(|(name, values)| ((*name).to_owned(), values.iter().map(|value| (*value).to_owned()).collect())).collect(),
+        assignments: 0,
+        zsh: false,
+    };
+    let full = Budget::new(WORK_BUDGET);
+    let view = TargetView::new(&targets, &no_links, &full);
+    // 값 하나 × 후보 200: 만든다
+    assert_eq!(resolve_word("$D", &shell(&[("D", &["x"])]), &view).map(|out| out.len()), Some(200));
+    // 값 둘 × 후보 200 = 400 > 상한: 만들지 않는다
+    assert!(resolve_word("$D", &shell(&[("D", &["x", "y"])]), &view).is_none());
+    // 일의 양이 후보를 만들 만큼 남지 않았으면 만들지 않고, 남은 일을 다 쓴 것으로 둔다
+    let small = Budget::new(5_000);
+    let view = TargetView::new(&targets, &no_links, &small);
+    assert!(resolve_word("x", &shell(&[]), &view).is_none());
+    assert!(small.exhausted());
 }
