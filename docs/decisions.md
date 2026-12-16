@@ -18708,7 +18708,7 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
        - 763dbbd6에서 `cd $X/*/*; cat l*`, `cd $X/*; cat l*/l*`가 지났다. f81ceb37에서는 `cd $X/*`가 넓힌 글로브로 막혀, 같은 꼴과 일상 `cd $BUILD/*; ls`가 모두 막혔다.
        - 변수만 있는 `cd $X; cat l*/l*`는 두 커밋 모두에서 지났다. 대상이 아무 후보로도 풀리지 않아 작업 폴더가 그대로였다.
        - `cat local-token`·`cat launch/local-token` 꼴은 두 커밋 모두 이름 바늘이 잡았다.
-    - 고침(싼 쪽): `cd`·`pushd` 대상이 아는 자리로 하나도 풀리지 않으면 그 뒤 작업 폴더를 "모름"으로 표시한다. 대상이 변수만이거나, 근거 없는 넓힌 후보뿐인 경우다(`cd -`는 빼고). 옛 후보는 그대로 둔다.
+    - 고침(싼 쪽): `cd`·`pushd` 대상(`cd -`는 빼고)의 후보 가운데 작업 폴더 후보에 넣지 못하는 것이 하나라도 있으면, 또는 후보가 없으면(변수만) 그 뒤 작업 폴더를 "모름"으로 표시한다. 넣지 못하는 것은 글로브와 넓힌 후보이고, 근거가 있든 없든 같다. 이미 후보에 있어 더하지 않은 것은 세지 않는다. 옛 후보는 그대로 둔다. 처음(12d875f2)에는 근거 없는 넓힌 후보만 모름으로 세웠다(아래 "12d875f2 보안 검토").
     - 모름인 동안, 뒤의 상대 낱말(`~+`·`$PWD` 포함)에는 넓힌 후보 `/**/낱말`을 하나 더 둔다. 넓힌 후보이므로 근거 확인이 그대로 걸린다.
       - 막는 것: `cat l*`, `cat l*/l*`, `cd launch`.
       - 지나는 것: `ls`, `ls *`, `npm test`, `cat src/a.ts`.
@@ -18722,3 +18722,11 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
     - 변이: 모름 표시를 빼면 새 막음 사례 셋과 단위 시험이 실패한다.
     - 새 거짓 양성(napi로 확인): 변수로 옮긴 폴더에서 토큰 파일 이름과 맞는 글로브를 쓰는 꼴(`cd $DIR && ls l*`).
     - 지나는 것: `cd $X/* && cat launch*`(폴더에만 맞는 글로브는 재귀 프로그램일 때만 막는다), `cd $DIR && npm run build && ls dist`, `cd $PROJECT_ROOT && git status`, `cd $X; cat *`, `cd $TMPDIR && tar xzf a.tgz`, `cd "$(git rev-parse --show-toplevel)" && cat package.json`.
+    - **12d875f2 보안 검토**(지적 둘, 뿌리 하나): 글로브 후보(`is_glob`인데 `glob_reach`가 막지 않은 것)와 근거 있는 넓힌 후보도 작업 폴더 후보에 넣지 않으면서 모름을 세우지 않았다.
+      - f81ceb37과 12d875f2 모두에서 지났다(기존 결함): `cd <ROOT>/h*; cat .c*/j*/l*/l*`(글로브로 홈에 들어감), `cd ~/D*; cat ../.c*/j*/l*/l*`, `cd $X/launch/zzz; cat ../l*`.
+      - 이름 바늘 꼴(`cat .cache/jangseung/launch/local-token`)과 `cd ~/*; cat l*/l*`(`cd` 글로브가 `~/.cache`와 맞아 그 자리에서 막힘)은 두 커밋 모두 막았다.
+      - 고침: 위 "고침"대로, 넣지 못한 후보가 하나라도 있으면 모름이다.
+      - 사례표 171개(막음 115·허용 56, 한계 고정 2). 막음 6개를 더했다(위 셋, 이름 바늘 둘, `cd ~/*; cat l*/l*`). 지남 3개를 더했다(`cd src/*; ls`, `cd packages/*/ && npm test`, `cd ~/D*; cat notes.txt`). 고치기 전(12d875f2) 판정에서 글로브 셋이 "지남"이었다.
+      - 변이: 조건을 옛 것("근거 없는 넓힌 후보만")으로 되돌리면 새 막음 사례 셋과 단위 시험이 실패한다.
+      - 새 거짓 양성(napi로 확인): 글로브로 옮긴 폴더에서 토큰 파일 이름과 맞는 글로브(`cd packages/*; cat l*`, `cd packages/*; ls l*`). 지나는 것: `cd src/*; ls`, `cd packages/*/ && npm test`, `cd ~/D*; cat notes.txt`, `cd node_modules/@types/*; cat index.d.ts`, `cd apps/* && cat launch.json`, `cd packages/* && ls lib`, `cd build-*/ && ls -la`, `cd ~/Desktop/proj*; git status`.
+      - 글로브로 옮긴 폴더에서의 재귀 찾기(`cd packages/* && grep -r x .`)는 지난다. 모르는 폴더의 재귀 찾기와 같은 한계다.

@@ -337,10 +337,10 @@ fn 넓힌_후보는_꼬리에_근거가_있을_때만_쓴다() {
 fn 모르는_자리로_cd한_뒤의_상대_낱말은_넓힌_후보로도_본다() {
     let targets = local_token_targets(Some(HOME), None);
     let hit = |command: &str| reaches_local_token_with(&input("Bash", &format!(r#"{{"command":{}}}"#, crate::js::json_quote(command)), Some("/w/p")), &targets, &no_links);
-    for command in ["cd $X/*/*; cat l*", "cd $X/*; cat l*/l*", "cd $X; cat l*/l*", "cd $X/*; cd launch", "cd $X; cat ~+/l*/l*"] {
+    for command in ["cd $X/*/*; cat l*", "cd $X/*; cat l*/l*", "cd $X; cat l*/l*", "cd $X/*; cd launch", "cd $X; cat ~+/l*/l*", "cd /u/m*; cat .c*/j*/l*/l*", "cd ~/D*; cat ../.c*/j*/l*/l*", "cd $X/launch/zzz; cat ../l*"] {
         assert!(hit(command), "{command}");
     }
-    for command in ["cd $BUILD/*; ls", "cd $DIR/* && npm test", "cd $X/*; cat src/a.ts", "cd $BUILD/* && grep -r foo .", "cd $X; ls *", "cd -; cat l*/l*", "cat l*/l*"] {
+    for command in ["cd $BUILD/*; ls", "cd $DIR/* && npm test", "cd $X/*; cat src/a.ts", "cd $BUILD/* && grep -r foo .", "cd $X; ls *", "cd -; cat l*/l*", "cat l*/l*", "cd src/*; ls", "cd ~/D*; cat notes.txt"] {
         assert!(!hit(command), "{command}");
     }
 }

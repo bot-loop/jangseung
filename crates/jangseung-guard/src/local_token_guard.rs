@@ -659,8 +659,8 @@ fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, 
                     None => return true,
                 },
             };
-            // 대상이 아는 자리로 하나도 풀리지 않으면(변수만, 근거 없는 넓힌 후보만) 그 뒤 작업 폴더를 모른다
-            if moved && (next.is_empty() || next.iter().any(|(base, widened)| *widened && !view.tail_evidence(base, zsh))) && !shell.unknown_base {
+            // 작업 폴더 후보에 넣지 못하는 후보(글로브, 넓힌 후보: 근거와 상관없이)가 하나라도 있거나 후보가 없으면(변수만) 그 뒤 작업 폴더를 모른다
+            if moved && (next.is_empty() || next.iter().any(|(base, widened)| *widened || is_glob(base, zsh))) && !shell.unknown_base {
                 shell.unknown_base = true;
                 seen.clear();
             }
