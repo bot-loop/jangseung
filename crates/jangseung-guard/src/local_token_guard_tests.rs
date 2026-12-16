@@ -118,18 +118,96 @@ fn 쓰는_글의_본문과_글을_찾는_무늬는_보지_않고_파일_무늬�
     assert!(!hit(&input("Glob", r#"{"pattern":"src/**/*.ts","path":"/w"}"#, Some("/w")), &targets));
 }
 
+fn name(pattern: &str, name: &str) -> bool {
+    glob_name_match(&glob_tokens(pattern), name, &Budget::new(WORK_BUDGET))
+}
+
+fn segs(pattern: &[&str], path: &[&str]) -> bool {
+    let compiled: Vec<GlobSeg> = pattern.iter().map(|part| GlobSeg::compile(part)).collect();
+    glob_segments_match(&compiled, path, &Budget::new(WORK_BUDGET))
+}
+
 #[test]
 fn 글로브_맞추기() {
-    assert!(glob_name_match("l?c[a-c]l-*", "local-token"));
-    assert!(glob_name_match("*", ".cache"));
-    assert!(glob_name_match("[!x]ocal-token", "local-token"));
-    assert!(!glob_name_match("[!l]ocal-token", "local-token"));
-    assert!(glob_name_match("a[", "a["));
-    assert!(!glob_name_match("local-t?ken", "local-tken"));
-    assert!(glob_segments_match(&["u", "**", "local-token"], &["u", "me", ".cache", "jangseung", "launch", "local-token"]));
-    assert!(glob_segments_match(&["**"], &[]));
-    assert!(!glob_segments_match(&["u", "*"], &["u", "me", "x"]));
-    assert_eq!(loosen_glob("~/$X/{a,b}/${Y}z"), "~/*/*/*z");
+    assert!(name("l?c[a-c]l-*", "local-token"));
+    assert!(name("*", ".cache"));
+    assert!(name("[!x]ocal-token", "local-token"));
+    assert!(!name("[!l]ocal-token", "local-token"));
+    assert!(name("a[", "a["));
+    assert!(name("[]x]", "]"));
+    assert!(!name("local-t?ken", "local-tken"));
+    assert!(segs(&["u", "**", "local-token"], &["u", "me", ".cache", "jangseung", "launch", "local-token"]));
+    assert!(segs(&["**"], &[]));
+    assert!(!segs(&["u", "*"], &["u", "me", "x"]));
+    assert_eq!(loosen_glob("~/$X/{a,b}/${Y}z", false), "~/*/*/*z");
+    assert_eq!(loosen_glob("~/.c(a)che/(x|y)/<1-9>a|b^c#d", true), "~/.c*che/*/*a*b*c*d");
+    assert_eq!(loosen_glob("a(b|c)", false), "a(b|c)");
+    // 짝이 없는 여는 글자는 글자 그대로(bash) / `*`(zsh)
+    assert_eq!(loosen_glob("a{b", false), "a{b");
+    assert_eq!(loosen_glob("a(b", true), "a*b");
+}
+
+#[test]
+fn zsh로_읽은_꼴은_낱말_안의_묶음만_남긴다() {
+    assert_eq!(zsh_view("cat ~/.c(a)che/(x|y) | tr / ."), "cat ~/.c(a)che/(x|y) \n tr / .");
+    assert_eq!(zsh_view("(cd src && ls)|wc"), "\ncd src && ls\n\nwc");
+    assert_eq!(zsh_view("echo $(date)"), "echo $(date)");
+}
+
+#[test]
+fn 낱말의_앞머리() {
+    assert!(matches!(leading("~+/x"), Lead::Pwd("/x")));
+    assert!(matches!(leading("~-"), Lead::Var("OLDPWD", "")));
+    assert!(matches!(leading("~me/.cache"), Lead::Named("/.cache")));
+    assert!(matches!(leading("~/x"), Lead::Plain));
+    assert!(matches!(leading("${C:-x}/a"), Lead::Var("C", "/a")));
+    assert!(matches!(leading("$C/a"), Lead::Var("C", "/a")));
+    assert!(matches!(leading("$/a"), Lead::Plain));
+    assert_eq!(anywhere("/.cache/x"), ["/**/.cache/x"]);
+    assert!(anywhere("/").is_empty());
+}
+
+#[test]
+fn 되돌아오기_지우기는_한_번에_지운다() {
+    assert_eq!(drop_parents("a/b/../../c"), "c");
+    assert_eq!(drop_parents("/a/../b x/y/../z"), "/b x/z");
+    assert_eq!(drop_parents("a/.."), "a/..");
+    assert_eq!(drop_parents("a/../"), "");
+}
+
+/// 4MiB 본문 안에서 고를 수 있는 나쁜 입력: 판정이 일의 양 상한 안에서 끝나거나(지나는 경우) 상한을 다 써서 막는다.
+/// 시간은 기계에 달려 있어 넉넉한 상한(디버그 빌드 30초)만 보고, 막는지·지나는지는 일의 양으로 본다
+#[test]
+fn 큰_입력은_상한_안에서_끝나고_다_쓰면_막는다() {
+    let targets = local_token_targets(Some(HOME), None);
+    let check = |command: String| -> (bool, u64, std::time::Duration) {
+        let value = input("Bash", &format!(r#"{{"command":{}}}"#, crate::js::json_quote(&command)), Some("/w/p"));
+        let budget = Budget::new(WORK_BUDGET);
+        let started = std::time::Instant::now();
+        let hit = judge(&value, &targets, &no_links, &budget) || budget.exhausted();
+        (hit, WORK_BUDGET - budget.0.get(), started.elapsed())
+    };
+    let size = 1024 * 1024;
+    let cases: Vec<(&str, String, Option<bool>)> = vec![
+        ("중괄호", format!("cat x{}", "{".repeat(size)), None),
+        ("되돌아오기", format!("cat {}", "a/../".repeat(size / 5)), None),
+        ("cd 후보 곱", format!("{}; echo {}", (0..300).map(|i| format!("cd d{i}")).collect::<Vec<_>>().join("; "), "w ".repeat(size / 4)), Some(true)),
+        ("긴 별 글로브", format!("cat /{}b", "*a".repeat(size / 2)), None),
+        ("globstar 조각", format!("cat {}", "/**/a".repeat(size / 5)), None),
+        ("문자 묶음", format!("cat ~/{}", "[a-z".repeat(size / 4)), None),
+        ("zsh 묶음", format!("cat ~/a{}", "(b|".repeat(size / 3)), None),
+        ("보통 heredoc 1MiB", format!("cat > notes.md <<'EOF'\n{}EOF", "the quick brown fox jumps over the lazy dog\n".repeat(24_000)), Some(false)),
+    ];
+    for (label, command, expect) in cases {
+        let (hit, used, took) = check(command);
+        println!("[측정] {label}: {} / 일의 양 {used} / {:?}", if hit { "막음" } else { "지남" }, took);
+        assert!(took < std::time::Duration::from_secs(30), "{label}: {took:?}");
+        if let Some(expect) = expect {
+            assert_eq!(hit, expect, "{label}");
+        }
+        // 지났다면 상한을 다 쓰지 않은 것이다(다 쓰면 반드시 막는다)
+        assert!(hit || used < WORK_BUDGET, "{label}");
+    }
 }
 
 #[test]
@@ -137,4 +215,25 @@ fn 펼치기와_줄_잇기를_지운_꼴로도_이름을_찾는다() {
     assert_eq!(shell_squeezed("local-$'t'oken"), "local-token");
     assert_eq!(shell_squeezed("local-\\\ntoken"), "local-token");
     assert_eq!(shell_squeezed("local-${E}token $HOME/x"), "local-token /x");
+}
+
+#[test]
+fn 일의_양을_다_쓰면_평범한_명령도_막는다() {
+    let targets = local_token_targets(Some(HOME), None);
+    let value = input("Bash", r#"{"command":"ls -la && npm test"}"#, Some("/w/p"));
+    let full = Budget::new(WORK_BUDGET);
+    assert!(!(judge(&value, &targets, &no_links, &full) || full.exhausted()));
+    // 모자라는 일은 쓰지 않고 다 쓴 것으로 둔다
+    let budget = Budget::new(10);
+    assert!(budget.spend(4));
+    assert!(!budget.spend(7));
+    assert!(budget.exhausted());
+    let small = Budget::new(16);
+    assert!(judge(&value, &targets, &no_links, &small) || small.exhausted());
+}
+
+#[test]
+fn ansi_c_따옴표를_푼다() {
+    assert_eq!(ansi_c_decoded("a $'\\x6c\\157c\\u0061l' b").as_deref(), Some("a local b"));
+    assert_eq!(ansi_c_decoded("no quotes"), None);
 }
