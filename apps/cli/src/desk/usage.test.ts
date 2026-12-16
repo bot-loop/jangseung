@@ -243,6 +243,35 @@ describe('가장 빠듯한 한도(#925)', () => {
     expect(narrow.join('\n')).toContain('다 씀(추정)');
   });
 
+  it('서버가 준 5시간 창 바닥 예상을 시간대에 맞춰 "이 속도면 HH:MM에 바닥"으로 보인다(초기화 전에 바닥날 때만)', () => {
+    const burned = (state: NonNullable<DeskAccountLimits['fiveHourBurn']>['state']) =>
+      account({ fiveHourBurn: { state, ratePerHour: 30, exhaustsAt: later(60), resetsAt: later(110) } });
+    const text = (input: DeskAccountLimits, timeZone: string, width = 84) =>
+      usageCardLines({ account: input, selected: false, sprite: defaultSprite('claude-code'), timeZone }, width, DEFAULT_THEME, NOW).map(stripAnsi).join('\n');
+    // NOW + 60분 = 13:00 UTC = 22:00 서울
+    expect(text(burned('before_reset'), 'Asia/Seoul')).toContain('이 속도면 22:00에 바닥');
+    expect(text(burned('before_reset'), 'UTC')).toContain('이 속도면 13:00에 바닥');
+    expect(text(burned('near_reset'), 'UTC')).toContain('이 속도면 13:00에 바닥');
+    const narrow = usageCardLines({ account: burned('before_reset'), selected: false, sprite: defaultSprite('claude-code'), timeZone: 'UTC' }, 56, DEFAULT_THEME, NOW);
+    for (const line of narrow) expect(stringWidth(stripAnsi(line))).toBe(56);
+    expect(narrow.map(stripAnsi).join('\n')).toContain('이 속도면 13:00에 바닥');
+    // 눈에 띄게(색을 입힌다)
+    expect(usageCardLines({ account: burned('before_reset'), selected: false, sprite: defaultSprite('claude-code'), timeZone: 'UTC' }, 84, DEFAULT_THEME, NOW).join('\n')).toContain(`${fg(DEFAULT_THEME, 'red')}이 속도면 13:00에 바닥`);
+    // 모름·바닥나지 않음·초기화 뒤에 바닥은 보이지 않는다
+    for (const state of ['unknown', 'not_exhausting', 'after_reset'] as const) expect(text(burned(state), 'UTC')).not.toContain('바닥');
+  });
+
+  it('서버가 바닥 예상을 주면 5시간 창에는 창 평균 속도의 추정을 쓰지 않는다(고르기와 같은 계산만 보인다)', () => {
+    // 창 평균으로는 60분 뒤 바닥이지만(위 시험), 서버의 최근 속도 예상이 모름이면 아무것도 보이지 않는다
+    const hot = account({
+      windows: [{ kind: 'five_hour', usedPercent: 76, resetsAt: later(110) }, { kind: 'weekly', usedPercent: 40, resetsAt: later(3 * 24 * 60) }],
+      fiveHourBurn: { state: 'unknown', unknownReason: '표본이 둘보다 적습니다' },
+    });
+    const text = usageCardLines({ account: hot, selected: false, sprite: defaultSprite('claude-code'), timeZone: 'UTC' }, 84, DEFAULT_THEME, NOW).map(stripAnsi).join('\n');
+    expect(text).not.toContain('다 씀(추정)');
+    expect(text).not.toContain('바닥');
+  });
+
   it('사이드바 한 줄: 가장 빠듯한 계정의 창, %, 다시 차는 시각', () => {
     const line = tightestLine([marco, account(), gemini], 40, DEFAULT_THEME, NOW)!;
     expect(stringWidth(stripAnsi(line))).toBe(40);

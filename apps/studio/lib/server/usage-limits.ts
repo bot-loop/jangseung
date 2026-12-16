@@ -17,7 +17,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import type { QuotaInput } from '@jangseung/agent';
+import { estimateFiveHourBurn, QUOTA_SAMPLE_LIMIT, type QuotaBurn, type QuotaInput, type QuotaSample } from '@jangseung/agent';
 import { readEnv } from '@jangseung/spec/env';
 
 export interface UsageAccount {
@@ -57,6 +57,22 @@ export interface AccountLimits {
   /** 읽지 못한 까닭(사람이 읽는 한국어). 토큰·응답 원문은 담지 않는다 */
   error?: string;
   recommended?: boolean;
+  /**
+   * 최근 소모 속도로 본 5시간 창 바닥 예상(#1864). Claude 계정만 있다. 모델 자동 고르기와 같은 입력·같은 계산(Rust)이다.
+   * 마지막 읽기가 실패했거나 꺼 두었으면 모름이다
+   */
+  fiveHourBurn?: FiveHourBurn;
+}
+
+/** `QuotaBurn`의 시각을 ISO로 바꾼 꼴(사용량 응답은 시각을 ISO로 준다) */
+export interface FiveHourBurn {
+  state: QuotaBurn['state'];
+  unknownReason?: string;
+  /** 시간당 사용률(%) */
+  ratePerHour?: number;
+  /** 이 속도면 바닥나는 시각(ISO) */
+  exhaustsAt?: string;
+  resetsAt?: string;
 }
 
 export interface CodexLimits {
@@ -290,6 +306,8 @@ interface CacheEntry {
   nextAllowed: number;
   failures: number;
   inflight?: Promise<AccountLimits>;
+  /** 읽기에 성공한 때의 5시간 창(오래된 것부터, 마지막 `QUOTA_SAMPLE_LIMIT`개). 프로세스 메모리에만 둔다 */
+  samples?: QuotaSample[];
 }
 
 const MINUTE = 60_000;
@@ -315,6 +333,11 @@ export function createUsageLimits(deps: UsageLimitDeps) {
       entry.nextAllowed = now + INTERVALS[kind].min;
       entry.value = { id: account.id, backend: account.backend, plan: read.plan, status: judgeStatus(read.windows, read.reached), windows: read.windows, source, fetchedAt: new Date(now).toISOString() };
       if (entry.value.plan === undefined) delete entry.value.plan;
+      // 소모 속도 표본(#1864): Claude의 5시간 창을 읽은 시각(= fetchedAt)과 함께 쌓는다. 사용량 API를 더 부르지 않는다
+      const five = read.windows.find((window) => window.kind === 'five_hour');
+      if (kind === 'claude-code' && five?.resetsAt !== undefined) {
+        entry.samples = [...(entry.samples ?? []), { at: entry.value.fetchedAt!, usedPercent: five.usedPercent, resetsAt: five.resetsAt }].slice(-QUOTA_SAMPLE_LIMIT);
+      }
       return entry.value;
     } catch (error) {
       const rateLimited = error instanceof UsageLimitError && error.rateLimited;
@@ -348,34 +371,74 @@ export function createUsageLimits(deps: UsageLimitDeps) {
     return entry.inflight;
   }
 
+  function cached(account: UsageAccount): AccountLimits | undefined {
+    if (account.backend === 'claude-code' && readEnv(deps.env, 'JANGSEUNG_CLAUDE_USAGE_API') === '0') return undefined;
+    const entry = cache.get(cacheKey(account));
+    return entry?.lastOk === true ? entry.value : undefined;
+  }
+
+  function fiveHourSamples(account: UsageAccount): QuotaSample[] {
+    if (cached(account) === undefined) return [];
+    return [...(cache.get(cacheKey(account))?.samples ?? [])];
+  }
+
+  /** Claude 계정의 5시간 창 바닥 예상. 고르기와 같은 입력(`routingQuota(cached, samples)`)을 같은 Rust 계산에 넘긴다 */
+  function fiveHourBurn(account: UsageAccount): FiveHourBurn | undefined {
+    if (account.backend !== 'claude-code') return undefined;
+    const quota = routingQuota(cached(account), fiveHourSamples(account));
+    if (!quota) return { state: 'unknown', unknownReason: '쓸 수 있는 한도 값이 없습니다' };
+    let burn: QuotaBurn;
+    try {
+      burn = estimateFiveHourBurn(quota, deps.now());
+    } catch {
+      // 셈하지 못하면 모름이다(아무것도 보이지 않는다). 사용량 응답 전체를 실패로 만들지 않는다
+      return { state: 'unknown', unknownReason: '바닥 예상을 셈하지 못했습니다' };
+    }
+    return {
+      state: burn.state,
+      ...(burn.unknownReason !== undefined ? { unknownReason: burn.unknownReason } : {}),
+      ...(burn.ratePerHour !== undefined ? { ratePerHour: burn.ratePerHour } : {}),
+      ...(burn.exhaustsAtMs !== undefined ? { exhaustsAt: new Date(burn.exhaustsAtMs).toISOString() } : {}),
+      ...(burn.resetsAtMs !== undefined ? { resetsAt: new Date(burn.resetsAtMs).toISOString() } : {}),
+    };
+  }
+
   return {
+    /** 계정마다 한도를 읽는다. Claude 계정에는 5시간 창 바닥 예상(`fiveHourBurn`)을 붙인다(캐시에 남는 값에는 싣지 않는다) */
     async read(accounts: UsageAccount[], options: { refresh?: boolean } = {}): Promise<AccountLimits[]> {
-      const results = await Promise.all(accounts.map((account) => readOne(account, options.refresh === true)));
-      return markRecommended(results);
+      const results = markRecommended(await Promise.all(accounts.map((account) => readOne(account, options.refresh === true))));
+      return results.map((limits, index) => {
+        const account = accounts[index];
+        const burn = account ? fiveHourBurn(account) : undefined;
+        return burn ? { ...limits, fiveHourBurn: burn } : limits;
+      });
     },
     /**
      * 마지막으로 읽기에 성공한 한도(#1842). 묻지 않는다 — 모델을 고르는 순간마다 사용량 API를 더 부르지 않게, 사용량 카드가 읽어 둔 값만 꺼낸다.
      * 읽은 적이 없거나, 마지막 읽기가 실패했거나(429 포함), Claude 사용량 API를 꺼 두었으면 없음(모름)이다
      */
-    cached(account: UsageAccount): AccountLimits | undefined {
-      if (account.backend === 'claude-code' && readEnv(deps.env, 'JANGSEUNG_CLAUDE_USAGE_API') === '0') return undefined;
-      const entry = cache.get(cacheKey(account));
-      return entry?.lastOk === true ? entry.value : undefined;
-    },
+    cached,
+    /**
+     * 소모 속도 표본(#1864). 읽기에 성공할 때만 쌓은 Claude 5시간 창(읽은 시각·사용률·초기화 시각), 오래된 것부터 마지막 24개.
+     * `cached`가 없음이면(읽은 적 없음·마지막 읽기 실패·꺼 둠) 비어 있다. 토큰·응답 원문은 담지 않는다
+     */
+    fiveHourSamples,
   };
 }
 
 /**
  * 캐시된 Claude 한도를 자동 모델 고르기(`routeCliTierWithQuota`)의 입력으로 바꾼다(#1842). 5시간·주간 창과 읽은 시각만 넘긴다.
- * 없거나, 모름이거나, 지난 값이거나, 오류가 붙었거나, Claude 사용량 API에서 읽은 값이 아니면 없음(모름 → 지금 고르기 그대로)이다
+ * 없거나, 모름이거나, 지난 값이거나, 오류가 붙었거나, Claude 사용량 API에서 읽은 값이 아니면 없음(모름 → 지금 고르기 그대로)이다.
+ * 표본(`fiveHourSamples`)을 주면 함께 싣는다(#1864). 바닥 예상은 Rust가 그 표본으로 한다
  */
-export function routingQuota(limits: AccountLimits | undefined): QuotaInput | undefined {
+export function routingQuota(limits: AccountLimits | undefined, samples?: readonly QuotaSample[]): QuotaInput | undefined {
   if (!limits || limits.source !== 'claude-oauth' || limits.status === 'unknown' || limits.status === 'unsupported' || limits.stale || limits.error !== undefined) return undefined;
   return {
     windows: limits.windows
       .filter((window) => window.kind === 'five_hour' || window.kind === 'weekly')
       .map((window) => ({ kind: window.kind, usedPercent: window.usedPercent, ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}) })),
     ...(limits.fetchedAt !== undefined ? { fetchedAt: limits.fetchedAt } : {}),
+    ...(samples !== undefined ? { fiveHourSamples: samples.map((sample) => ({ ...sample })) } : {}),
   };
 }
 

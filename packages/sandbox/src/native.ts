@@ -500,6 +500,7 @@ interface NativeGuard {
   validateModelProfiles(inputJson: string, urlFactsJson: string): string;
   routeCliTier(prompt: string, intent: string, stickyTier?: string | null): string;
   routeCliTierWithQuota(prompt: string, intent: string, stickyTier: string | null | undefined, quotaJson: string | null | undefined, nowMs: number): string;
+  estimateFiveHourBurn(quotaJson: string, nowMs: number): string;
   // ── agent: coordination·escalation(3단계 3i). 객체는 JSON 문자열(encodeNative·decodeNative). 선언한 모양이 어긋난 입력은 던진다
   coordNormalizeMessage(text: string): string;
   coordSignatureKey(signatureJson: string): string;

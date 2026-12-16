@@ -356,15 +356,19 @@ export {
 export { createProviderClient, GoogleModelClient, OpenAICompatibleModelClient } from './provider-clients';
 export {
   AUTO_TIERS,
+  estimateFiveHourBurn,
+  QUOTA_SAMPLE_LIMIT,
   routeCliTier,
   routeCliTierWithQuota,
   type AutoTier,
   type CliRouteDecision,
   type CliRouteRequest,
   type CliTier,
+  type QuotaBurn,
   type QuotaInput,
   type QuotaRouteDecision,
   type QuotaRouteRequest,
+  type QuotaSample,
   type QuotaWindowInput,
   type QuotaWindowView,
 } from './cli-router';
