@@ -39,6 +39,12 @@ fn overview_of(app: &Arc<EngineApp>, shared: &Shared) -> Result<Overview, String
     compute(&Ports { shared, terminals: app.terminals(), env: app.env(), pending: app.pending_files() })
 }
 
+/// 시험용: `GET /api/agents`가 계산하는 목록을 계산하되, 세션 표 잠금을 쥔 동안 세션마다 `gap`을 부른다(`compute_gap`, #1849)
+#[doc(hidden)]
+pub fn overview_gap(app: &Arc<EngineApp>, shared: &Shared, gap: &dyn Fn()) -> Result<Overview, String> {
+    super::agents_overview::compute_gap(&Ports { shared, terminals: app.terminals(), env: app.env(), pending: app.pending_files() }, gap)
+}
+
 fn refuse(reason: &str) -> Response {
     not_implemented(&format!("Node와 같은 답을 확신할 수 없어 답하지 않습니다: {reason}"))
 }
