@@ -7,8 +7,8 @@
 //! 1. 권한(`authorizeSessionTerminalDriver`, 취소 라우트와 같은 `driver_refusal`): 세션을 바꿀 권한 → 인증을 켠 서버에서 세션 터미널을 쓸 수 있으면 만든 사람만(관리자도 안 된다·없는 세션 404).
 //!    로그인(401)·다른 출처(403)·로컬 토큰은 앞단(`auth::decide`)이 먼저 본다.
 //! 2. 코어 판정(`registry.begin_resume`): 없으면 404, 멈추지 않았으면(켜는 중·켜짐·멈추는 중·idle) 409, 이미 이어받는 중이면 409. 통과하면 "이어받는 중"이 되고 끝나면(성공·실패·패닉) 푼다(`Resuming`).
-//! 3. 확인(아무것도 바꾸지 않는다): 백엔드 허용(409) → 저장 파일의 폴더(409) → 작업 복사본이 있는가(409) → 프로젝트 다시 읽기 → 시크릿·평가 자산·계약·서비스 선택·켜기 거름·토큰 한도·제공자 설정.
-//! 4. 효과: 문서를 지키고 남은 변경을 보관본을 남기고 버림(`discardWorkingCopy`) → 체크포인트 목록·저장소 설명·Git 기억 → 기록(`trimmedHistory` + `closeUnfinished`) →
+//! 3. 확인(아무것도 바꾸지 않는다): 백엔드 허용(409) → 저장 파일의 폴더(409) → 작업 복사본이 있는가(409) → 프로젝트 읽기와 시크릿·평가 자산·계약·서비스 선택·켜기 거름(이른 거절만) → 토큰 한도·제공자 설정.
+//! 4. 효과: 문서를 지키고 남은 변경을 보관본을 남기고 버림(`discardWorkingCopy`) → **버린 뒤의 프로젝트를 다시 읽고 같은 확인을 다시 돎**(새 샌드박스·스냅샷·켜기는 이 값만 쓴다) → 체크포인트 목록·저장소 설명·Git 기억 → 기록(`trimmedHistory` + `closeUnfinished`) →
 //!    새 샌드박스(`provider.create`) → 표의 세션을 새 세션으로 바꿔 끼움(스냅샷 `starting`·기록·샌드박스 id·켜기 값) → 레지스트리 등록 → 알림 → 듣는 쪽에 되감기 열 → 켜기 시작 → 202와 스냅샷.
 //!
 //! # 막는 쪽/여는 쪽
@@ -22,7 +22,8 @@
 //!
 //! # Node와 다른 점
 //! 1. **보관 세션(이전 프로세스가 남긴 세션)은 501**이다. Node는 저장 파일에서 프로젝트·샌드박스를 다시 만들어 이어 간다. 이 엔진은 그 길(저장 값에서 켜기 값 만들기)을 옮기지 않았다. 권한·404·이어받는 중 409는 Node와 같다.
-//! 2. 확인을 **버리기 앞에** 다 한다: 제공자 설정 오류(`JANGSEUNG_CONTAINER_RUNTIME`, 500)·평가 자산·시크릿을 Node는 버린 뒤에 만나기도 한다. 상태 코드는 같고 이 엔진은 그때 아무것도 바꾸지 않았다.
+//! 2. 프로젝트는 **버린 뒤에 다시 읽어** 그 값으로 만든다. Node는 버리기 전에 읽은 프로젝트로 샌드박스를 만들어 버린(게이트를 거치지 않은) 변경의 설정이 새 샌드박스에 쓰인다(트러블슈팅 943).
+//!    버리기 전의 읽기는 이른 거절용이다. 버린 뒤의 확인에 걸리면 세션은 멈춘 채, 버린 변경은 보관본에 있고 새 샌드박스는 만들지 않는다. 제공자 설정 오류(500)는 버리기 전에 본다.
 //! 3. 이 엔진이 같게 읽는다고 확신할 수 없는 입력은 501이다: studio.yaml을 읽지 못함(Node는 400과 고칠 길), 저장된 서비스 선택이 있음, 시크릿·평가 자산·계약·databases 선언, 내 폴더 방식, claude-code가 아닌 백엔드.
 //! 4. 저장 파일의 폴더가 다를 때(409)와 작업 복사본이 없을 때(409)의 글에 서버 경로를 싣지 않는다(서버 로그에만 남긴다, ADR-342와 같은 방향).
 //! 5. 문서 지키기는 닫기의 되돌리기와 같은 규칙이다(`close_revert`의 다른 점 1·2): 기억한 Git이 없으면 문서를 체크포인트로 남기지 않고, 요구사항 문서는 보관본으로만 남긴다.
@@ -152,8 +153,7 @@ struct Checked {
     snapshot: JsValue,
     work_dir: String,
     config: SandboxConfig,
-    project: JsValue,
-    selection: super::create_reads::ServiceSelection,
+    project_id: String,
     token_limit: Option<f64>,
 }
 
@@ -212,40 +212,48 @@ async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checke
         eprintln!("[b-studio] 세션 {id}의 작업 복사본이 없어 이어서 작업하지 않았습니다: {work_dir}");
         return Err(error_json(409, NO_WORK_COPY));
     }
-    // 프로젝트를 작업 복사본에서 다시 읽는다(멈춘 사이 바뀌었을 수 있다)
-    let Some(root) = old.project().prop("root").and_then(JsValue::as_str).map(str::to_owned) else {
-        return Err(not_implemented("세션의 프로젝트 폴더를 읽지 못해 이어서 작업하지 않았습니다"));
-    };
-    let project = match load_project(&root).await {
-        Ok(project) => project,
-        Err(failure) => {
-            eprintln!("[b-studio] 세션 {id}의 프로젝트를 다시 읽지 못했습니다: {}", failure.message);
-            return Err(not_implemented("작업 복사본의 studio.yaml을 Node와 같게 읽는다고 확신할 수 없어 이어서 작업하지 않았습니다(서버 로그에 까닭)"));
-        }
-    };
-    if !matches!(non_empty_list(&project, "secrets"), Ok(false)) {
-        return Err(not_implemented("작업 복사본의 프로젝트가 시크릿을 선언해 이 엔진이 읽지 않는 값이 필요합니다(아무것도 바꾸지 않았습니다)"));
-    }
-    if !matches!(declares_evaluation_assets(&project), Ok(false)) {
-        return Err(not_implemented("작업 복사본의 프로젝트가 평가 자산을 선언해 이 엔진이 읽지 않는 값이 필요합니다(아무것도 바꾸지 않았습니다)"));
-    }
-    if !matches!(contract_declaring_services(&project), Ok(names) if names.is_empty()) {
-        return Err(not_implemented("작업 복사본의 프로젝트가 계약(contract)을 선언해 이 엔진이 읽지 않는 계약 기준이 필요합니다(아무것도 바꾸지 않았습니다)"));
-    }
+    // 이른 거절: 작업 복사본의 프로젝트를 읽어 본다(아무것도 바꾸기 전에 상태 코드를 정한다). 이 값으로 샌드박스를 만들지는 않는다:
+    // 남은 변경을 버린 뒤 다시 읽어 그 값으로 만든다(`apply`). 여기서 읽은 것은 게이트를 거치지 않은 변경이 든 값일 수 있다(트러블슈팅 943)
     let Some(project_id) = text_of(&snapshot, "projectId").map(str::to_owned) else {
         return Err(not_implemented("저장된 세션의 프로젝트 id를 읽지 못해 이어서 작업하지 않았습니다"));
     };
-    let selection = resolve_service_selection(&env, &project, &project_id).await.map_err(from_read)?;
-    if let Err(reasons) = screen_project(&project, &BootRequest { services: Some(selection.selected.clone()) }) {
-        return Err(not_implemented(&format!("이 프로젝트는 Rust 엔진이 아직 켜지 못합니다: {}", reasons.join("; "))));
-    }
+    read_project(&env, &old, &project_id, id, "아무것도 바꾸지 않았습니다").await?;
     let token_limit = token_limit(&env).map_err(from_read)?;
     let config = app.sandbox_config().map_err(|reason| not_implemented(&format!("샌드박스 설정을 Node와 같게 읽지 못해 이어서 작업하지 않았습니다: {reason}")))?;
     // `providerFromEnv()`가 던지는 설정(500). Node는 버린 뒤에 만나지만 이 엔진은 버리기 전에 본다
     if let Some(message) = config.provider_error() {
         return Err(error_json(500, message));
     }
-    Ok(Checked { old, snapshot, work_dir, config, project, selection, token_limit })
+    Ok(Checked { old, snapshot, work_dir, config, project_id, token_limit })
+}
+
+/// 작업 복사본에서 프로젝트를 읽고 이 엔진이 켤 수 있는지 본다(`loadProject` → 시크릿·평가 자산·계약 → 서비스 선택 → 켜기 거름).
+/// 버리기 전(이른 거절)과 버린 뒤(만들 값) 두 번 부른다. 거절 글에는 서버 경로를 싣지 않고, `done`은 그때까지 한 일(글 끝의 괄호)이다
+async fn read_project(env: &crate::auth::Env, old: &LiveBoot, project_id: &str, id: &str, done: &str) -> Result<(JsValue, super::create_reads::ServiceSelection), Response> {
+    let Some(root) = old.project().prop("root").and_then(JsValue::as_str).map(str::to_owned) else {
+        return Err(not_implemented(&format!("세션의 프로젝트 폴더를 읽지 못해 이어서 작업하지 않았습니다({done})")));
+    };
+    let project = match load_project(&root).await {
+        Ok(project) => project,
+        Err(failure) => {
+            eprintln!("[b-studio] 세션 {id}의 프로젝트를 다시 읽지 못했습니다: {}", failure.message);
+            return Err(not_implemented(&format!("작업 복사본의 studio.yaml을 Node와 같게 읽는다고 확신할 수 없어 이어서 작업하지 않았습니다(서버 로그에 까닭, {done})")));
+        }
+    };
+    if !matches!(non_empty_list(&project, "secrets"), Ok(false)) {
+        return Err(not_implemented(&format!("작업 복사본의 프로젝트가 시크릿을 선언해 이 엔진이 읽지 않는 값이 필요합니다({done})")));
+    }
+    if !matches!(declares_evaluation_assets(&project), Ok(false)) {
+        return Err(not_implemented(&format!("작업 복사본의 프로젝트가 평가 자산을 선언해 이 엔진이 읽지 않는 값이 필요합니다({done})")));
+    }
+    if !matches!(contract_declaring_services(&project), Ok(names) if names.is_empty()) {
+        return Err(not_implemented(&format!("작업 복사본의 프로젝트가 계약(contract)을 선언해 이 엔진이 읽지 않는 계약 기준이 필요합니다({done})")));
+    }
+    let selection = resolve_service_selection(env, &project, project_id).await.map_err(from_read)?;
+    if let Err(reasons) = screen_project(&project, &BootRequest { services: Some(selection.selected.clone()) }) {
+        return Err(not_implemented(&format!("이 프로젝트는 Rust 엔진이 아직 켜지 못합니다({done}): {}", reasons.join("; "))));
+    }
+    Ok((project, selection))
 }
 
 /// 만든 새 샌드박스를 지운다(바꿔 끼우기 전에 멈출 때). 지우지 못한 것은 서버 로그에 남긴다
@@ -262,7 +270,7 @@ async fn destroy_new(config: &SandboxConfig, created: &CreatedSandbox, id: &str)
 
 /// 4) 효과
 async fn apply(app: &Arc<EngineApp>, shared: &Shared, id: &str, checked: Checked) -> Response {
-    let Checked { old, snapshot, work_dir, config, project, selection, token_limit } = checked;
+    let Checked { old, snapshot, work_dir, config, project_id, token_limit } = checked;
     let env = app.env().clone();
     let git_bin = app.git_bin().to_owned();
     let fx = EngineRevertEffects::new(old.clone(), shared.clone(), id);
@@ -271,6 +279,16 @@ async fn apply(app: &Arc<EngineApp>, shared: &Shared, id: &str, checked: Checked
     let (docs, discarded, notices) = match discard_working_copy(&fx, old.git_memory().as_ref(), true).await {
         Ok(done) => done,
         Err(reason) => return error_json(500, &format!("작업 복사본을 마지막 체크포인트로 돌리지 못해 이어서 작업하지 않았습니다: {reason}")),
+    };
+    // 버린 뒤의 작업 복사본(마지막 체크포인트)에서 프로젝트를 **다시** 읽고 같은 확인을 다시 돈다. 새 샌드박스·스냅샷·켜기는 이 값만 쓴다.
+    // 버리기 전에 읽은 값에는 게이트를 거치지 않은 변경이 들어 있을 수 있다(Node는 버리기 전에 읽은 값으로 만든다, 트러블슈팅 943).
+    // 여기서 걸리면 세션은 멈춘 채이고 버린 변경은 보관본에 있으며 새 샌드박스는 만들지 않는다
+    let (project, selection) = match read_project(&env, &old, &project_id, id, "남은 변경은 보관본을 남기고 버렸고 세션은 멈춘 채입니다").await {
+        Ok(read) => read,
+        Err(response) => {
+            eprintln!("[b-studio] 세션 {id}는 남은 변경을 버린 뒤의 프로젝트가 확인에 걸려 이어서 작업하지 않았습니다");
+            return response;
+        }
     };
     // `checkpoints.list()`(기본 50개)
     let list = match fx.call("list", json!({ "limit": 50 })).await.and_then(|value| match value {

@@ -28,6 +28,13 @@ const FAKE_DOCKER: &str = include_str!("vectors/boot-fake-docker.sh");
 const STUDIO_YAML: &str = "version: 1\nname: demo\nworkflow:\n  required: [implement, checkpoint]\nservices:\n  app:\n    source: managed\n    template: nextjs\n    path: app\n    port: 3000\n    preview: browser\n    ready: { path: /, timeoutSeconds: 20 }\n";
 const COMPOSE_YAML: &str = "services:\n  app:\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n";
 
+/// 켜기 전 거름에 걸리는 프로젝트(databases 선언). 체크포인트에 이것이 있고 작업 복사본에서만 지운 경우를 만든다
+const STUDIO_YAML_DATABASES: &str = "version: 1\nname: demo\nworkflow:\n  required: [implement, checkpoint]\nservices:\n  app:\n    source: managed\n    template: nextjs\n    path: app\n    port: 3000\n    preview: browser\n    ready: { path: /, timeoutSeconds: 20 }\ndatabases:\n  db: { engine: postgres, database: app, user: app }\n";
+const COMPOSE_DATABASES: &str = "services:\n  app:\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n  db:\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n";
+/// 체크포인트에 없는 관리형 서비스 `api`를 더한 프로젝트(작업 복사본에만 커밋되지 않은 채 남긴다)
+const STUDIO_YAML_EXTRA: &str = "version: 1\nname: demo\nworkflow:\n  required: [implement, checkpoint]\nservices:\n  app:\n    source: managed\n    template: nextjs\n    path: app\n    port: 3000\n    preview: browser\n    ready: { path: /, timeoutSeconds: 20 }\n  api:\n    source: managed\n    template: nextjs\n    path: app\n    port: 4000\n    preview: browser\n    ready: { path: /, timeoutSeconds: 20 }\n";
+const COMPOSE_EXTRA: &str = "services:\n  app:\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n  api:\n    image: busybox:1.37\n    command: [\"sleep\", \"3601\"]\n";
+
 const INSPECT: &str = "[{\"Id\":\"c1\",\"Name\":\"/c1\",\"Config\":{\"Labels\":{\"com.docker.compose.service\":\"app\"}},\"HostConfig\":{\"NetworkMode\":\"@ID@_b-studio-sandbox\",\"Memory\":0,\"NanoCpus\":0},\"NetworkSettings\":{\"Networks\":{\"@ID@_b-studio-sandbox\":{}}},\"State\":{\"Status\":\"running\",\"ExitCode\":0,\"OOMKilled\":false,\"StartedAt\":\"2026-12-01T00:00:00Z\"},\"RestartCount\":0,\"Mounts\":[]},{\"Id\":\"c2\",\"Name\":\"/c2\",\"Config\":{\"Labels\":{\"com.docker.compose.service\":\"b-studio-edge\"}},\"HostConfig\":{\"NetworkMode\":\"@ID@_b-studio-sandbox\",\"Memory\":0,\"NanoCpus\":0},\"NetworkSettings\":{\"Networks\":{\"@ID@_b-studio-sandbox\":{}}},\"State\":{\"Status\":\"running\",\"ExitCode\":0,\"OOMKilled\":false,\"StartedAt\":\"2026-12-01T00:00:00Z\"},\"RestartCount\":0,\"Mounts\":[]}]";
 
 fn config_answer(with_db: bool) -> String {
@@ -690,4 +697,56 @@ async fn 다시_켜는_중에_지우기가_오면_다시_켜기가_끝난_뒤_40
     wait_until("ready", || world.stored(&session.id)["snapshot"]["status"] == "ready").await;
     assert!(world.stored_path(&session.id).exists());
     stop_session(&engine, &session.id).await;
+}
+
+// ───────────────────────── 버린 뒤의 프로젝트 ─────────────────────────
+
+#[tokio::test]
+async fn 다시_켠_샌드박스는_버린_변경이_아니라_체크포인트의_프로젝트를_쓴다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    let engine = start(&world).await;
+    let session = stopped_session(&world, &engine, with(success_answers(), &[("build.sleep", "1")])).await;
+    // 게이트를 거치지 않은 변경: 작업 복사본의 studio.yaml·compose.yaml에 서비스 `api`를 더한다(커밋하지 않았다)
+    let work_dir = PathBuf::from(snapshot(&engine, &session.id).await["workDir"].as_str().unwrap());
+    std::fs::write(work_dir.join("studio.yaml"), STUDIO_YAML_EXTRA).unwrap();
+    std::fs::write(work_dir.join("compose.yaml"), COMPOSE_EXTRA).unwrap();
+
+    let response = resume(&engine, &session.id).await;
+    assert_eq!(response.status(), 202, "{}", text_of(&response));
+    // 스냅샷의 서비스와 새 샌드박스는 체크포인트(버린 뒤)의 프로젝트에서 나온다
+    let names: Vec<Value> = json_of(&response)["services"].as_array().unwrap().iter().map(|service| service["name"].clone()).collect();
+    assert_eq!(names, vec![json!("app")], "버린 변경의 서비스가 다시 켠 세션에 실렸다");
+    follow_new_sandbox(&world, &session.id, &session.sandbox).await;
+    wait_until("ready", || world.stored(&session.id)["snapshot"]["status"] == "ready").await;
+    assert!(world.calls().iter().all(|args| !args.iter().any(|arg| arg == "api" || arg.contains("3601"))), "버린 변경의 서비스를 docker에 넘겼다: {:?}", world.calls());
+    assert_eq!(std::fs::read_to_string(work_dir.join("studio.yaml")).unwrap(), STUDIO_YAML);
+    stop_session(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 버린_뒤의_프로젝트가_거름에_걸리면_새_샌드박스를_만들지_않고_멈춘_채_거절한다() {
+    let _serial = SERIAL.lock().await;
+    // 체크포인트의 프로젝트는 databases를 선언한다(이 엔진의 켜기 거름이 닫는다)
+    let world = World::new(STUDIO_YAML_DATABASES, COMPOSE_DATABASES).await;
+    let engine = start(&world).await;
+    let session = make_session(&world, &engine, &config_answer(true), success_answers()).await;
+    stop_session(&engine, &session.id).await;
+    world.reset_docker();
+    world.answers(&with(success_answers(), &[("config.out", &config_answer(true))]));
+    // 작업 복사본에서만 databases를 지운다(커밋하지 않았다): 버리기 전에 읽으면 거름을 지난다
+    let work_dir = PathBuf::from(snapshot(&engine, &session.id).await["workDir"].as_str().unwrap());
+    std::fs::write(work_dir.join("studio.yaml"), STUDIO_YAML).unwrap();
+
+    let response = resume(&engine, &session.id).await;
+    assert_eq!(response.status(), 501, "{}", text_of(&response));
+    assert!(!text_of(&response).contains(work_dir.to_str().unwrap()), "거절 글에 서버 경로가 실렸다: {}", text_of(&response));
+    // 새 샌드박스를 만들지 않았고(compose config도 부르지 않음) 세션은 멈춘 채다. 버린 변경은 되돌려졌다
+    assert!(world.calls().is_empty(), "{:?}", world.calls());
+    assert_eq!(snapshot(&engine, &session.id).await["status"], "stopped");
+    assert_eq!(world.stored(&session.id)["snapshot"]["status"], "stopped");
+    assert_eq!(world.stored(&session.id)["sandbox"]["id"], json!(session.sandbox));
+    assert_eq!(std::fs::read_to_string(work_dir.join("studio.yaml")).unwrap(), STUDIO_YAML_DATABASES);
+    // "이어받는 중"이 남지 않아 같은 답을 또 받는다
+    assert_eq!(resume(&engine, &session.id).await.status(), 501);
 }
