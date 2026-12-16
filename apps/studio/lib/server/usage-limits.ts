@@ -17,6 +17,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import type { QuotaInput } from '@jangseung/agent';
 import { readEnv } from '@jangseung/spec/env';
 
 export interface UsageAccount {
@@ -283,6 +284,8 @@ export async function readCodexLimits(options: { command?: string; args?: string
 
 interface CacheEntry {
   value?: AccountLimits;
+  /** 마지막 읽기가 성공했는가. 실패(429 포함)했으면 value는 지난 값이다 */
+  lastOk?: boolean;
   lastAttempt: number;
   nextAllowed: number;
   failures: number;
@@ -299,6 +302,7 @@ const MAX_BACKOFF = 2 * 60 * MINUTE;
 
 export function createUsageLimits(deps: UsageLimitDeps) {
   const cache = new Map<string, CacheEntry>();
+  const cacheKey = (account: UsageAccount) => `${account.backend}\0${account.id}\0${account.configDir ?? ''}`;
 
   async function fetchOne(account: UsageAccount, kind: 'claude-code' | 'codex', entry: CacheEntry): Promise<AccountLimits> {
     const now = deps.now();
@@ -307,12 +311,14 @@ export function createUsageLimits(deps: UsageLimitDeps) {
     try {
       const read = kind === 'claude-code' ? { ...(await readClaudeLimits(account, deps)), reached: false } : await deps.readCodex(account);
       entry.failures = 0;
+      entry.lastOk = true;
       entry.nextAllowed = now + INTERVALS[kind].min;
       entry.value = { id: account.id, backend: account.backend, plan: read.plan, status: judgeStatus(read.windows, read.reached), windows: read.windows, source, fetchedAt: new Date(now).toISOString() };
       if (entry.value.plan === undefined) delete entry.value.plan;
       return entry.value;
     } catch (error) {
       const rateLimited = error instanceof UsageLimitError && error.rateLimited;
+      entry.lastOk = false;
       entry.failures = rateLimited ? entry.failures + 1 : 0;
       entry.nextAllowed = now + (rateLimited ? Math.min(MAX_BACKOFF, INTERVALS[kind].min * 2 ** entry.failures) : INTERVALS[kind].min);
       const message = error instanceof UsageLimitError ? error.message : '한도를 읽지 못했습니다';
@@ -327,7 +333,7 @@ export function createUsageLimits(deps: UsageLimitDeps) {
     if (kind === 'claude-code' && readEnv(deps.env, 'JANGSEUNG_CLAUDE_USAGE_API') === '0') {
       return { id: account.id, backend: account.backend, status: 'unknown', windows: [], source: 'disabled', error: 'Claude 사용량 API를 꺼 두었습니다(JANGSEUNG_CLAUDE_USAGE_API=0)' };
     }
-    const key = `${account.backend}\0${account.id}\0${account.configDir ?? ''}`;
+    const key = cacheKey(account);
     const entry = cache.get(key) ?? { lastAttempt: -Infinity, nextAllowed: -Infinity, failures: 0 };
     cache.set(key, entry);
     if (entry.inflight) return entry.inflight;
@@ -347,6 +353,29 @@ export function createUsageLimits(deps: UsageLimitDeps) {
       const results = await Promise.all(accounts.map((account) => readOne(account, options.refresh === true)));
       return markRecommended(results);
     },
+    /**
+     * 마지막으로 읽기에 성공한 한도(#1842). 묻지 않는다 — 모델을 고르는 순간마다 사용량 API를 더 부르지 않게, 사용량 카드가 읽어 둔 값만 꺼낸다.
+     * 읽은 적이 없거나, 마지막 읽기가 실패했거나(429 포함), Claude 사용량 API를 꺼 두었으면 없음(모름)이다
+     */
+    cached(account: UsageAccount): AccountLimits | undefined {
+      if (account.backend === 'claude-code' && readEnv(deps.env, 'JANGSEUNG_CLAUDE_USAGE_API') === '0') return undefined;
+      const entry = cache.get(cacheKey(account));
+      return entry?.lastOk === true ? entry.value : undefined;
+    },
+  };
+}
+
+/**
+ * 캐시된 Claude 한도를 자동 모델 고르기(`routeCliTierWithQuota`)의 입력으로 바꾼다(#1842). 5시간·주간 창과 읽은 시각만 넘긴다.
+ * 없거나, 모름이거나, 지난 값이거나, 오류가 붙었거나, Claude 사용량 API에서 읽은 값이 아니면 없음(모름 → 지금 고르기 그대로)이다
+ */
+export function routingQuota(limits: AccountLimits | undefined): QuotaInput | undefined {
+  if (!limits || limits.source !== 'claude-oauth' || limits.status === 'unknown' || limits.status === 'unsupported' || limits.stale || limits.error !== undefined) return undefined;
+  return {
+    windows: limits.windows
+      .filter((window) => window.kind === 'five_hour' || window.kind === 'weekly')
+      .map((window) => ({ kind: window.kind, usedPercent: window.usedPercent, ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}) })),
+    ...(limits.fetchedAt !== undefined ? { fetchedAt: limits.fetchedAt } : {}),
   };
 }
 

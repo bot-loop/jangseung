@@ -2,7 +2,8 @@
  * CLI 백엔드(claude-code) 자동 모델 선택(ADR-091). ADR-047의 라우터(model-router.ts)는 가격·컨텍스트·실측 통계를 아는
  * 후보 여러 개의 점수를 매겨 고르지만, 이 프로젝트에서 로컬 Claude Code 구독에는 그런 후보 목록이 없다 — 로그인한
  * 계정의 별칭(haiku·sonnet·opus) 중 하나를 이름으로 고를 뿐이다. 그래서 이 모듈은 점수 계산이 아니라
- * "세 단계 중 하나를 고르는 규칙표"다. fable은 단가를 몰라 자동 선택 후보에 넣지 않는다(사용자가 대화에서 직접 고를 때만).
+ * "세 단계 중 하나를 고르는 규칙표"다. fable은 단가를 몰라 규칙표(`routeCliTier`)의 후보에 넣지 않는다. 구독 한도를 함께 보는
+ * `routeCliTierWithQuota`(#1842)만 5시간·주간 한도 모두 여유가 넉넉할 때 복잡·위험 요청을 fable로 올린다.
  *
  * 복잡도·위험도 분류는 ADR-047이 쓰는 classifyComplexity·classifyRisk(model-router.ts)를 그대로 재사용한다 —
  * "복잡하다/위험하다"의 뜻을 두 라우터가 따로 정의하지 않는다.
@@ -52,4 +53,81 @@ export interface CliRouteDecision {
  */
 export function routeCliTier(request: CliRouteRequest): CliRouteDecision {
   return JSON.parse(native.routeCliTier(request.prompt, request.intent, request.stickyTier)) as CliRouteDecision;
+}
+
+/** 한도를 볼 때 자동 고르기가 쓸 수 있는 단계(#1842). fable은 한도 여유가 넉넉할 때만 고른다. 넘기는 이름은 Claude Code의 `--model` 별칭 그대로다 */
+export const AUTO_TIERS = ['haiku', 'sonnet', 'opus', 'fable'] as const;
+export type AutoTier = (typeof AUTO_TIERS)[number];
+
+/** 구독 한도 창 하나(usage-limits.ts의 LimitWindow와 같은 모양). 5시간·주간만 본다 */
+export interface QuotaWindowInput {
+  kind: string;
+  /** 0~100 */
+  usedPercent: number;
+  /** 초기화 시각(ISO). 없으면 여유를 모른다 */
+  resetsAt?: string;
+}
+
+/** 고르는 순간에 새로 묻지 않고 캐시에서 꺼낸 한도. 없으면(undefined) 모름이다 */
+export interface QuotaInput {
+  windows: readonly QuotaWindowInput[];
+  /** 읽은 시각(ISO). 없거나 30분보다 오래됐으면 모름으로 본다 */
+  fetchedAt?: string;
+}
+
+export interface QuotaRouteRequest {
+  prompt: string;
+  intent: RouteIntent;
+  /** 이 세션에서 지금까지 성공적으로 쓴 가장 높은 단계(fable 포함) */
+  stickyTier?: AutoTier;
+}
+
+export interface QuotaWindowView {
+  kind: 'five_hour' | 'weekly';
+  usedPercent?: number;
+  /** 여유 = 남은 사용률 − 남은 시간 비율(소수 넷째 자리). 양수면 페이스보다 덜 쓴 것이다. 모르면 없다 */
+  margin?: number;
+  /** ok 사용률·여유를 안다, no_margin 사용률만 안다, reset_passed 초기화가 지나 쓰지 않는다, invalid 값이 틀렸다 */
+  state: 'ok' | 'no_margin' | 'reset_passed' | 'invalid';
+}
+
+export interface QuotaRouteDecision {
+  tier: AutoTier;
+  /** 고른 까닭. 한도를 알면 창별 사용률·여유를 함께 적는다 */
+  reason: string;
+  complexity: RoutingDecision['complexity'];
+  risk: RoutingDecision['risk'];
+  stuckTo: boolean;
+  /** 한도를 보지 않은 규칙표(ADR-091)의 단계 */
+  base: CliTier;
+  /** 한도 때문에 올렸는지 내렸는지(stickiness를 넣은 단계와 견준다) */
+  adjustment: 'up' | 'down' | 'none';
+  quota: { known: boolean; unknownReason?: string; pressure: boolean; severe: boolean; windows: QuotaWindowView[] };
+}
+
+function epochMs(iso: string | undefined): number | undefined {
+  if (iso === undefined) return undefined;
+  const value = Date.parse(iso);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * 구독 한도를 보는 자동 모델 고르기(#1842). 판정은 Rust(cli_router.rs)가 한다. 한도 값과 지금 시각을 인자로 받는 순수 함수다 —
+ * 사용량 API를 부르지 않는다(부르는 쪽이 캐시된 값을 넘긴다).
+ *  - 기본 단계는 `routeCliTier`(ADR-091) 그대로.
+ *  - 올리기: 복잡·위험 요청이고 5시간·주간 두 창의 여유가 모두 +0.15 이상이면 fable.
+ *  - 내리기: 어느 창이든 여유가 −0.10 미만이거나 사용률 85% 이상이면 한 단계(opus→sonnet, fable→opus). 95% 이상이면 만들기도 sonnet까지.
+ *    압박일 때만 stickiness를 깬다. 만들기는 sonnet 아래로 가지 않고, 질문은 언제나 haiku.
+ *  - 모름(값 없음·읽은 시각 없음·30분 넘음·쓸 수 있는 창 없음)이면 `routeCliTier`와 같은 단계·이유다(fable 없음).
+ *  - 초기화 시각이 지난 창은 옛 값이라 쓰지 않는다.
+ */
+export function routeCliTierWithQuota(request: QuotaRouteRequest, quota: QuotaInput | undefined, nowMs: number): QuotaRouteDecision {
+  const quotaJson =
+    quota === undefined
+      ? undefined
+      : JSON.stringify({
+          windows: quota.windows.map((window) => ({ kind: window.kind, usedPercent: window.usedPercent, resetsAtMs: epochMs(window.resetsAt) ?? null })),
+          fetchedAtMs: epochMs(quota.fetchedAt) ?? null,
+        });
+  return JSON.parse(native.routeCliTierWithQuota(request.prompt, request.intent, request.stickyTier, quotaJson, nowMs)) as QuotaRouteDecision;
 }
