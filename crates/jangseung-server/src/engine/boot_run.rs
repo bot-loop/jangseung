@@ -712,7 +712,7 @@ impl Run {
         true
     }
 
-    /// `applyStatus`의 ready 갈래: 로그 따라가기와 사용량 감시를 켠다(`followLogs(session, 100)`·`watchUsage`). 파일 감시는 옮기지 않았다.
+    /// `applyStatus`의 ready 갈래: 로그 따라가기와 사용량 감시를 켠다(`followLogs(session, 100)`·`watchUsage`). 파일 감시는 `start_file_watch`가 켠다.
     /// 감시가 켜지지 못해도(취소됐다) 세션 상태는 그대로다
     fn start_watchers(&self) {
         let compose = self.boot.base().compose_ref(self.config.docker_bin());
@@ -728,6 +728,32 @@ impl Run {
             panic: self.panic_in_watch,
         };
         self.boot.watchers.start(ctx);
+    }
+
+    /// `applyStatus`의 ready 갈래의 `watchFiles`(ADR-346): 프로젝트 루트의 지금 모습을 훑은 뒤 파일 감시를 켠다.
+    /// 루트를 모르거나 읽지 못하면 서버 로그만 남기고 감시 없이 이어 간다(Node: `watchProjectFiles`가 던지면 로그만). 세션 상태는 그대로다
+    async fn start_file_watch(&self) {
+        let Some(root) = self.boot.project().prop("root").and_then(JsValue::as_str).map(std::path::PathBuf::from) else {
+            eprintln!("[b-studio] 세션 {}의 프로젝트 루트를 몰라 파일 변경을 감시하지 않습니다", self.id);
+            return;
+        };
+        let seen = match super::file_watch::first_scan(&root).await {
+            Ok(seen) => seen,
+            Err(reason) => {
+                eprintln!("[b-studio] 세션 {}의 파일 변경을 감시하지 못했습니다: {reason}", self.id);
+                return;
+            }
+        };
+        let ctx = super::file_watch::FileWatchCtx {
+            shared: self.shared.clone(),
+            id: self.id.clone(),
+            boot: self.boot.clone(),
+            root,
+            poll: self.options.file_poll,
+            debounce: self.options.file_debounce,
+            panic: self.panic_in_watch,
+        };
+        self.boot.watchers.start_files(ctx, seen);
     }
 
     /// `onServiceStatus`
@@ -794,6 +820,8 @@ impl Run {
         let applied = self.apply_status(&change);
         if applied && change.status == SessionStatus::Ready {
             self.start_watchers();
+            // 파일 감시는 지금 모습을 먼저 훑고 시작한다. 켜기를 기다리던 쪽(쓰기 직전 훅)은 이 함수가 끝나야 깨므로, 그 뒤의 쓰기는 감시가 본다
+            self.start_file_watch().await;
         }
         // Node는 저장을 예약하고 실패해도 세션을 계속한다. 이 엔진도 상태를 되돌리지 않는다(켜진 샌드박스는 그대로). 실패는 서버 로그에 남긴다
         if let Err(reason) = self.persist().await {
@@ -1037,6 +1065,13 @@ impl EngineApp {
         let shared = self.table()?;
         let table = locked(&shared);
         Some(table.get(session_id)?.live_boot()?.watchers().running())
+    }
+
+    /// 시험용: 파일 감시(ADR-346)가 지금 살아 있는가. 세션이 없거나 이 엔진이 만든 세션이 아니면 `None`
+    pub fn file_watch_running(&self, session_id: &str) -> Option<bool> {
+        let shared = self.table()?;
+        let table = locked(&shared);
+        Some(table.get(session_id)?.live_boot()?.watchers().files_running())
     }
 
     /// 시험용: 이 엔진이 만든 살아 있는 세션의 켜기 값과 세션 표. 세션이 없거나 이 엔진이 만든 세션이 아니면 `None`

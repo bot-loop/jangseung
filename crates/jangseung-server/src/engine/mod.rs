@@ -61,6 +61,7 @@ pub mod cleanup;
 pub mod create;
 pub mod create_reads;
 pub mod create_run;
+pub mod file_watch;
 pub mod first_request;
 pub mod issue_sync_skip;
 pub mod gate_browser;

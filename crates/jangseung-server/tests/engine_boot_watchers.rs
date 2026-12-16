@@ -231,8 +231,8 @@ struct Engine {
 }
 
 /// 켜기의 간격을 줄인 시험용 옵션
-fn fast_options(usage_interval: Duration) -> BootOptions {
-    BootOptions { dependency_poll_ms: 20, usage_interval, readiness: ReadinessOverride { interval_ms: Some(50.0), ..ReadinessOverride::default() }, ..BootOptions::default() }
+fn fast_options(usage_interval: Duration, file_poll: Duration, file_debounce: Duration) -> BootOptions {
+    BootOptions { dependency_poll_ms: 20, usage_interval, file_poll, file_debounce, readiness: ReadinessOverride { interval_ms: Some(50.0), ..ReadinessOverride::default() }, ..BootOptions::default() }
 }
 
 /// 엔진을 띄우는 조절 값
@@ -241,6 +241,10 @@ struct Opts<'a> {
     extra_env: Vec<(&'a str, &'a str)>,
     /// 사용량 읽기 주기(비면 시험용 200밀리초)
     usage_interval: Option<Duration>,
+    /// 파일 감시가 훑는 주기(비면 시험용 50밀리초)
+    file_poll: Option<Duration>,
+    /// 파일 감시가 변경을 묶는 시간(비면 시험용 150밀리초)
+    file_debounce: Option<Duration>,
     watch_panic: bool,
 }
 
@@ -256,7 +260,11 @@ async fn start_with(world: &World, opts: Opts<'_>) -> Engine {
     let env = Env::from_pairs(pairs.clone());
     let token_file = jangseung_server::engine::local_token::create(&env).unwrap();
     let token = std::fs::read_to_string(token_file).unwrap().trim_end().to_string();
-    let mut app = EngineApp::new(world.sessions.clone(), env).with_docker_bin(world.bin.join("docker").to_str().unwrap()).with_process_env(world.process_env()).with_boot_options(fast_options(opts.usage_interval.unwrap_or(Duration::from_millis(200))));
+    let mut app = EngineApp::new(world.sessions.clone(), env).with_docker_bin(world.bin.join("docker").to_str().unwrap()).with_process_env(world.process_env()).with_boot_options(fast_options(
+        opts.usage_interval.unwrap_or(Duration::from_millis(200)),
+        opts.file_poll.unwrap_or(Duration::from_millis(50)),
+        opts.file_debounce.unwrap_or(Duration::from_millis(150)),
+    ));
     if opts.watch_panic {
         app = app.with_watch_panic();
     }
@@ -715,6 +723,11 @@ async fn 감시가_패닉해도_세션_상태는_ready_그대로이고_멈추기
     assert!(of_type(&tap, "log").is_empty() && of_type(&tap, "usage").is_empty());
     assert!(world.follow_calls().is_empty());
     assert_eq!(world.count("stats"), 1, "켤 때의 부팅 네트워크 읽기뿐이어야 합니다");
+    // 파일 감시도 패닉으로 끝났다: 파일을 바꿔도 알림이 없다
+    wait_gone("패닉한 파일 감시", || engine.app.file_watch_running(&session.id) != Some(false)).await;
+    std::fs::write(work_dir(&engine, &session.id).await.join("app/after-panic.txt"), "x").unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(of_type(&tap, "files_changed").is_empty());
     // 이어서 멈추기도 된다
     let stopped = stop(&engine, &session.id).await;
     assert_eq!(stopped.status(), 200, "{}", String::from_utf8_lossy(&stopped.body));
@@ -736,4 +749,148 @@ async fn 켜기_기준_사진에는_로그도_사용량도_없어_그_이벤트�
     assert_eq!(base_types, ["notice", "status", "service", "service", "service", "boot_network", "status"]);
     let ours: Vec<String> = tap.types().into_iter().filter(|kind| kind != "usage").collect();
     assert_eq!(ours, base_types);
+}
+
+// ───────────────────────── 파일 감시(ADR-346) ─────────────────────────
+
+/// 세션의 작업 폴더(감시하는 프로젝트 루트)
+async fn work_dir(engine: &Engine, id: &str) -> PathBuf {
+    PathBuf::from(snapshot(engine, id).await["workDir"].as_str().expect("workDir"))
+}
+
+fn files_changed(revision: u64) -> Value {
+    json!({"type": "files_changed", "revision": revision})
+}
+
+#[tokio::test]
+async fn 켜자마자_바꾼_파일들을_한_번으로_묶어_알리고_수정_번호를_올리며_멈출_때_저장한다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    // 묶는 시간을 길게(3초) 둔다: 아래 세 변경은 0.25초씩 떨어져 있어(훑기 50밀리초의 몇 배) 서로 다른 훑기에 보이지만, 기계가 느려도 한 창에 든다
+    let engine = start_with(&world, Opts { file_debounce: Some(Duration::from_secs(3)), ..Opts::default() }).await;
+    let session = make_session(&world, &engine, &config_answer(false), success_answers()).await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    boot_ok(&engine, &session.id).await;
+    // 켜기 응답이 오자마자 바꾼다: 감시는 켜기가 끝나기 전에 지금 모습을 잡아 두었으므로 이 변경을 본다
+    let dir = work_dir(&engine, &session.id).await;
+    std::fs::write(dir.join("app/readme.txt"), "바뀐 데모\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(dir.join("app/new.txt"), "새 파일\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::create_dir(dir.join("app/empty")).unwrap();
+    wait_until("첫 파일 변경 알림", || !of_type(&tap, "files_changed").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let events = of_type(&tap, "files_changed");
+    assert_eq!(events, vec![files_changed(1)], "세 변경이 한 알림으로 묶여야 합니다");
+    // Node의 `{ type: 'files_changed', revision }`과 키 순서가 같다
+    assert_eq!(events[0].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["type", "revision"]);
+    assert_eq!(snapshot(&engine, &session.id).await["fileRevision"], 1);
+
+    // 알림이 나간 뒤의 변경은 다음 알림이다
+    std::fs::remove_file(dir.join("app/new.txt")).unwrap();
+    wait_until("둘째 파일 변경 알림", || of_type(&tap, "files_changed").len() >= 2).await;
+    assert_eq!(of_type(&tap, "files_changed"), vec![files_changed(1), files_changed(2)]);
+    assert_eq!(snapshot(&engine, &session.id).await["fileRevision"], 2);
+    // `files_changed`는 기록에 쌓지 않는 이벤트다(되감기 열에 남지 않는다). 올린 값은 저장 파일의 스냅샷에 실린다
+    let stopped = stop(&engine, &session.id).await;
+    assert_eq!(stopped.status(), 200, "{}", String::from_utf8_lossy(&stopped.body));
+    assert_eq!(world.stored(&session.id)["snapshot"]["fileRevision"], 2);
+    let replay = EventTap::open(&engine, &session.id).await;
+    assert!(replay.frames().iter().all(|frame| frame["type"] != "files_changed"), "기록에 파일 변경 알림이 쌓였습니다");
+}
+
+#[tokio::test]
+async fn 숨기는_경로의_변경과_처음부터_있던_파일은_알리지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    let engine = start(&world).await;
+    let session = make_session(&world, &engine, &config_answer(false), success_answers()).await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    boot_ok(&engine, &session.id).await;
+    let dir = work_dir(&engine, &session.id).await;
+    // 생성물 폴더·`.git`·`.env` 계열·릴레이 임시 이름(`isDeniedPath`)
+    for path in ["node_modules/pkg", "app/build", "app/.next"] {
+        std::fs::create_dir_all(dir.join(path)).unwrap();
+    }
+    for file in [".git/jangseung-test", "node_modules/pkg/index.js", ".env", "app/.env.local", "app/.env.example", "app/build/out.js", "app/.next/x", "app/x.b-studio-relay-1-y"] {
+        std::fs::write(dir.join(file), "x").unwrap();
+    }
+    // 훑기 50밀리초·묶기 150밀리초의 몇 배를 기다린다
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(of_type(&tap, "files_changed").is_empty(), "{:?}", of_type(&tap, "files_changed"));
+    assert!(snapshot(&engine, &session.id).await.get("fileRevision").is_none());
+    // 감시는 살아 있다: 숨기지 않는 경로를 바꾸면 첫 알림(1)이다
+    std::fs::write(dir.join("app/ok.txt"), "x").unwrap();
+    wait_until("파일 변경 알림", || !of_type(&tap, "files_changed").is_empty()).await;
+    assert_eq!(of_type(&tap, "files_changed"), vec![files_changed(1)]);
+}
+
+#[tokio::test]
+async fn 멈추면_파일_감시가_끝나고_묶던_알림도_그_뒤의_변경도_알리지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    // 묶는 시간을 길게(2초) 두어 멈추기가 묶는 창 안에 든다
+    let engine = start_with(&world, Opts { file_debounce: Some(Duration::from_secs(2)), ..Opts::default() }).await;
+    let session = make_session(&world, &engine, &config_answer(false), success_answers()).await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    boot_ok(&engine, &session.id).await;
+    assert_eq!(engine.app.file_watch_running(&session.id), Some(true));
+    let dir = work_dir(&engine, &session.id).await;
+    std::fs::write(dir.join("app/pending.txt"), "x").unwrap();
+    // 훑기(50밀리초)가 몇 번 돌아 변경을 본 뒤에 멈춘다
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopped = stop(&engine, &session.id).await;
+    assert_eq!(stopped.status(), 200, "{}", String::from_utf8_lossy(&stopped.body));
+    // 멈추기가 돌아왔을 때 감시는 이미 끝났다(단계가 끝나기를 기다린다)
+    assert_eq!(engine.app.file_watch_running(&session.id), Some(false));
+    std::fs::write(dir.join("app/after-stop.txt"), "x").unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(of_type(&tap, "files_changed").is_empty(), "{:?}", of_type(&tap, "files_changed"));
+    assert!(snapshot(&engine, &session.id).await.get("fileRevision").is_none());
+    assert!(world.stored(&session.id)["snapshot"].get("fileRevision").is_none());
+}
+
+#[tokio::test]
+async fn 켜기가_실패하면_파일_감시를_시작하지_않고_고친_뒤_켜면_감시는_하나뿐이다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    let engine = start(&world).await;
+    let session = make_session(&world, &engine, &config_answer(false), with(success_answers(), &[("build.code", "1"), ("build.err", "boom\n")])).await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    assert_eq!(boot(&engine, &session.id).await.status(), 502);
+    assert_eq!(engine.app.file_watch_running(&session.id), Some(false));
+    let dir = work_dir(&engine, &session.id).await;
+    std::fs::write(dir.join("app/while-failed.txt"), "x").unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(of_type(&tap, "files_changed").is_empty());
+
+    world.reset_docker();
+    world.answers(&success_answers());
+    boot_ok(&engine, &session.id).await;
+    // 이미 켜진 세션에 다시 켜기를 불러도 감시는 늘지 않는다
+    boot_ok(&engine, &session.id).await;
+    assert_eq!(engine.app.file_watch_running(&session.id), Some(true));
+    // 감시가 둘이면 한 변경에 알림이 둘(1, 2)이다. 실패한 켜기 동안의 변경은 켜기 전 모습에 들어 있어 알리지 않는다
+    std::fs::write(dir.join("app/once.txt"), "x").unwrap();
+    wait_until("파일 변경 알림", || !of_type(&tap, "files_changed").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(of_type(&tap, "files_changed"), vec![files_changed(1)]);
+}
+
+#[tokio::test]
+async fn 서버가_종료_신호를_받으면_파일_감시가_끝나고_그_뒤의_변경은_알리지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    let engine = start(&world).await;
+    let session = make_session(&world, &engine, &config_answer(false), success_answers()).await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    boot_ok(&engine, &session.id).await;
+    assert_eq!(engine.app.file_watch_running(&session.id), Some(true));
+    let dir = work_dir(&engine, &session.id).await;
+
+    engine.app.shutdown();
+    wait_gone("파일 감시", || engine.app.file_watch_running(&session.id) == Some(true)).await;
+    std::fs::write(dir.join("app/after-shutdown.txt"), "x").unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(of_type(&tap, "files_changed").is_empty(), "{:?}", of_type(&tap, "files_changed"));
 }
