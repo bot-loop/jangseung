@@ -750,3 +750,108 @@ async fn 버린_뒤의_프로젝트가_거름에_걸리면_새_샌드박스를_�
     // "이어받는 중"이 남지 않아 같은 답을 또 받는다
     assert_eq!(resume(&engine, &session.id).await.status(), 501);
 }
+
+// ───────────────────────── 체크포인트의 시크릿 선언(#1859) ─────────────────────────
+
+/// 체크포인트 쪽 studio.yaml(생성 파일 스냅샷)에 넣는 시크릿 선언
+const STUDIO_YAML_SECRET: &str = "version: 1\nname: demo\nworkflow:\n  required: [implement, checkpoint]\nservices:\n  app:\n    source: managed\n    template: nextjs\n    path: app\n    port: 3000\n    preview: browser\n    ready: { path: /, timeoutSeconds: 20 }\nsecrets:\n  PAYMENT_KEY: { services: [app] }\n";
+/// 지어낸 시크릿 값
+const FAKE_SECRET_VALUE: &str = "pk_test_fake_1859_abcdef";
+const CHECKPOINT_SECRETS: &str = "마지막 체크포인트의 studio.yaml이 시크릿을 선언했거나 그 선언을 확인하지 못해, 이 엔진은 문서를 시크릿 검사 없이 체크포인트로 남기지 않고 이어서 작업하지 않았습니다(아무것도 바꾸지 않았습니다)";
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=test", "-c", "user.email=test@example.com"]).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// 폴더 열기(ADR-067)처럼 studio.yaml을 git 추적 밖에 둔 원본 저장소로 세션을 만들고 켠 뒤 멈춘다. 체크포인트의 studio.yaml은 생성 파일 스냅샷(ADR-141)에만 있다
+async fn stopped_session_with_excluded_spec(world: &World, engine: &Engine) -> (Session, PathBuf, String) {
+    let source = world.projects.join("demo");
+    git(&source, &["init", "-q", "-b", "main"]);
+    std::fs::write(source.join(".git/info/exclude"), "/studio.yaml\n").unwrap();
+    git(&source, &["add", "-A"]);
+    git(&source, &["commit", "-q", "-m", "init"]);
+    let session = stopped_session(world, engine, with(success_answers(), &[("build.sleep", "1")])).await;
+    let work_dir = PathBuf::from(snapshot(engine, &session.id).await["workDir"].as_str().unwrap());
+    let head = git(&work_dir, &["rev-parse", "HEAD"]);
+    // 전제: 커밋에는 studio.yaml이 없고 스냅샷에만 있다
+    assert!(!git(&work_dir, &["ls-tree", "--name-only", &head]).lines().any(|name| name == "studio.yaml"));
+    let spec = work_dir.join(".git/b-studio/excluded").join(&head).join("files/studio.yaml");
+    assert_eq!(std::fs::read_to_string(&spec).unwrap(), STUDIO_YAML, "생성 파일 스냅샷이 없습니다");
+    (session, work_dir, head)
+}
+
+#[tokio::test]
+async fn 체크포인트가_선언한_시크릿을_작업_복사본에서만_지워도_문서를_검사_없이_체크포인트로_남기지_않고_501이다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    let engine = start(&world).await;
+    let (session, work_dir, head) = stopped_session_with_excluded_spec(&world, &engine).await;
+    // 마지막 체크포인트(의 생성 파일 스냅샷)는 시크릿을 선언한다. 작업 복사본의 studio.yaml은 선언하지 않는다(버리기 전 읽기는 지난다)
+    std::fs::write(work_dir.join(".git/b-studio/excluded").join(&head).join("files/studio.yaml"), STUDIO_YAML_SECRET).unwrap();
+    std::fs::create_dir_all(work_dir.join("docs")).unwrap();
+    std::fs::write(work_dir.join("docs/notes.md"), format!("결제 키: {FAKE_SECRET_VALUE}\n")).unwrap();
+
+    let response = resume(&engine, &session.id).await;
+    // 값은 어떤 커밋에도 없다
+    assert!(!git(&work_dir, &["log", "--all", "--reflog", "-p"]).contains(FAKE_SECRET_VALUE), "시크릿 값이 체크포인트에 들어갔다");
+    assert_eq!(response.status(), 501, "{}", text_of(&response));
+    assert_eq!(error_of(&response), CHECKPOINT_SECRETS);
+    // 아무것도 바꾸지 않았다: HEAD 그대로, 문서는 작업 복사본에 남았다, 새 샌드박스 없음, 멈춘 채
+    assert_eq!(git(&work_dir, &["rev-parse", "HEAD"]), head);
+    assert!(std::fs::read_to_string(work_dir.join("docs/notes.md")).unwrap().contains(FAKE_SECRET_VALUE));
+    assert!(world.calls().is_empty(), "{:?}", world.calls());
+    assert_eq!(world.stored(&session.id)["snapshot"]["status"], "stopped");
+}
+
+#[tokio::test]
+async fn 체크포인트의_studio_yaml을_읽지_못하면_모르는_입력이라_아무것도_바꾸지_않고_501이다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    let engine = start(&world).await;
+    let (session, work_dir, head) = stopped_session_with_excluded_spec(&world, &engine).await;
+    let spec = work_dir.join(".git/b-studio/excluded").join(&head).join("files/studio.yaml");
+    std::fs::create_dir_all(work_dir.join("docs")).unwrap();
+    std::fs::write(work_dir.join("docs/notes.md"), "문서\n").unwrap();
+
+    // 형식이 틀림(시크릿 이름 규칙 위반)
+    std::fs::write(&spec, format!("{STUDIO_YAML}secrets:\n  lower_case: {{ services: [app] }}\n")).unwrap();
+    let response = resume(&engine, &session.id).await;
+    assert_eq!(response.status(), 501, "{}", text_of(&response));
+    assert_eq!(error_of(&response), CHECKPOINT_SECRETS);
+    assert!(!text_of(&response).contains(work_dir.to_str().unwrap()), "거절 글에 서버 경로가 실렸다: {}", text_of(&response));
+    assert_eq!(git(&work_dir, &["rev-parse", "HEAD"]), head);
+
+    // 링크(가리키는 곳이 선언이 없는 올바른 파일이어도 따라가지 않는다)
+    let elsewhere = world.root.join("elsewhere.yaml");
+    std::fs::write(&elsewhere, STUDIO_YAML).unwrap();
+    std::fs::remove_file(&spec).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &spec).unwrap();
+    let response = resume(&engine, &session.id).await;
+    assert_eq!(response.status(), 501, "{}", text_of(&response));
+    assert_eq!(error_of(&response), CHECKPOINT_SECRETS);
+    assert_eq!(git(&work_dir, &["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read_to_string(work_dir.join("docs/notes.md")).unwrap(), "문서\n");
+    assert!(world.calls().is_empty(), "{:?}", world.calls());
+    assert_eq!(world.stored(&session.id)["snapshot"]["status"], "stopped");
+}
+
+#[tokio::test]
+async fn 체크포인트가_시크릿을_선언하지_않으면_생성_파일_스냅샷이_있어도_문서를_지키고_다시_켠다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    let engine = start(&world).await;
+    let (session, work_dir, head) = stopped_session_with_excluded_spec(&world, &engine).await;
+    std::fs::create_dir_all(work_dir.join("docs")).unwrap();
+    std::fs::write(work_dir.join("docs/notes.md"), "문서\n").unwrap();
+
+    let response = resume(&engine, &session.id).await;
+    assert_eq!(response.status(), 202, "{}", text_of(&response));
+    // 문서는 체크포인트로 남았다(HEAD가 문서 체크포인트로 옮겨 갔다)
+    assert_ne!(git(&work_dir, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&work_dir, &["show", "HEAD:docs/notes.md"]), "문서");
+    follow_new_sandbox(&world, &session.id, &session.sandbox).await;
+    wait_until("ready", || world.stored(&session.id)["snapshot"]["status"] == "ready").await;
+    stop_session(&engine, &session.id).await;
+}

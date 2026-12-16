@@ -11,6 +11,8 @@
 //! - 스냅샷의 `terminalInferred`(끊은 턴 추정, 이 엔진은 만들지 않는다), 값의 모양이 Node가 던지는 모양(글자가 아닌 `label`·`lastRequest`·`updatedAt` 등).
 //!
 //! 칸마다 Node가 정보가 없을 때 내는 것과 같게 비운다: 작업 분해 레인·플릿(`group`)·"쓰다 만 글"(`terminal.draft`)·정체 감시는 이 엔진에 없다.
+//! 잠금: 세션 표 잠금 아래서는 잎 잠금(터미널 칸, `LiveBoot`의 기억들)만 잡는다. 실행 칸(`RunSlot`)과 열린 실행의 상태(`run.terminal()`)는 표 잠금을 놓은 **뒤에** 읽는다
+//! (`terminal_run`의 잠금 순서, #1849: 실행 열기가 실행 칸을 쥔 채 표를 잡는다). 그래서 스냅샷과 실행 칸에서 읽은 값(`runningSince`·게이트 반복 알림)은 한 순간의 값이 아니다.
 //! 화면용 집계다: **막는 쪽도 여는 쪽도 아니다**(어떤 세션을 보여 줄지는 부르는 쪽이 `open_for`로 정한다. Node도 세션은 로그인한 모두에게 같은 집합이다).
 
 use jangseung_guard::docker_format::strip_ansi;
@@ -128,10 +130,34 @@ fn parse_event(text: &str) -> Res<JsValue> {
     jangseung_guard::js_json::parse(&decoded).map_err(|_| "기록의 이벤트를 읽지 못했습니다".to_owned())
 }
 
-/// 표를 읽는 동안 세션마다 원자료를 모은다
-fn collect(ports: &Ports<'_>) -> Res<Vec<Source>> {
-    let table = locked(ports.shared);
-    let mut sources = Vec::new();
+/// 표 잠금 아래서 모은 원자료와 그 세션의 켜기 값(살아 있는 세션만). 실행 칸은 표를 놓은 뒤 이 켜기 값으로 읽는다
+type Collected = (Source, Option<std::sync::Arc<super::boot_run::LiveBoot>>);
+
+/// 표를 읽는 동안 세션마다 원자료를 모은다. 실행 칸(`RunSlot`)과 열린 실행의 상태(`run.terminal()`)는 **표 잠금을 놓은 뒤에** 읽는다(아래 `fill_runs`, #1849)
+fn collect(ports: &Ports<'_>, gap: &dyn Fn()) -> Res<Vec<Source>> {
+    let mut collected = Vec::new();
+    {
+        let table = locked(ports.shared);
+        collect_locked(&table, ports, gap, &mut collected)?;
+    }
+    Ok(collected.into_iter().map(fill_runs).collect())
+}
+
+/// 표 잠금을 놓은 뒤 실행 칸을 읽어 채운다. 실행 열기(`begin_terminal_run`)가 실행 칸 잠금을 쥔 채 표 잠금을 잡으므로(붙이기·재확인·이벤트·거울),
+/// 표 잠금을 쥔 채 실행 칸을 잡으면 둘이 서로 기다려 멈춘다. 그래서 표에서 읽은 값과 실행 칸에서 읽은 값은 한 순간의 값이 아니다(화면용 집계라 판정에 쓰지 않는다)
+fn fill_runs((mut source, boot): Collected) -> Source {
+    if let Some(boot) = boot {
+        source.running_since = boot.run_slot().current().map(|run| run.started_at.clone());
+        source.gate_repeat = boot.run_slot().open_run(boot.state()).and_then(|run| {
+            let state = run.terminal();
+            state.gate_repeat.as_ref().filter(|repeat| repeat.notified).map(|repeat| (repeat.count, super::gate_repeat_note::describe_checks(&repeat.checks)))
+        });
+    }
+    source
+}
+
+/// 표 잠금 아래서 읽는 몫. 여기서는 실행 칸·실행 상태 잠금을 잡지 않는다(잡는 것은 표 → 잎 잠금뿐이다: 상태 코어, 켜기 값의 기억들, 터미널 칸)
+fn collect_locked(table: &super::table::Engine, ports: &Ports<'_>, gap: &dyn Fn(), sources: &mut Vec<Collected>) -> Res<()> {
     for entry in table.entries() {
         let Some(view) = entry.view() else { return Err("스냅샷이 객체가 아닙니다".to_owned()) };
         let id = entry.id().to_owned();
@@ -157,6 +183,7 @@ fn collect(ports: &Ports<'_>) -> Res<Vec<Source>> {
         }
         // 멈춘 세션은 Node가 기억(`store.sessions`)에서 빼고 보관(`archived`)으로 옮긴다: 활동·할 수 있는 일·에이전트 내역·브랜치·바뀐 파일 수가 모두 없다
         let boot = entry.live_boot().filter(|_| entry.is_created_here() && snapshot.prop("status").and_then(JsValue::as_str) != Some("stopped"));
+        gap();
         let mut source = Source {
             id: id.clone(),
             snapshot,
@@ -177,8 +204,7 @@ fn collect(ports: &Ports<'_>) -> Res<Vec<Source>> {
             has_runs,
             has_cli_cost,
         };
-        if let Some(boot) = boot {
-            source.running_since = boot.run_slot().current().map(|run| run.started_at.clone());
+        if let Some(boot) = &boot {
             if source.snapshot.prop("status").and_then(JsValue::as_str) == Some("starting") {
                 source.booting_since = boot.booting_since();
             }
@@ -191,14 +217,10 @@ fn collect(ports: &Ports<'_>) -> Res<Vec<Source>> {
                 JsValue::Arr(items) => items.first(),
                 _ => None,
             }).and_then(|first| first.prop("sha")).and_then(JsValue::as_str) == Some(size.sha.as_str()));
-            source.gate_repeat = boot.run_slot().open_run(boot.state()).and_then(|run| {
-                let state = run.terminal();
-                state.gate_repeat.as_ref().filter(|repeat| repeat.notified).map(|repeat| (repeat.count, super::gate_repeat_note::describe_checks(&repeat.checks)))
-            });
         }
-        sources.push(source);
+        sources.push((source, boot));
     }
-    Ok(sources)
+    Ok(())
 }
 
 /// `capabilitiesOf(...)`(`sessionCapabilities`). 카드 실행 맥락(`terminalTaskContext`)은 이 엔진이 걸지 않는다
@@ -790,9 +812,15 @@ const PLANS_ENV: &str = "JANGSEUNG_TASK_PLANS_DIR";
 const FLEETS_ENV: &str = "JANGSEUNG_FLEETS_DIR";
 
 pub fn compute(ports: &Ports<'_>) -> Res<Overview> {
+    compute_gap(ports, &|| {})
+}
+
+/// `compute`의 시험용 틈: 세션 표 잠금을 쥔 동안 세션마다 `gap`을 부른다. 시험이 이 틈에 실행 열기를 끼워 넣어 두 잠금이 엇갈려 멈추지 않는지 본다(#1849)
+#[doc(hidden)]
+pub fn compute_gap(ports: &Ports<'_>, gap: &dyn Fn()) -> Res<Overview> {
     no_records(ports.env, PLANS_ENV, "task-plans", "작업 분해 계획")?;
     no_records(ports.env, FLEETS_ENV, "fleets", "플릿")?;
-    let sources = collect(ports)?;
+    let sources = collect(ports, gap)?;
     let now = now_ms();
     let mut rows = sources.iter().map(|source| evaluate(source, ports, now)).collect::<Res<Vec<_>>>()?;
     // 개입 필요 먼저, 그다음 작업 중, 그다음 최근 활동 순. 하나뿐이면 Node의 `sort`는 비교 함수를 부르지 않는다
