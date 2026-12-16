@@ -4,9 +4,9 @@
 //! `allowCheckChangesNext` 지움 → 수명 코어 `run_stop`의 단계 순서(`STOP_STEPS`, 마지막에 저장) → 스냅샷.
 //!
 //! **단계마다 이 엔진에 대상이 있는가**(없는 단계는 빈 단계다. 근거는 코드에서 찾은 것이고 아래 `NO_TARGET`의 주석에 적었다):
-//! - 실제로 한다: `clear_violation`(담아 둔 위반 비우기)·`clear_terminal_attention`(Notification 훅이 세운 사람 기다림 표시 지우기, #1816)·`settle_terminal_run`(열린 터미널 실행 닫기, H6e-3, ADR-330)·`abort_log_follower`·`clear_usage_timer`(ready 뒤 감시를 끊고 끝나기를 기다린다, ADR-272), `dispose_terminal`(열린 터미널을 닫고 표에서 지움(`TerminalCore::dispose_checked`) + 세션 터미널 방식의 백엔드 하나가 남긴 컨테이너·관문 설정을 지움, 열린 적이 없어도 늘 부른다), `close_gateway`(그 세션의 관문 서버 닫기, ADR-279), `destroy_sandbox`(compose down → 이미지 → 작업 폴더 → 복사본),
+//! - 실제로 한다: `clear_violation`(담아 둔 위반 비우기)·`clear_terminal_attention`(Notification 훅이 세운 사람 기다림 표시 지우기, #1816)·`settle_terminal_run`(열린 터미널 실행 닫기, H6e-3, ADR-330)·`abort_log_follower`·`clear_usage_timer`(ready 뒤 감시를 끊고 끝나기를 기다린다, ADR-272)·`close_file_watcher`(파일 감시를 끊고 끝나기를 기다린다, 묶던 알림은 버린다, ADR-346), `dispose_terminal`(열린 터미널을 닫고 표에서 지움(`TerminalCore::dispose_checked`) + 세션 터미널 방식의 백엔드 하나가 남긴 컨테이너·관문 설정을 지움, 열린 적이 없어도 늘 부른다), `close_gateway`(그 세션의 관문 서버 닫기, ADR-279), `destroy_sandbox`(compose down → 이미지 → 작업 폴더 → 복사본),
 //!   `mark_services_stopped`, `apply_status`(상태 거울과 `status` 이벤트, 점유 거울), `clear_sandbox_link`, `flush_persist`.
-//! - 빈 단계(이 엔진이 그 대상을 만들지 않는다): 정체 감시·파일 감시·미리보기 프록시.
+//! - 빈 단계(이 엔진이 그 대상을 만들지 않는다): 정체 감시·미리보기 프록시.
 //!
 //! 이 Future가 버려지면: 멈추기는 따로 띄운 작업이라 요청이 끊겨도 끝까지 돈다(`begin_stop`이 `Started`를 돌려준 뒤에는 `await` 없이 작업을 띄운다: 멈추는 중으로 남지 않는다).
 //! 패닉하면: 단계마다 패닉을 잡아 그 단계의 실패로 센다. 던지는 단계면 멈추기가 그 오류로 끝나고(코어가 "멈추는 중"을 풀어 다시 멈출 수 있다) 삼키는 단계면 이어 간다.
@@ -71,14 +71,14 @@ pub(super) enum StopResult {
 
 /// 이 엔진에 대상이 없어 빈 단계로 두는 단계들. 각 단계가 가리키는 대상을 이 엔진이 만들지 않는다는 근거:
 /// - `stop_stall_watch`: 정체 감시는 이 엔진에 없다(`RunHost::start_stall_watch`가 빈 구현).
-/// - `close_file_watcher`: 파일 감시는 옮기지 않았다(사람이 정했다). `abort_log_follower`·`clear_usage_timer`는 ADR-272가 실제 정리로 바꿨다(`watch_run`).
+/// - (`close_file_watcher`는 빈 단계가 아니다: ADR-346이 파일 감시를 옮겨 실제 정리로 바꿨다. `abort_log_follower`·`clear_usage_timer`는 ADR-272가 바꿨다(`watch_run`))
 /// - (`close_gateway`는 빈 단계가 아니다: ADR-279가 `SessionGateways::close`를 이었다. 관문을 띄우는 길은 아직 없어 지금은 닫을 것이 없지만, 닫는 쪽은 먼저 잇는다)
 /// - `close_preview_proxies`: 미리보기 프록시는 요청이 열고, 이 엔진은 미리보기 관문을 열지 않는다(`create_run`이 그 설정을 거른다).
 /// - (`clear_violation`·`settle_terminal_run`은 빈 단계가 아니다: ADR-330이 채웠다. 터미널 실행은 요청 훅(H3)이 열고 위반은 감시(H6e)가 담는다. 이전 이 목록은 "이 엔진이 터미널 실행을 만들지 않는다"를 근거로 둘을 비웠다)
-const NO_TARGET: [&str; 3] = ["stop_stall_watch", "close_file_watcher", "close_preview_proxies"];
+const NO_TARGET: [&str; 2] = ["stop_stall_watch", "close_preview_proxies"];
 /// 실제로 하는 단계들(수명 코어의 단계 이름과 같다). `step`의 분기와 같아야 한다(아래 시험이 코어의 단계와 맞춰 본다)
 #[cfg(test)]
-const DONE_HERE: [&str; 11] = ["clear_violation", "clear_terminal_attention", "settle_terminal_run", "abort_log_follower", "clear_usage_timer", "dispose_terminal", "close_gateway", "destroy_sandbox", "mark_services_stopped", "apply_status", "clear_sandbox_link"];
+const DONE_HERE: [&str; 12] = ["clear_violation", "clear_terminal_attention", "settle_terminal_run", "abort_log_follower", "clear_usage_timer", "close_file_watcher", "dispose_terminal", "close_gateway", "destroy_sandbox", "mark_services_stopped", "apply_status", "clear_sandbox_link"];
 
 struct StopCtx {
     /// 터미널·관문 표를 쥔다(`terminals`·`gateways`). 멈추는 동안만 사는 값이라 순환이 없다
@@ -118,6 +118,11 @@ impl StopCtx {
             }
             "clear_usage_timer" => {
                 self.boot.watchers().stop_usage().await;
+                Ok(())
+            }
+            "close_file_watcher" => {
+                // `session.fileWatcher?.close()`: 묶던 알림은 버리고 감시가 끝나기를 기다린다(ADR-346)
+                self.boot.watchers().stop_files().await;
                 Ok(())
             }
             "dispose_terminal" => self.dispose_terminal().await,

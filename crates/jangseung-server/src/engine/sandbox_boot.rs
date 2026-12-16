@@ -97,12 +97,16 @@ pub struct BootOptions {
     pub stats_timeout_ms: f64,
     /// ready 뒤 사용량 읽기 주기(`USAGE_INTERVAL_MS`, ADR-272)
     pub usage_interval: Duration,
+    /// ready 뒤 파일 감시가 작업 폴더를 훑는 주기(ADR-346)
+    pub file_poll: Duration,
+    /// 파일 감시가 변경을 묶는 시간(`debounceMs`, ADR-346)
+    pub file_debounce: Duration,
     pub readiness: ReadinessOverride,
 }
 
 impl Default for BootOptions {
     fn default() -> Self {
-        Self { dependency_poll_ms: 500, dependency_wait_ms: 300_000, stats_timeout_ms: 15_000.0, usage_interval: super::watch_run::USAGE_INTERVAL, readiness: ReadinessOverride::default() }
+        Self { dependency_poll_ms: 500, dependency_wait_ms: 300_000, stats_timeout_ms: 15_000.0, usage_interval: super::watch_run::USAGE_INTERVAL, file_poll: super::file_watch::FILE_POLL, file_debounce: super::file_watch::FILE_DEBOUNCE, readiness: ReadinessOverride::default() }
     }
 }
 
