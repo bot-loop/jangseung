@@ -428,8 +428,6 @@ async fn 이_엔진이_판정하지_못하는_요청은_아무것도_만들기_�
     let rules = r#"{"projectId":"demo","route":"rules","terminal":true,"request":"고쳐 주세요"}"#.to_owned();
     for (name, body) in [
         ("규칙으로 고르기", rules),
-        ("확인 선언 변경 허용(만들기 실행)", routed(&json!("고쳐 주세요"), r#""allowCheckChanges":true"#)),
-        ("확인 선언 변경 허용(intent 없음도 만들기)", routed(&json!("고쳐 주세요"), r#""allowCheckChanges":true,"intent":"build""#)),
         ("내 폴더 방식", routed(&json!("고쳐 주세요"), r#""workspace":"local""#)),
         ("계정을 고름", routed(&json!("고쳐 주세요"), r#""accountId":"claude-code""#)),
         // 설계 승인이 걸릴 수 있는 요구사항 id: 설계 문서를 읽는 판정은 옮기지 않았다
@@ -448,7 +446,7 @@ async fn 이_엔진이_판정하지_못하는_요청은_아무것도_만들기_�
         assert_eq!(response.status(), 501, "{name}: {}", text_of(&response));
         assert_nothing_made(&world, &engine);
     }
-    // 읽기만 요청은 확인 선언 변경 허용을 쓰지 않으므로(Node: build일 때만) 막지 않는다
+    // 확인 선언 변경 허용은 옮겼다(ADR-345, 가져가는 실행은 `engine_check_changes.rs`가 본다): 읽기만 요청도 만들기 요청도 만든다
     let ask = send(&engine, "POST", "/api/sessions", Some(&routed(&json!("설명해 주세요"), r#""allowCheckChanges":true,"intent":"ask""#))).await;
     assert_eq!(ask.status(), 201, "{}", text_of(&ask));
     stop(&world, &engine, ID).await;

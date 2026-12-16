@@ -63,7 +63,7 @@ const CREATING: &str = "이 프로세스가 만드는 중인 세션의 터미널
 
 /// 터미널 통로 앞부분의 검사(`assertTerminalAccess`): 이 컴퓨터 주소 → 로컬 토큰 → (사용자는 앞단이 확인했다) → 세션 복구. 복구가 끝난 표와 권한 정책을 돌려준다.
 /// Node와 같은 순서다: 주소·토큰 거절은 복구(치우기, docker를 부를 수 있다)보다 앞이다
-async fn prelude(app: &EngineApp, headers: &HeaderMap) -> Result<(Shared, ManagePolicy), Response> {
+pub(super) async fn prelude(app: &EngineApp, headers: &HeaderMap) -> Result<(Shared, ManagePolicy), Response> {
     let env = app.env();
     create::assert_local_request(env, headers)?;
     assert_local_token(env, headers)?;
@@ -129,7 +129,7 @@ fn target_refusal(app: &EngineApp, engine: &Engine, id: &str) -> Result<(), Refu
 
 /// `authorizeSessionOwner`: 터미널을 움직이는 요청(열기·입력·크기)은 세션을 만든 사람만. 인증을 끈 개인 PC는 늘 통과한다.
 /// **여는 쪽(허용 목록)**: 이름은 저장된 값과 정확히 같아야 하고, 없는 세션·만든 사람이 없는 세션은 통과하지 않는다. 관리자도 안 된다(#1353)
-fn owner_refusal(app: &EngineApp, engine: &Engine, id: &str, user: &str) -> Result<(), Refusal> {
+pub(super) fn owner_refusal(app: &EngineApp, engine: &Engine, id: &str, user: &str) -> Result<(), Refusal> {
     match auth::auth_mode_name(app.env()) {
         Some("none") => return Ok(()),
         Some(_) => {}

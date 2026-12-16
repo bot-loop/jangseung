@@ -268,6 +268,8 @@ async fn after_passed(
             StopOutcome::default()
         }
         SettleOutcome::Violation(reason) => close_for_violation_kept(front, run, &reason, false, kept.as_deref()).await,
+        // 저장 중에는 취소를 받지 않아(`begin_saving`·`cancel_run`) 닿지 않는 갈래다. 닿으면 통과로 닫지 않고 취소로 닫는다(체크포인트는 그대로 두고 그 뒤 변경만 되돌린다)
+        SettleOutcome::Cancelling => close_cancelled(front, run).await,
     }
 }
 

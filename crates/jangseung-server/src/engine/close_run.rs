@@ -17,6 +17,7 @@
 //! # 끝 알림 (`announce`)
 //! 점유 거울 맞추기 → 사람을 기다린다는 표시 지우기 → 닫힌 실행 적기(`note_closed_run`, 늦게 온 사용량이 이 실행에 붙는 창) → (세션이 멈추는 중이면 여기서 끝) → 모델 관측 기록 → `run_finished` 이벤트 → 저장 예약(Node의 `emit`이 저장을 예약한다).
 //! 정체 감시는 이 엔진에 없어(`RunHost::start_stall_watch`가 빈 구현) 멈출 것이 없다. 취소 신호에 닫기를 붙이는 쪽(`watch_cancel`)도 빈 구현이라 중단 신호를 올려도 닫기가 다시 시작되지 않는다.
+//! 화면의 취소(`cancel_run`, #1843)는 신호를 세운 뒤 닫기 태스크를 직접 띄운다(그 태스크도 `serial` 뒤에서 이 닫기를 부르고, 이미 닫혔으면 아무것도 하지 않는다).
 //! `run_finished`의 `durationMs`는 닫는 순간에 새로 잰다. 실행 시작 시각은 `opened_ms`다(Node의 `Date.parse(run.startedAt)`보다 몇 ms 앞선다: 늦게 온 사용량이 붙는 창이 더 일찍 시작할 뿐이다, 텔레메트리와 같은 선택).
 //!
 //! # 부르는 자리마다 막는 쪽인가 여는 쪽인가
@@ -53,7 +54,7 @@ use jangseung_session::json_text::parse_encoded;
 use jangseung_session::outcome::FinishedStatus;
 use jangseung_session::status::SessionStatus;
 use jangseung_session::terminal_text::{git_realign_failure_reason, git_realign_restored_reason, GIT_MEMORY_MISSING_REASON};
-use jangseung_session::terminal::{CloseFacts, CloseKind, CloseText, EndStatus, ANNOUNCE_RUN, BUILD_SUMMARY, DETACH_RUN, NOTICE_PLATFORM, REVERT_HOST_ONLY, REVERT_RUN};
+use jangseung_session::terminal::{CloseFacts, CloseKind, CloseText, EndStatus, PassBegin, ANNOUNCE_RUN, BUILD_SUMMARY, DETACH_RUN, NOTICE_PLATFORM, REVERT_HOST_ONLY, REVERT_RUN};
 
 use super::boot_run::LiveBoot;
 use super::checkpoint_save::{ReconcileFn, Reconciled};
@@ -326,12 +327,15 @@ pub enum SettleOutcome {
     AlreadyClosed,
     /// 실행에 위반이 적혀 있다. **닫기를 시작하지 않았다**(통과로 닫지 않는다). 부른 쪽이 `abandon_for_violation`으로 실패로 닫는다
     Violation(String),
+    /// 사용자의 취소나 한도 멈춤이 점유의 단계를 `취소 중`으로 바꿨다(신호는 아직일 수 있다). **닫기를 시작하지 않았다**(통과로 닫지 않는다). 부른 쪽이 취소로 닫는다(#1843, ADR-344)
+    Cancelling,
 }
 
 /// 통과로 닫기를 시작하되 **위반이 적혀 있으면 시작하지 않는다**(H6e-3, R1′). 위반 읽기와 닫기 시작이 `run.terminal()` 한 잠금 아래라서,
 /// 접수(`terminal_violation`)가 어느 순서로 오든 (1) 접수가 먼저면 여기서 위반을 보고 닫지 않고, (2) 여기가 먼저면 접수가 닫는 중인 실행을 보고 다음 실행의 몫으로 담는다.
 /// 위반이 통과한 실행에 붙지 않고 사라지는 순서가 없다. 막는 쪽이다: 위반을 읽을 수 있는 한 통과로 닫지 않는다.
-/// 턴 끝 본체(H6e-5)가 `decide_after_checkpoint`가 `Settle`을 낸 뒤 `settle_terminal_run` 대신 이것을 부른다
+/// 턴 끝 본체(H6e-5)가 `decide_after_checkpoint`가 `Settle`을 낸 뒤 `settle_terminal_run` 대신 이것을 부른다.
+/// 닫기 시작은 코어의 `begin_terminal_pass`다: 점유의 단계가 `취소 중`이면 시작하지 않고 `Cancelling`이다(화면의 취소가 단계를 먼저 바꾸고 신호를 나중에 세우는 틈, #1843, ADR-344)
 pub async fn settle_terminal_run_unless_violation(host: &dyn CloseHost, run: &Arc<ActiveRun>, finished: &Settled<'_>) -> SettleOutcome {
     settle_terminal_run_gap(host, run, finished, || {}).await
 }
@@ -346,14 +350,15 @@ pub async fn settle_terminal_run_gap(host: &dyn CloseHost, run: &Arc<ActiveRun>,
             Some(reason) => Err(reason),
             None => {
                 gap();
-                Ok(host.run_host().state().begin_terminal_close(run.ticket, CloseKind::Settle(finished.status)).is_some())
+                Ok(host.run_host().state().begin_terminal_pass(run.ticket, finished.status))
             }
         }
     };
     match began {
         Err(reason) => SettleOutcome::Violation(reason),
-        Ok(false) => SettleOutcome::AlreadyClosed,
-        Ok(true) => {
+        Ok(PassBegin::Closed) => SettleOutcome::AlreadyClosed,
+        Ok(PassBegin::Cancelling) => SettleOutcome::Cancelling,
+        Ok(PassBegin::Began(_)) => {
             finish_settled(host, run, finished).await;
             SettleOutcome::Closed
         }

@@ -1343,3 +1343,22 @@ async fn 미룬_위반을_가져오지_못했으면_가짜_위반을_되돌려_�
 
     assert!(host.violation.pending.take().is_none(), "가져오지 못한 위반을 가짜로 되돌려 담았다");
 }
+
+// ═════════════════════════ 사용자 취소(#1843, ADR-344) ═════════════════════════
+
+/// 화면의 취소는 코어의 단계를 `취소 중`으로 먼저 바꾸고 신호는 나중에 세운다. 바뀐 것 없음을 확인한 뒤 통과로 닫기 직전에 그 단계 변경만 들어와도 통과(`done`)로 닫지 않고 취소로 닫는다
+#[tokio::test]
+async fn 바뀐_것_없음으로_통과하기_직전에_취소_단계만_서도_통과로_닫지_않는다() {
+    let host = FakeFront::new();
+    let run = host.open("요청", false).await;
+    let (target, front_host) = (run.clone(), host.clone());
+    // 생성 파일을 읽은 직후(판정이 바뀐 것 없음을 정한 뒤, `settle_done`의 취소 신호 확인보다 앞)
+    host.hook("pending_excluded_files", move || {
+        assert!(matches!(front_host.state().cancel_run(&target.id), Ok(jangseung_session::claim::CancelOutcome::Started)));
+    });
+
+    closed_reply(front(&host, &run, "답").await);
+
+    assert_eq!(status_of(&host), "cancelled", "취소 중인 실행이 통과로 닫혔다");
+    assert!(host.closed(&run));
+}

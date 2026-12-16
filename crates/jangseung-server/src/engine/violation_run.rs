@@ -213,7 +213,7 @@ pub async fn terminal_cli_ended_gap(host: &dyn ViolationHost, gap: impl FnOnce()
         (EndStatus::Failed, Some(feedback)) => cli_ended_reason(&clip_text(feedback, FEEDBACK_CLIP)),
         _ => "CLI가 끝나 요청을 닫았습니다.".to_owned(),
     };
-    close_without_verdict(host, &run, status, &reason).await;
+    close_without_verdict(host, &run, status, Some(&reason)).await;
 }
 
 /// `terminalTurnFailed(id, input)`: API 오류(사용 한도·인증·과부하)로 턴이 끝났다(StopFailure). 늘 실패로 닫고 되돌린다(게이트를 돌리지 않는다).
@@ -233,14 +233,15 @@ pub async fn terminal_turn_failed_gap(host: &dyn ViolationHost, error: Option<&s
         _ => String::new(),
     };
     let reason = format!("API 오류({})로 턴이 끝나 요청을 닫았습니다.{tail}", api_error_kind(error));
-    close_without_verdict(host, &run, EndStatus::Failed, &reason).await;
+    close_without_verdict(host, &run, EndStatus::Failed, Some(&reason)).await;
 }
 
-/// 판정을 내지 않고 닫는다(CLI 종료·턴 실패). `serial` 아래서 닫고, 위반을 처리하지 않은 채 닫았다면 남은 위반을 다음 실행의 몫으로 넘긴다
-async fn close_without_verdict(host: &dyn ViolationHost, run: &Arc<ActiveRun>, status: EndStatus, reason: &str) {
+/// 판정을 내지 않고 닫는다(CLI 종료·턴 실패·화면의 취소). `serial` 아래서 닫고, 위반을 처리하지 않은 채 닫았다면 남은 위반을 다음 실행의 몫으로 넘긴다.
+/// 사유가 없으면(`None`, 화면의 취소) 끝 글은 닫기 조립이 정한 글이다("요청을 취소하고 …")
+pub(super) async fn close_without_verdict(host: &dyn ViolationHost, run: &Arc<ActiveRun>, status: EndStatus, reason: Option<&str>) {
     {
         let _serial = run.serial.lock().await;
-        abandon_terminal_run(host.close(), run, &Abandon { status, reason: Some(reason), platform_failure: None, outcome_known: false }).await;
+        abandon_terminal_run(host.close(), run, &Abandon { status, reason, platform_failure: None, outcome_known: false }).await;
     }
     // 이 길로 닫았든 이미 닫혀 있었든 남은 위반이 있으면 사라지지 않게 넘긴다
     carry_run_violation(host, run).await;

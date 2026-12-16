@@ -167,6 +167,34 @@ fn a_detached_run_can_still_be_closed_even_after_the_slot_was_cleared_by_stop() 
     assert_eq!(state.begin_terminal_close(ticket, CloseKind::Settle(FinishedStatus::Cancelled)), None);
 }
 
+#[test]
+fn passing_close_does_not_start_while_the_run_is_cancelling() {
+    // 화면의 취소(#1843): 단계만 `취소 중`으로 바뀌고 신호는 아직이어도 통과로 닫기를 시작하지 않는다(닫힘 표시도 남기지 않는다)
+    let state = ready();
+    let ticket = state.begin_terminal_run("t").unwrap();
+    assert_eq!(state.cancel_run("t"), Ok(crate::claim::CancelOutcome::Started));
+    assert_eq!(state.begin_terminal_pass(ticket, FinishedStatus::Done), PassBegin::Cancelling);
+    assert!(!state.terminal_run_closed(ticket), "취소로 닫을 수 있게 열어 둔다");
+    // 취소로 닫는 쪽은 그대로 닫는다
+    assert!(state.begin_terminal_close(ticket, CloseKind::Abandon(facts(EndStatus::Cancelled))).is_some());
+    assert_eq!(state.begin_terminal_pass(ticket, FinishedStatus::Done), PassBegin::Closed);
+}
+
+#[test]
+fn passing_close_starts_once_on_a_running_or_saving_run_and_ignores_unknown_tickets() {
+    let state = ready();
+    let ticket = state.begin_terminal_run("t").unwrap();
+    assert!(matches!(state.begin_terminal_pass(ticket, FinishedStatus::Done), PassBegin::Began(decision) if decision.action == Action::None && decision.text == CloseText::Settled));
+    assert!(state.terminal_run_closed(ticket));
+    assert_eq!(state.begin_terminal_pass(ticket, FinishedStatus::Done), PassBegin::Closed);
+    assert!(state.release(ticket));
+    // 저장 중(취소를 받지 않는 단계)은 통과로 닫는다
+    let saving = state.begin_terminal_run("s").unwrap();
+    assert!(state.set_phase(saving, Phase::Saving));
+    assert!(matches!(state.begin_terminal_pass(saving, FinishedStatus::Done), PassBegin::Began(_)));
+    assert_eq!(state.begin_terminal_pass(0, FinishedStatus::Done), PassBegin::Closed);
+}
+
 type Trace = Arc<Mutex<Vec<String>>>;
 
 async fn close(state: &SessionState, ticket: Ticket, trace: &Trace) {

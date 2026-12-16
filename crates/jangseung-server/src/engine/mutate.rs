@@ -133,7 +133,7 @@ const LIVE_NOT_READY: &str = "이 프로세스가 만드는 중인 세션의 이
 const LABEL_MAX: usize = 60;
 
 /// `requireSession(id)`: 없으면 404, 보관 세션은 409. 이 프로세스가 만든 세션이면 켜기 값을 돌려준다(아직 쥐지 않았으면 501)
-fn require_live(engine: &Engine, id: &str) -> Result<Arc<LiveBoot>, Response> {
+pub(super) fn require_live(engine: &Engine, id: &str) -> Result<Arc<LiveBoot>, Response> {
     match engine.get(id) {
         None => Err(error_json(404, NOT_FOUND)),
         Some(entry) if !entry.is_created_here() => Err(error_json(409, STOPPED)),

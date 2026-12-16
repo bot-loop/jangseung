@@ -34,7 +34,7 @@ use super::sandbox_create::{process_env, SandboxConfig};
 use super::shutdown::{close_gateways, dispose_terminals, shutdown_cleanup, Shutdown, ShutdownSession};
 use super::terminal_core::TerminalCore;
 use super::terminal_gateway::SessionGateways;
-use super::{create, mutate, terminal_route};
+use super::{check_changes, create, mutate, terminal_route};
 use super::{to_json, Cleanup, Engine, ListQuery, RecoverEnv, ReplayError, SkipReason};
 use crate::auth::{self, Env};
 use crate::routes::has_body;
@@ -163,6 +163,8 @@ enum Route<'a> {
     Delete(&'a str),
     /// `POST /api/sessions/:id/boot`(ADR-271)
     Boot(&'a str),
+    /// `POST /api/sessions/:id/check-changes`(확인 선언 변경 허용, ADR-345)
+    CheckChanges(&'a str),
     /// `POST /api/sessions`(세션 만들기, ADR-258): 거절하는 갈래만 답하고 만들기가 시작될 자리에서 501
     Create,
     /// `GET /api/sessions/:id/terminal`(세션 터미널 구독, ADR-278)
@@ -171,6 +173,8 @@ enum Route<'a> {
     TerminalWrite(&'a str),
     /// `GET /api/terminals/stream`(터미널 묶음 구독, ADR-278)
     TerminalStream,
+    /// `POST /api/sessions/:id/runs/:runId/cancel`(실행 취소, ADR-344)
+    Cancel(&'a str, &'a str),
     /// `GET /api/agents`(에이전트 목록, ADR-341)
     Agents,
     /// `GET /api/agents/stream`(에이전트 목록 통로, ADR-341)
@@ -203,10 +207,20 @@ fn classify<'a>(method: &Method, path: &'a str) -> Route<'a> {
         (&Method::DELETE, None) if plain_id(rest) => Route::Stop(rest),
         (&Method::POST, Some((id, "delete"))) if plain_id(id) => Route::Delete(id),
         (&Method::POST, Some((id, "boot"))) if plain_id(id) => Route::Boot(id),
+        (&Method::POST, Some((id, "check-changes"))) if plain_id(id) => Route::CheckChanges(id),
         (&Method::GET, Some((id, "terminal"))) if plain_id(id) => Route::TerminalRead(id),
         (&Method::POST, Some((id, "terminal"))) if plain_id(id) => Route::TerminalWrite(id),
+        (&Method::POST, Some((id, tail))) if plain_id(id) => match cancel_run_id(tail) {
+            Some(run_id) => Route::Cancel(id, run_id),
+            None => Route::Other,
+        },
         _ => Route::Other,
     }
+}
+
+/// `runs/:runId/cancel`의 실행 id. 세션 id와 같은 안전한 글자만 받는다(여는 쪽이라 좁게 맞춘다)
+fn cancel_run_id(tail: &str) -> Option<&str> {
+    tail.strip_prefix("runs/")?.strip_suffix("/cancel").filter(|run_id| plain_id(run_id))
 }
 
 pub(super) fn json_body(status: u16, body: String) -> Response {
@@ -665,7 +679,7 @@ impl EngineApp {
                     _ => unreachable!(),
                 }
             }
-            Route::Rename(_) | Route::Stop(_) | Route::Delete(_) | Route::Boot(_) => {
+            Route::Rename(_) | Route::Stop(_) | Route::Delete(_) | Route::Boot(_) | Route::Cancel(..) => {
                 let user = match Self::open_for(&access) {
                     Ok(user) => user,
                     Err(response) => return response,
@@ -689,6 +703,7 @@ impl EngineApp {
                     Route::Stop(id) => mutate::stop(self, shared, id, user, &policy).await,
                     Route::Delete(id) => mutate::delete(self, shared, id, user, &policy).await,
                     Route::Boot(id) => mutate::boot(self, shared, id, user, &policy).await,
+                    Route::Cancel(id, run_id) => super::cancel_run::cancel(self, shared, id, run_id, user, &policy).await,
                     _ => unreachable!(),
                 }
             }
@@ -739,6 +754,18 @@ impl EngineApp {
                     Err(response) => return response,
                 };
                 terminal_route::write(self, user, id, headers, body).await
+            }
+            Route::CheckChanges(id) => {
+                let user = match Self::open_for(&access) {
+                    Ok(user) => user,
+                    Err(response) => return response,
+                };
+                // 413은 라우트보다 앞이다(앞단의 거절 → 413 → 라우트). 선언한 길이는 읽기 전에 본다
+                let body = match mutate::read_body(headers, body).await {
+                    Ok(body) => body,
+                    Err(response) => return response,
+                };
+                check_changes::handle(self, user, id, headers, body).await
             }
             Route::Other => not_implemented("이 엔진은 아직 이 경로나 메서드를 처리하지 않습니다"),
         }
@@ -885,7 +912,23 @@ mod tests {
         assert_eq!(classify(&get, "/api/sessions/abc/events"), Route::Events("abc"));
         assert_eq!(classify(&Method::POST, "/api/sessions/abc/boot"), Route::Boot("abc"));
         assert_eq!(classify(&get, "/api/sessions/abc/boot"), Route::Other);
+        assert_eq!(classify(&Method::POST, "/api/sessions/abc/check-changes"), Route::CheckChanges("abc"));
+        for method in [Method::GET, Method::PATCH, Method::DELETE, Method::PUT] {
+            assert_eq!(classify(&method, "/api/sessions/abc/check-changes"), Route::Other, "{method}");
+        }
+        for other in ["/api/sessions/abc/check-changes/", "/api/sessions/abc/Check-changes", "/api/sessions/a%62c/check-changes", "/api/sessions/../check-changes", "/api/sessions/abc/check-changes/x"] {
+            assert_eq!(classify(&Method::POST, other), Route::Other, "{other}");
+        }
         assert_eq!(classify(&get, "/api/sessions/events"), Route::Snapshot("events"));
+        assert_eq!(classify(&Method::POST, "/api/sessions/abc/runs/r-1/cancel"), Route::Cancel("abc", "r-1"));
+        for cancel in ["/api/sessions/abc/runs/r-1/cancel"] {
+            for method in [Method::GET, Method::PATCH, Method::DELETE] {
+                assert_eq!(classify(&method, cancel), Route::Other, "{method} {cancel}");
+            }
+        }
+        for odd in ["/api/sessions/abc/runs//cancel", "/api/sessions/abc/runs/a/b/cancel", "/api/sessions/abc/runs/%61/cancel", "/api/sessions/abc/runs/../cancel", "/api/sessions/abc/runs/r/cancel/", "/api/sessions/abc/runs/r", "/api/sessions/abc/run/r/cancel", "/api/sessions/a%2Fb/runs/r/cancel"] {
+            assert_eq!(classify(&Method::POST, odd), Route::Other, "{odd}");
+        }
         for other in [
             "/", "/api/sessions/", "//api/sessions", "/api/sessions//a", "/api/sessions/a/", "/api/sessions/./a", "/api/sessions/a/./events", "/api/sessions/%61", "/api/sessions/a%2Fb", "/api/sessions/.", "/api/sessions/..", "/api/sessions/...",
             "/api/sessions/a\\b", "/api/sessions/a b", "/api/sessions/a:b", "/api/sessions/가", "/api/sessions/a/events/", "/api/sessions/a/event", "/api/sessions/a/events/x", "/API/sessions", "/api/health/", "/api/health/routes",
