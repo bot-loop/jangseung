@@ -179,6 +179,18 @@ fn allowed_backends(env: &Env, server_mode: &'static str) -> Check<Vec<&'static 
     Ok(allowed)
 }
 
+/// `assertResumableBackend(snapshot)`(다시 켜기, ADR-347): 세션이 저장한 백엔드를 **지금 서버가 허용**해야 한다(허용 목록이다: 목록에 없으면 409). 서버 설정이 틀리면 Node처럼 500
+pub(super) fn resumable_backend(env: &Env, backend: &str) -> Check<()> {
+    let allowed = allowed_backends(env, session_mode(env)?)?;
+    if allowed.contains(&backend) {
+        return Ok(());
+    }
+    Err(bad(
+        409,
+        &format!("이 세션은 {backend} 백엔드로 만들었는데, 지금 스튜디오는 이 백엔드를 허용하지 않습니다. JANGSEUNG_MODE={backend}로 실행하거나 JANGSEUNG_BACKENDS에 {backend}를 넣은 뒤 이어서 작업하세요"),
+    ))
+}
+
 /// `resolveSessionBackend(requested)`: 요청이 없으면(빈 글자 포함) 서버 모드, 있으면 허용 목록에서만 받는다
 fn resolve_backend(env: &Env, requested: Option<&str>) -> Check<&'static str> {
     let server_mode = session_mode(env)?;

@@ -81,6 +81,24 @@ impl Entry {
         }
     }
 
+    /// 다시 켜기(`resumeSession`, ADR-347): 같은 id의 새 세션으로 바꿔 끼운다. 스냅샷·기록·샌드박스 id·켜기 값을 갈고 `updatedAt`을 지금으로 한다.
+    /// 듣는 쪽(`listeners`)과 세션별 잠금은 그대로 넘겨받는다(Node도 열려 있는 화면의 구독을 넘겨받는다). 이 프로세스가 만든 세션이 아니면 바꾸지 않고 `false`
+    pub(super) fn resume_swap(&mut self, snapshot: JsValue, record: SessionRecord, sandbox_id: String, boot: Arc<LiveBoot>, at: String) -> bool {
+        let Some(meta) = &mut self.live else { return false };
+        meta.sandbox_id = sandbox_id;
+        meta.boot = Some(boot);
+        self.snapshot = snapshot;
+        self.record = record;
+        self.updated_at = Some(JsValue::Str(at));
+        true
+    }
+
+    /// 듣는 쪽 모두에게 되감기 열(`replay`)을 보낸다(다시 켜기가 바꿔 끼운 뒤 `for (const listener of session.listeners) replay(session, listener)`). 끊긴 쪽은 뺀다
+    pub(super) fn send_replay(&mut self, events: &[String]) {
+        self.listeners.retain(|listener| events.iter().all(|event| listener.send(event.clone()).is_ok()));
+        super::agents_pulse::notify();
+    }
+
     /// 스냅샷 거울을 고친다(`session.snapshot.x = …`). 켜기 흐름이 쓴다
     pub(super) fn snapshot_mut(&mut self) -> &mut JsValue {
         &mut self.snapshot
