@@ -105,9 +105,36 @@ fn 링크는_토큰과_폴더만_명령_낱말에서_걸고_홈과_그_위는_�
 }
 
 #[test]
-fn 쓰는_글의_본문과_찾는_무늬는_보지_않는다() {
+fn 쓰는_글의_본문과_글을_찾는_무늬는_보지_않고_파일_무늬는_본다() {
     let targets = local_token_targets(Some(HOME), None);
     assert!(!hit(&input("Write", r#"{"file_path":"/w/doc.md","content":"~/.cache/jangseung/launch/local-token"}"#, Some("/w")), &targets));
     assert!(!hit(&input("Edit", r#"{"file_path":"/w/doc.md","old_string":"local-token","new_string":"jangseung/launch"}"#, Some("/w")), &targets));
-    assert!(!hit(&input("Grep", r#"{"pattern":"local-token","glob":"**/local-token"}"#, Some("/w")), &targets));
+    // 글을 찾는 무늬(Grep의 pattern)는 보지 않는다
+    assert!(!hit(&input("Grep", r#"{"pattern":"jangseung/launch/local-token"}"#, Some("/w")), &targets));
+    // 파일 무늬(Grep의 glob, Glob의 pattern)는 이름 바늘과 펼친 꼴로 본다
+    assert!(hit(&input("Grep", r#"{"pattern":"x","glob":"**/local-token"}"#, Some("/w")), &targets));
+    assert!(hit(&input("Glob", r#"{"pattern":"/u/me/.cache/*/l*/*"}"#, Some("/w")), &targets));
+    assert!(!hit(&input("Glob", r#"{"pattern":"/u/me/.cache/*"}"#, Some("/w")), &targets));
+    assert!(!hit(&input("Glob", r#"{"pattern":"src/**/*.ts","path":"/w"}"#, Some("/w")), &targets));
+}
+
+#[test]
+fn 글로브_맞추기() {
+    assert!(glob_name_match("l?c[a-c]l-*", "local-token"));
+    assert!(glob_name_match("*", ".cache"));
+    assert!(glob_name_match("[!x]ocal-token", "local-token"));
+    assert!(!glob_name_match("[!l]ocal-token", "local-token"));
+    assert!(glob_name_match("a[", "a["));
+    assert!(!glob_name_match("local-t?ken", "local-tken"));
+    assert!(glob_segments_match(&["u", "**", "local-token"], &["u", "me", ".cache", "jangseung", "launch", "local-token"]));
+    assert!(glob_segments_match(&["**"], &[]));
+    assert!(!glob_segments_match(&["u", "*"], &["u", "me", "x"]));
+    assert_eq!(loosen_glob("~/$X/{a,b}/${Y}z"), "~/*/*/*z");
+}
+
+#[test]
+fn 펼치기와_줄_잇기를_지운_꼴로도_이름을_찾는다() {
+    assert_eq!(shell_squeezed("local-$'t'oken"), "local-token");
+    assert_eq!(shell_squeezed("local-\\\ntoken"), "local-token");
+    assert_eq!(shell_squeezed("local-${E}token $HOME/x"), "local-token /x");
 }
