@@ -917,3 +917,42 @@ async fn 서버가_끝나도_세션이_하나도_없으면_터미널_정리는_�
     engine.app.shutdown();
     assert_eq!(fake.calls(), ["close"]);
 }
+
+// ───────────────────────── 실행 취소 라우트의 권한(#1843, ADR-344) ─────────────────────────
+
+const NO_RUN_TO_CANCEL: &str = "취소할 수 있는 요청이 없습니다. 이미 끝났거나 결과를 저장하는 중입니다";
+
+async fn cancel_as(engine: &Engine, id: &str, headers: &[(&str, &str)]) -> RawResponse {
+    send(engine, "POST", &format!("/api/sessions/{id}/runs/r1/cancel"), headers, None).await
+}
+
+/// `authorizeSessionTerminalDriver`: 서버 방식에서 세션 터미널을 쓸 수 있으면 만든 사람만(관리자도 안 된다). 남은 세션을 바꿀 권한부터 막힌다
+#[tokio::test]
+async fn 서버_방식의_취소는_만든_사람만이고_관리자도_막힌다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &SERVER_TERMINAL).await;
+    let id = make_session(&world, &engine, &as_user("dev")).await;
+
+    assert_eq!(answer(&cancel_as(&engine, &id, &as_user("eve")).await), (403, "이 세션은 dev님이 만들었습니다. 만든 사람이나 관리자만 바꿀 수 있습니다".to_owned()));
+    assert_eq!(answer(&cancel_as(&engine, &id, &as_user("root")).await), (403, "이 세션의 터미널은 dev님만 움직일 수 있습니다. 관리자는 보고 닫을 수만 있습니다".to_owned()));
+    // 만든 사람은 권한을 지나 코어의 판정(열린 실행 없음)까지 간다
+    assert_eq!(answer(&cancel_as(&engine, &id, &as_user("dev")).await), (409, NO_RUN_TO_CANCEL.to_owned()));
+    // 없는 세션: 만든 사람 검사가 404로 알린다
+    assert_eq!(answer(&cancel_as(&engine, "no-such-session", &as_user("dev")).await), (404, NOT_FOUND.to_owned()));
+    // 로그인하지 않은 요청은 앞단이 막는다
+    assert_eq!(cancel_as(&engine, &id, &[]).await.status(), 401);
+}
+
+/// 세션 터미널을 쓸 수 없는 서버 방식에서는 `authorizeSession`과 같다: 관리자도 지난다
+#[tokio::test]
+async fn 터미널을_쓸_수_없는_서버의_취소는_관리자도_지난다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &[("JANGSEUNG_AUTH", "proxy"), ("JANGSEUNG_AUTH_PROXY_SECRET", SECRET), ("JANGSEUNG_AUTH_ADMINS", "root")]).await;
+    let id = make_session(&world, &engine, &as_user("dev")).await;
+
+    assert_eq!(answer(&cancel_as(&engine, &id, &as_user("eve")).await).0, 403);
+    assert_eq!(answer(&cancel_as(&engine, &id, &as_user("root")).await), (409, NO_RUN_TO_CANCEL.to_owned()));
+    assert_eq!(answer(&cancel_as(&engine, "no-such-session", &as_user("root")).await), (404, NOT_FOUND.to_owned()));
+}

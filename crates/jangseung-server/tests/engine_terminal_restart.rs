@@ -531,7 +531,8 @@ async fn 동기화가_멈춰_있을_때_세션을_멈추면_자식이_죽고_다
     let used: usize = std::fs::read_to_string(world.bin.join("n.other")).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0);
     world.answers(&with(success_answers(), &[(&format!("other.{}.hang", used + 1), "")]));
     let call = { let handlers = handlers.clone(); tokio::spawn(async move { handlers.run_tool("restart_service", r#"{"service":"app"}"#).await }) };
-    wait_until("동기화가 멈춰 있음", || world.bin.join("hang.pid").exists()).await;
+    // 셸의 `echo $$ > 파일`은 빈 파일을 먼저 만들고 쓴다: 줄 끝까지 쓰인 pid를 기다린다(있기만 한 빈 파일을 읽으면 ParseIntError)
+    wait_until("동기화가 멈춰 있음", || std::fs::read_to_string(world.bin.join("hang.pid")).is_ok_and(|text| text.ends_with('\n') && text.trim().parse::<u32>().is_ok())).await;
     let pid: u32 = std::fs::read_to_string(world.bin.join("hang.pid")).unwrap().trim().parse().unwrap();
     assert!(alive(pid));
     stop(&engine, &session.id).await;
@@ -553,7 +554,8 @@ async fn 다시_만들기가_멈춰_있을_때_세션을_멈추면_자식이_죽
     let _ = std::fs::remove_file(world.bin.join("hang.pid"));
     world.answers(&with(success_answers(), &[("up.hang", "")]));
     let call = { let handlers = handlers.clone(); tokio::spawn(async move { handlers.run_tool("restart_service", r#"{"service":"app"}"#).await }) };
-    wait_until("다시 만들기가 멈춰 있음", || world.bin.join("hang.pid").exists()).await;
+    // 셸의 `echo $$ > 파일`은 빈 파일을 먼저 만들고 쓴다: 줄 끝까지 쓰인 pid를 기다린다(있기만 한 빈 파일을 읽으면 ParseIntError)
+    wait_until("다시 만들기가 멈춰 있음", || std::fs::read_to_string(world.bin.join("hang.pid")).is_ok_and(|text| text.ends_with('\n') && text.trim().parse::<u32>().is_ok())).await;
     let pid: u32 = std::fs::read_to_string(world.bin.join("hang.pid")).unwrap().trim().parse().unwrap();
     assert!(alive(pid));
     stop(&engine, &session.id).await;

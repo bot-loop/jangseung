@@ -256,6 +256,17 @@ pub enum CloseKind {
     Settle(FinishedStatus),
 }
 
+/// 통과로 닫기를 시작한 결과(`begin_terminal_pass`, #1843, ADR-344)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassBegin {
+    /// 닫기를 시작했다. 정한 할 일이다(되돌릴 것이 없다)
+    Began(CloseDecision),
+    /// 이미 닫기를 시작했거나 모르는 표다. 아무것도 하지 않았다
+    Closed,
+    /// 사용자의 취소나 한도 멈춤이 단계를 `취소 중`으로 바꿨다. **닫기를 시작하지 않았다**(통과로 닫지 않는다). 부른 쪽이 취소로 닫는다
+    Cancelling,
+}
+
 #[derive(Default)]
 struct Flags {
     /// 닫기를 시작했다(옛 `settled`)
@@ -361,6 +372,25 @@ impl SessionState {
         flags.closed = true;
         flags.plan = Some(decision);
         Some(decision)
+    }
+
+    /// 통과로 닫기를 시작한다(`begin_terminal_close(Settle)`와 같되, **점유의 단계가 `취소 중`이면 시작하지 않는다**). 단계 확인과 닫기 시작이 한 자물쇠 아래다:
+    /// 화면의 취소(`cancel_run`)는 단계를 먼저 바꾸고 취소 신호를 나중에 세운다. 부른 쪽이 신호를 본 뒤 여기 오기 전에 단계만 바뀌어도 통과로 닫지 않는다.
+    /// 막는 쪽이다: 표가 지금 점유의 표이고 단계가 `취소 중`이면 `Cancelling`, 이미 닫았거나 모르는 표면 `Closed`다. 옛 코드(Node)는 한 스레드라 이 틈이 없어 `Settle`을 쓴다
+    pub fn begin_terminal_pass(&self, ticket: Ticket, status: FinishedStatus) -> PassBegin {
+        let mut inner = self.lock();
+        let cancelling = matches!(&inner.claims.slot, Some(Slot { ticket: held, holder: Holder::Run { phase: Phase::Cancelling, .. } }) if *held == ticket);
+        let Some(flags) = inner.claims.terminal.runs.get_mut(&ticket) else { return PassBegin::Closed };
+        if flags.closed {
+            return PassBegin::Closed;
+        }
+        if cancelling {
+            return PassBegin::Cancelling;
+        }
+        let decision = CloseDecision { action: Action::None, status, text: CloseText::Settled };
+        flags.closed = true;
+        flags.plan = Some(decision);
+        PassBegin::Began(decision)
     }
 
     /// `begin_terminal_close`가 `Some`을 준 호출이 곧바로 부른다. 단계마다 `call(단계 이름, 한 마디)`가 부수 효과를 하고 돌아온다(던지지 않는다. 실패는 부른 쪽이 삼킨다).

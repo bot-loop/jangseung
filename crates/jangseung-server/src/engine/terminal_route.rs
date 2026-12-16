@@ -129,7 +129,7 @@ fn target_refusal(app: &EngineApp, engine: &Engine, id: &str) -> Result<(), Refu
 
 /// `authorizeSessionOwner`: 터미널을 움직이는 요청(열기·입력·크기)은 세션을 만든 사람만. 인증을 끈 개인 PC는 늘 통과한다.
 /// **여는 쪽(허용 목록)**: 이름은 저장된 값과 정확히 같아야 하고, 없는 세션·만든 사람이 없는 세션은 통과하지 않는다. 관리자도 안 된다(#1353)
-fn owner_refusal(app: &EngineApp, engine: &Engine, id: &str, user: &str) -> Result<(), Refusal> {
+pub(super) fn owner_refusal(app: &EngineApp, engine: &Engine, id: &str, user: &str) -> Result<(), Refusal> {
     match auth::auth_mode_name(app.env()) {
         Some("none") => return Ok(()),
         Some(_) => {}

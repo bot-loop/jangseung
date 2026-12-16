@@ -159,9 +159,9 @@ describe('childEnv', () => {
 });
 
 describe('preflightClaudeCode', () => {
-  posixOnly('사전 확인도 프로젝트 폴더(cwd) 안의 claude를 띄우지 않는다', async () => {
+  posixOnly('사전 확인도 프로젝트 폴더(projectRoot) 안의 claude를 띄우지 않는다', async () => {
     plant(project);
-    const result = await preflightClaudeCode({ command: 'claude', cwd: project, env: { PATH: project } });
+    const result = await preflightClaudeCode({ command: 'claude', projectRoot: project, env: { PATH: project } });
     expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('ENOENT') });
     expect(existsSync(marker)).toBe(false);
   });
@@ -172,7 +172,7 @@ describe('preflightClaudeCode', () => {
     writeFileSync(path.join(outside, 'claude'), `#!/usr/bin/env node\nconsole.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))\n`);
     chmodSync(path.join(outside, 'claude'), 0o755);
     for (const first of ['.', project]) {
-      const result = await preflightClaudeCode({ command: 'claude', cwd: project, env: { PATH: [first, outside, path.dirname(process.execPath)].join(path.delimiter) } });
+      const result = await preflightClaudeCode({ command: 'claude', projectRoot: project, env: { PATH: [first, outside, path.dirname(process.execPath)].join(path.delimiter) } });
       expect(existsSync(marker), first).toBe(false);
       expect(result, first).toMatchObject({ ok: true });
     }

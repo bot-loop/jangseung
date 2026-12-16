@@ -88,7 +88,7 @@ export function fakeClaudeCli(scenario: FakeCliScenario = {}) {
       .filter((name) => /^log\.\d+\.json$/.test(name))
       .sort((a, b) => Number(a.split('.')[1]) - Number(b.split('.')[1]))
       .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8')) as FakeCliLog);
-  const authLog = (): { args: string[]; env: { CLAUDE_CONFIG_DIR: string | null } } => JSON.parse(readFileSync(`${prefix}.auth.json`, 'utf8'));
+  const authLog = (): { args: string[]; cwd: string; cwdEntries: string[]; env: { CLAUDE_CONFIG_DIR: string | null } } => JSON.parse(readFileSync(`${prefix}.auth.json`, 'utf8'));
   return {
     /** 러너·preflight에 그대로 펼쳐 넣는다 */
     cli: { command: process.execPath, commandArgs: [SCRIPT, scenarioPath, prefix] },

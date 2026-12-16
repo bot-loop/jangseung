@@ -398,7 +398,8 @@ fn limits() -> SandboxLimits {
 }
 
 async fn hang_pid(world: &World) -> u32 {
-    wait_until("docker 자식이 멈춰 있음", || world.bin.join("hang.pid").exists()).await;
+    // 셸의 `echo $$ > 파일`은 빈 파일을 먼저 만들고 쓴다: 줄 끝까지 쓰인 pid를 기다린다(있기만 한 빈 파일을 읽으면 ParseIntError)
+    wait_until("docker 자식이 멈춰 있음", || std::fs::read_to_string(world.bin.join("hang.pid")).is_ok_and(|text| text.ends_with('\n') && text.trim().parse::<u32>().is_ok())).await;
     let pid: u32 = std::fs::read_to_string(world.bin.join("hang.pid")).unwrap().trim().parse().unwrap();
     assert!(alive(pid));
     pid

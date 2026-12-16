@@ -1390,7 +1390,8 @@ async fn 진짜_세션에서_세션을_멈추면_멈춘_exec의_자식이_죽고
     let session = make_session(&world, &engine, with(success_answers(), &[("exec.app.2.hang", "")])).await;
     let handlers: Arc<dyn GatewayHandlers> = engine.app.terminal_handlers(&session.id).await.unwrap();
     let call = { let handlers = handlers.clone(); tokio::spawn(async move { handlers.run_tool("run_in_service", r#"{"service":"app","command":["sleep","999"]}"#).await }) };
-    wait_until("exec가 멈춰 있음", || world.bin.join("hang.pid").exists()).await;
+    // 셸의 `echo $$ > 파일`은 빈 파일을 먼저 만들고 쓴다: 줄 끝까지 쓰인 pid를 기다린다(있기만 한 빈 파일을 읽으면 ParseIntError)
+    wait_until("exec가 멈춰 있음", || std::fs::read_to_string(world.bin.join("hang.pid")).is_ok_and(|text| text.ends_with('\n') && text.trim().parse::<u32>().is_ok())).await;
     let pid: u32 = std::fs::read_to_string(world.bin.join("hang.pid")).unwrap().trim().parse().unwrap();
     assert!(alive(pid));
     stop(&engine, &session.id).await;

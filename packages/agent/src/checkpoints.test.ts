@@ -685,6 +685,30 @@ describe('CheckpointStore 원격 변경 가져오기', () => {
     await expect(git(remote, 'merge-base', '--is-ancestor', theirs, `refs/heads/${BRANCH}`)).resolves.toBe('');
   });
 
+  it('가져오기가 만드는 병합 체크포인트도 작업 복사본의 작성자 설정·스튜디오 환경의 GIT_AUTHOR_*를 따르지 않는다(#1835)', async () => {
+    const { base, source, remote, workDir } = await createSourceRepository();
+    const { store } = await CheckpointStore.clone(source, workDir, { branch: BRANCH });
+    await writeFile(path.join(workDir, 'api/src/Order.java'), 'class Order { String a; }\n');
+    await store.commit('요청: A');
+    await store.push(await rememberedFor(store));
+    await pushReviewerCommit(base, remote, 'NOTE.md', 'review\n', 'review note');
+    for (const key of ['user.email', 'author.email', 'committer.email']) await git(workDir, 'config', key, 'evil@example.com');
+    const keys = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
+    const saved = { ...process.env };
+    const remembered = await rememberedFor(store);
+    Object.assign(process.env, { GIT_AUTHOR_NAME: 'evil', GIT_AUTHOR_EMAIL: 'evil@example.com', GIT_COMMITTER_NAME: 'evil', GIT_COMMITTER_EMAIL: 'evil@example.com' });
+    try {
+      const result = await store.integrateRemote(remembered);
+      expect(result).toMatchObject({ status: 'merged', checkpoint: { message: '원격 커밋 1개 가져오기' } });
+      expect(await git(workDir, 'log', '-1', '--format=%s|%ae|%ce|%an|%cn')).toBe('원격 커밋 1개 가져오기|checkpoints@b-studio.local|checkpoints@b-studio.local|b-studio|b-studio');
+    } finally {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
+  });
+
   it('원격 커밋과 같은 곳을 고쳤으면 아무것도 바꾸지 않고 충돌한 파일을 알린다', async () => {
     const { base, source, remote, workDir } = await createSourceRepository();
     const { store } = await CheckpointStore.clone(source, workDir, { branch: BRANCH });
@@ -1966,6 +1990,29 @@ describe('jangseung의 git은 필터·속성·환경으로 내용이 바뀌지 �
       expect(await git(root, 'log', '-1', '--format=%ae')).toBe('checkpoints@b-studio.local');
     } finally {
       for (const key of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
+  });
+
+  it('작업 복사본의 작성자 설정을 바꾸거나 스튜디오 환경에 GIT_AUTHOR_*가 있어도 체크포인트는 우리 것이고 Workflow-Incomplete가 읽힌다(#1835)', async () => {
+    const store = new CheckpointStore(root);
+    await store.init();
+    // 에이전트가 작업 복사본에서 바꿀 수 있는 작성자 설정. author.*·committer.*는 user.*보다 앞선다
+    for (const key of ['user.email', 'author.email', 'committer.email']) await git(root, 'config', key, 'evil@example.com');
+    const keys = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
+    const saved = { ...process.env };
+    Object.assign(process.env, { GIT_AUTHOR_NAME: 'evil', GIT_AUTHOR_EMAIL: 'evil@example.com', GIT_COMMITTER_NAME: 'evil', GIT_COMMITTER_EMAIL: 'evil@example.com' });
+    try {
+      await write('api/src/Order.java', 'class Order { String memo; }\n');
+      const limited = await store.commit('요청: 메모 추가', '검증 결과', { trailers: [formatWorkflowTrailer(['run']), formatIncompleteTrailer('max_turns')] });
+      expect(limited?.incomplete).toBe('max_turns');
+      expect(limited?.passedStages).toEqual(['run']);
+      expect(await git(root, 'log', '-1', '--format=%ae|%ce')).toBe('checkpoints@b-studio.local|checkpoints@b-studio.local');
+      expect((await store.sessionCommits()).map((commit) => commit.incomplete)).toEqual(['max_turns']);
+    } finally {
+      for (const key of keys) {
         if (saved[key] === undefined) delete process.env[key];
         else process.env[key] = saved[key];
       }

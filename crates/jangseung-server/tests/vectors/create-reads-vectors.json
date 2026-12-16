@@ -5220,8 +5220,8 @@
    }
   },
   {
-   "name": "띄우는 폴더는 프로젝트 루트",
-   "script": "#!/bin/sh\n[ \"$(basename \"$(pwd -P)\")\" = \"proj\" ] && printf '%s' '{\"loggedIn\":true}' || printf '%s' '{\"loggedIn\":false}'\n",
+   "name": "띄우는 폴더는 프로젝트 루트가 아닌 빈 폴더",
+   "script": "#!/bin/sh\n[ \"$(basename \"$(pwd -P)\")\" != \"proj\" ] && [ ! -e .claude ] && [ -z \"$(ls -A)\" ] && printf '%s' '{\"loggedIn\":true}' || printf '%s' '{\"loggedIn\":false}'\n",
    "via": "assert",
    "expected": {
     "ok": true

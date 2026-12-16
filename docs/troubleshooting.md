@@ -11459,6 +11459,47 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 - 고침: 감시(`engine/terminal_watch.rs`의 `restore_failure_text`)가 첫 줄(제목)만 사유로 싣고, 줄을 뺐으면 전체 글을 서버 로그로 보낸다. 제목은 사유마다 다르다(링크, 만들기, 기억한 자리와 다름, 이미 지움, OS 오류). 그래서 경로를 빼도 서로 다른 위반이 같은 글이 되지 않는다. 위반 상태, 살아 있는 위반, 막기는 그대로다. 코어 판정과 Node는 건드리지 않았다(Node 감시는 자기 사유 글을 그대로 낸다).
 - 교훈: 한 출구의 경로를 뺐으면 같은 오류 글이 나가는 다른 출구(감시·이벤트·로그)도 찾아본다(AGENTS.md "지적받은 결함은 같은 시험을 기존 코드에 돌려 본다").
 
+## 872. Rust 통합 시험이 가짜 docker의 pid 파일을 다 쓰기 전에 읽었다(#1838)
+- 증상: CI의 `engine_gate_sandbox` 시험이 `ParseIntError { kind: Empty }`로 한 번 실패했다(PR #1833, 바꾼 코드와 무관). 이 기기에서 같은 쓰기·읽기를 300번 재 보았을 때는 0번이었다. 부하가 걸린 CI에서만 한 번 관측했다.
+- 원인: 가짜 docker는 `echo $$ > "$D/hang.pid"`로 pid를 쓴다. 셸은 파일을 빈 채로 만든 뒤에 쓰는데, 시험 일곱 자리(파일 여섯 개)가 파일이 있기만 하면 읽어 parse했다.
+- 고침: 줄바꿈까지 쓰였고 pid로 읽힐 때까지 기다린다. 멈춤만 기다리고 pid를 읽지 않는 자리는 그대로 두었다.
+- 교훈: 다른 프로세스가 쓰는 파일은 "있다"가 아니라 "다 썼다"를 기다린다(트러블슈팅 861과 같은 꼴: 끝 표시까지 온 기록만 센다).
+
+## 870. 체크포인트 작성자가 작업 복사본 설정을 따라가 부정 표시를 지울 수 있었다(#1835)
+- 증상: 에이전트가 작업 복사본에서 `git config user.email x@y`(또는 그보다 앞서는 `author.email`·`committer.email`)를 바꾸면, 그 뒤 체크포인트의 작성자가 `x@y`가 됐다. 서버 환경에 `GIT_AUTHOR_EMAIL`이 있어도 같았다(`PASSED_GIT_ENV`가 넘긴다). 읽는 쪽(`author_is_ours`)은 세션의 작성자와 견주므로 이 체크포인트를 우리 것이 아니라고 보고 통과 기록과 부정 표시 `Workflow-Incomplete`(턴 상한)를 읽지 않았다. 부정 표시가 사라지는 쪽이라 열리는 틈이다. Node와 Rust 엔진이 같은 Rust 커밋 코드를 써서 둘 다 그랬다. #1834의 독립 검토가 찾았다.
+- 원인: 체크포인트를 만드는 git(`init`의 `commit`, 턴 체크포인트의 `commit-tree`, 가져오기·따라잡기의 병합 `commit`)이 작성자를 주지 않아 저장소 설정과 환경을 따랐다. 작성자를 저장소 설정에 넣는 `configure`는 저장소를 처음 만들 때만 돌고, `user.email`은 위험한 설정 목록에 없다.
+- 재현: `checkpoint_local::tests`의 작성자 설정 시험, `jangseung-io/tests/checkpoint_author_env.rs`(환경), `checkpoints.test.ts`의 #1835 시험 둘(턴 체크포인트, 원격 가져오기 병합). 고치기 전에는 `incomplete`가 `None`이었고 작성자가 `evil@…`이었다.
+- 고침: 작성자가 정해진 `Repo`는 모든 git 호출에 `GIT_AUTHOR_NAME/EMAIL`·`GIT_COMMITTER_NAME/EMAIL`을 환경으로 넣는다(`identity_env`, 값은 `configure`가 쓰는 것과 같은 되돌린 값). 환경은 저장소 설정과 `-c`보다 앞서고, 통과 목록으로 넘어온 같은 이름은 `exec_git`이 덮어쓴다. `-c user.email`로는 `author.email` 설정과 서버 환경을 이기지 못해 고르지 않았다. 작성자가 없는 `Repo`(원본 살피기 등)는 넣지 않는다.
+- 변이 확인: 작성자 환경을 빼면 Rust 시험 둘과 Node 시험 둘이 모두 실패하고, 커미터 이메일만 빼도 Rust 시험 둘이 실패한다.
+- 교훈: 쓰는 쪽과 읽는 쪽이 같은 값을 보게 한다. 읽는 쪽은 세션 설정을 보는데 쓰는 쪽이 에이전트가 고칠 수 있는 설정을 보면 판정이 열린다. 커밋을 만드는 자리마다 넣지 않고 git을 부르는 한 곳에 넣어, 빠뜨린 자리가 생기지 않게 한다.
+
+## 910. 로그인 확인(`claude auth status`)이 실행 폴더의 저장소 설정을 읽어 로그인 판단이 바뀌었다(#1845)
+- 증상: 2026-12-11 실측(Claude Code 2.1.345, max 구독 로그인, 한 번 잰 값). 빈 임시 폴더에서 `claude auth status`를 돌리면 `"authMethod": "claude.ai"`, `"subscriptionType": "max"`가 나왔다. `.claude/settings.json`에 `apiKeyHelper`·`env`를 둔 폴더에서 같은 명령을 돌리면 `"authMethod": "api_key_helper"`, `"apiKeySource": "apiKeyHelper"`, `"loggedIn": true`가 나왔다. helper 명령은 실행되지 않았다(표시 파일이 생기지 않음). b-studio의 로그인 확인은 원본 프로젝트 폴더(계정 화면은 서버의 cwd)에서 돌았으므로, 저장소가 b-studio의 로그인 판단(구독인지 API 키인지, 로그인됐는지)을 바꿀 수 있었다.
+- 원인: Node `preflightClaudeCode`의 `cwd`가 띄우는 폴더이면서 실행 파일을 고르지 않는 폴더였다. 부르는 쪽(`assertBackendReady`: 세션 만들기·Fleet·첫 요청 경로 고르기, 벤치 `preflightCli`)은 프로젝트 루트를 넘겼고, 계정 화면(`checkAccountStatus`)은 기본값 `process.cwd()`를 썼다. Rust `backend_ready::PreflightRequest.cwd`도 같았다(`create.rs` 첫 요청과 함께 만들기, `create_run.rs`의 `check_backend_ready`).
+- 재현: 가짜 claude(`fixtures/fake-claude-cli.mjs`)가 `auth status`를 받으면 띄워진 폴더와 그 안의 항목을 기록한다. 고치기 전에는 Node 시험 4개가 실패했다. `assertBackendReady('claude-code', 프로젝트)`가 프로젝트 폴더 자체에서 띄웠고(`expected '/private/var/…/b-studio-assert-ready-…' not to be '/private/var/…/b-studio-assert-ready-…'`), `preflightClaudeCode`는 서버 cwd(`/…/packages`)에서 띄웠다. Rust 시험은 `assertion left != right failed: 프로젝트 폴더에서 띄웠다`(`…/proj`)로 실패했다.
+- 고침: 두 엔진 모두 로그인 확인을 매번 새로 만드는 빈 고유 폴더(`<임시 폴더>/jangseung-auth-…`, 0700)에서 띄운다. 끝나면 성공이든 실패든 제한 시간이든 그 폴더를 지운다. Node는 `finally`의 `fs.rm`, Rust는 손잡이의 `Drop`에서 `remove_dir_all`로 지운다. 둘 다 링크를 따라가지 않는다. Rust는 요청이 끊겨 Future가 버려질 때도 지운다. 부르는 쪽이 넘기던 프로젝트 루트는 `projectRoot`(Rust `project_root`)라는 이름으로 바꾸었다. 이 값은 실행 파일과 자식 `PATH` 항목을 고르지 않는 폴더(막는 쪽)로만 쓴다. 띄우는 폴더와 분리했고, 막는 범위는 예전과 같다. 계정별 `CLAUDE_CONFIG_DIR` 등 환경은 그대로 넘긴다. Rust는 폴더를 만들지 못하면 Node와 같은 까닭 글을 만들지 않으므로 `Unknown`(501)으로 닫는다. 로그인 확인 벡터의 사례 "띄우는 폴더는 프로젝트 루트"는 "프로젝트 루트가 아닌 빈 폴더"로 바꾸고 진짜 TS로 다시 뽑았다(바뀐 사례 하나, 나머지 바이트는 같다). Rust 통합 시험 `engine_create_run`의 "좁은 대상은 201로…"는 옛 동작(작업 복사본의 프로젝트 폴더에서 로그인 확인)을 기대하고 있었다. 이제는 `TMPDIR` 아래의 `jangseung-auth-` 폴더에서 돌고 끝나면 그 폴더가 없어지는지를 본다.
+- 변이 확인: 띄우는 폴더를 프로젝트 루트로 되돌리면 Node 4개·Rust 3개(`engine_create_reads`)와 `engine_create_run` 1개가 실패하고, 뒷정리를 지우면 Node 5개·Rust 3개가 실패한다. 고르지 않는 폴더를 임시 폴더로 바꾸면 Node 실행 파일 고르기 시험 2개·Rust 벡터 시험이 실패한다(막는 쪽이 그대로인지 확인).
+- 남은 것: 진짜 claude로는 돌려 보지 않았다(시험은 가짜 CLI만). 빈 폴더에서 `claude.ai`가 나온다는 것은 위 실측 한 번에 기댄다. 다른 CLI의 확인(`codex login status`, `cmd status`, `opencode --version`, `gemini --version`)은 프로젝트 루트가 아니라 서버의 cwd에서 돈다. 그래서 저장소가 고를 수 있는 폴더는 아니다. 다만 그 CLI들이 실행 폴더의 설정을 읽는지는 재지 않았고 고치지 않았다(지원 범위 밖). Claude Code가 실행 폴더의 부모 폴더에서 설정을 찾는지도 재지 않았다. 임시 폴더의 부모(`$TMPDIR`)에 `.claude`가 있으면 그 영향은 남을 수 있다.
+- 교훈: 외부 CLI의 "상태 확인"도 실행 폴더의 설정을 읽는다. 판단에 쓰는 명령은 저장소가 고를 수 없는 폴더에서 돌린다. 띄우는 폴더와 막는 폴더를 한 값으로 묶지 않는다.
+
+## 890. Rust 엔진에서 화면의 취소가 501이라 실행이 닫히지 않았다(#1843)
+- 증상: `--engine rust`에서 `POST /api/sessions/:id/runs/:runId/cancel`이 "이 엔진은 아직 이 경로나 메서드를 처리하지 않습니다"(501)였다. 실행은 열린 채 남고 `run_finished`가 오지 않았다. 기준 사진 `terminal-cancel-revert`는 Rust 대상에서 빠져 있었다.
+- 원인: 라우트가 없었다. Node는 실행 열기가 취소 신호에 닫기를 붙이는데, 이 엔진의 그 자리(`watch_cancel`)는 빈 구현이라 신호가 서도 닫는 쪽이 없었다.
+- 고침: `engine/cancel_run.rs`가 권한·세션·코어 판정을 잇고 신호·Esc 뒤 닫기 태스크를 띄운다. 태스크는 `serial` 뒤에서 취소로 닫아 되돌린다(ADR-344).
+- 교훈: 신호를 옮길 때는 그 신호를 듣고 닫는 쪽이 있는지도 함께 본다.
+
+## 891. 취소 단계만 선 사이에 온 바뀐 것 없는 턴 끝이 통과로 닫혔다(#1843)
+- 증상: 턴 끝이 바뀐 것 없음을 정한 뒤 통과로 닫기 직전에 취소가 코어의 단계를 `취소 중`으로 바꾸면(신호는 아직) 실행이 `done`으로 닫혔다. 고치기 전 시험(`engine_turn_front.rs`)이 `done`을 냈다.
+- 원인: 취소는 단계를 먼저 바꾸고 신호를 나중에 세운다. 턴 끝(`settle_done`)은 신호만 보고, 통과로 닫기 시작(`begin_terminal_close(Settle)`)은 단계를 보지 않았다. Node는 한 스레드라 두 단계 사이에 끼는 것이 없지만 이 엔진은 진짜 동시에 돈다. HTTP로 재현하려던 첫 시험은 턴 끝 훅이 `취소 중` 실행을 열린 실행으로 보지 않아(`is_open`) 아무 일도 일어나지 않았다. 틈은 훅이 실행을 집은 **뒤**에 있다.
+- 고침: 코어의 `begin_terminal_pass`가 단계 확인과 닫기 시작을 한 자물쇠에서 하고 `취소 중`이면 시작하지 않는다. 엔진의 통과로 닫기가 이것을 쓰고 턴 끝은 취소로 닫는다(ADR-344).
+- 교훈: 두 단계(표시 → 신호)로 세우는 상태는 표시만 선 순간을 따로 시험한다(AGENTS.md "확인하는 쪽과 실제로 동작하는 쪽이 같은 입력을 다르게 읽는가").
+
+## 892. 취소 신호를 지운 변이가 시험을 통과했다(#1843)
+- 증상: 취소 라우트에서 `run.cancel.cancel()`을 지워도 "취소 라우트는 202로 답하고…" 시험이 통과했다.
+- 원인: 시험이 신호를 실행이 닫힌 **뒤**에 봤다. 닫기(`finish_terminal_close`)가 신호를 스스로 세우므로 라우트가 세웠는지 알 수 없었다. 라우트의 신호는 닫기를 기다리지 않고 도는 게이트·도구의 기다림을 끊는 데 쓰인다.
+- 고침: 도구 호출이 `serial`을 쥔 동안(닫기 전) 신호가 섰는지 보는 확인을 더했다. 같은 변이가 잡힌다.
+- 교훈: 효과를 확인할 때는 그 효과를 다른 경로가 대신 만들 수 있는 시점이 아닌지 본다(AGENTS.md "통과만 하는 테스트는 아무것도 확인하지 않습니다").
+
 ## 880. 모델 "자동" 세션의 터미널이 `--model=auto`로 CLI를 띄워 시작하지 못했다(#1842)
 - 증상: 모델 고르기에서 "자동"을 고른 claude-code 세션의 터미널이 `claude --model=auto`로 CLI를 띄웠다. 진짜 Claude Code 2.1.345에서 `claude -p --model auto --output-format json "…"`는 exit 1, `is_error: true`, "There's an issue with the selected model (auto)…"로 끝나고 표준 오류에 `[claude-code:unrecognized_model] {"model":"auto"}`를 남겼다(2026-12-11 한 번 잼). 같은 세션의 계획·리뷰 한 번 묻기(`claude-code-ask.ts`)와 탐색 QA도 `--model auto`를 넘겼다. Rust 엔진도 같았다.
 - 원인: `auto`는 b-studio가 "요청마다 고른다"는 뜻으로 둔 값이고 CLI의 모델 이름이 아니다. 채팅식 경로를 지우면서(#1501·#1555) 요청마다 고르던 자리가 사라졌는데, 터미널은 세션 모델을 `cliModelOverride`로 걸러 그대로 넘겼다. 모델 인자 검사(`cli_model_arg`)는 꼴만 보아 `auto`를 받았다.

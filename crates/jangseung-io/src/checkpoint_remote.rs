@@ -338,7 +338,27 @@ impl Repo {
             None => Vec::new(),
         };
         let full: Vec<String> = cat(vec![g!["-C", &self.root], location, hardened]);
-        exec_git(&self.git_bin, full, timeout_ms, extra_env).await
+        // 작성자는 맨 뒤에 붙여 호출마다 더한 환경보다도 앞서게 한다(`exec_git`은 같은 이름을 뒤의 값으로 덮어쓴다)
+        let identity = self.identity_env();
+        let env: Vec<(&str, &str)> = extra_env.iter().copied().chain(identity.iter().map(|(name, value)| (*name, value.as_str()))).collect();
+        exec_git(&self.git_bin, full, timeout_ms, &env).await
+    }
+
+    /// 커밋을 만드는 git(체크포인트의 `commit`·`commit-tree`, 가져오기·따라잡기의 병합 커밋)이 쓸 작성자·커미터(#1835).
+    /// 작성자가 정해진 Repo면 **모든 호출**에 환경으로 넣는다 — 커밋을 만드는 자리를 하나 빠뜨리면 그 자리가 틈이라, 자리마다 넣지 않는다.
+    /// 환경 `GIT_AUTHOR_*`·`GIT_COMMITTER_*`는 저장소 설정(`user.*`, 그보다 앞서는 `author.*`·`committer.*` — 에이전트가 작업 복사본에서 바꿀 수 있다)과
+    /// `-c` 설정보다 앞서고, 서버 환경에서 통과 목록(`PASSED_GIT_ENV`)으로 넘어온 같은 이름은 `exec_git`이 이 값으로 덮어쓴다.
+    /// 값은 `configure`가 `user.*`에 쓰는 것과 같고(예약 글자 인코딩을 되돌린 값), 읽는 쪽(`author_is_ours`)이 견주는 `author_email`과 같다.
+    /// 작성자가 없는 Repo(원본 살피기 등)는 넣지 않는다(지금처럼 설정을 따른다). 이름이 없거나 비면 이름은 넣지 않는다(이름은 "우리 것" 판정에 쓰지 않는다)
+    fn identity_env(&self) -> Vec<(&'static str, String)> {
+        let Some(email) = self.author_email.as_deref() else { return Vec::new() };
+        let email = arg(email);
+        let mut env = vec![("GIT_AUTHOR_EMAIL", email.clone()), ("GIT_COMMITTER_EMAIL", email)];
+        if let Some(name) = self.author_name.as_deref().map(arg).filter(|name| !name.is_empty()) {
+            env.push(("GIT_AUTHOR_NAME", name.clone()));
+            env.push(("GIT_COMMITTER_NAME", name));
+        }
+        env
     }
 
     /// **원격에 닿는 유일한 길.** 닿기 전에 지금 작업 복사본의 Git이 기억한 것과 같은지 먼저 본다(이슈 #699)

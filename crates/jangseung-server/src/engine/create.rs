@@ -520,8 +520,15 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
         eprintln!("[b-studio 앞단] 첫 요청과 함께 만들기를 501로 답합니다(터미널을 열 준비): {reason}");
         return Err(not_implemented(&reason));
     }
-    // `chooseDirect`의 로그인 확인: `claude auth status`(원본 프로젝트 폴더에서). 안 되면 409, 확신할 수 없으면 501. 세션을 만들기 전이다
-    let request = PreflightRequest { command: "claude".to_owned(), command_args: Vec::new(), cwd: found.project.prop("root").and_then(JsValue::as_str).map(str::to_owned).unwrap_or_default(), env: app.process_env(), timeout: DEFAULT_PREFLIGHT_TIMEOUT };
+    // `chooseDirect`의 로그인 확인: `claude auth status`(빈 임시 폴더에서, 원본 프로젝트 폴더는 실행 파일을 고르지 않는 곳으로만, #1845). 안 되면 409, 확신할 수 없으면 501. 세션을 만들기 전이다
+    let request = PreflightRequest {
+        command: "claude".to_owned(),
+        command_args: Vec::new(),
+        project_root: found.project.prop("root").and_then(JsValue::as_str).map(str::to_owned).unwrap_or_default(),
+        temp_root: std::env::temp_dir(),
+        env: app.process_env(),
+        timeout: DEFAULT_PREFLIGHT_TIMEOUT,
+    };
     match assert_backend_ready("claude-code", &request).await {
         Ok(()) => {}
         Err(ReadFailure::Failed { message, .. }) => return Err(bad(409, &format!("고른 AI를 쓸 수 없어 요청을 보내지 않았습니다. {backend}: {message}"))),

@@ -1,7 +1,7 @@
 // 테스트용 가짜 `claude` CLI. 진짜 CLI의 공개 입출력만 흉내 낸다: 받은 인자·표준 입력 줄·환경을 기록하고,
 // 표준 입력의 사용자 메시지마다 정해 둔 stream-json 줄을 내며, 도구 단계는 --mcp-config의 HTTP MCP 서버를 실제로 부른다.
 // 호출: node fake-claude-cli.mjs <시나리오.json> <기록 접두어> [러너가 붙인 인자...]
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const [scenarioPath, prefix, ...args] = process.argv.slice(2);
@@ -13,7 +13,8 @@ const valueOf = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : 
 // `claude auth status`: 로그인 상태를 JSON으로 낸다
 if (args[0] === 'auth' && args[1] === 'status') {
   const auth = scenario.auth ?? { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'max', email: 'someone@example.com' };
-  writeFileSync(`${prefix}.auth.json`, JSON.stringify({ args, env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? null } }));
+  // 띄운 폴더와 그 안의 항목도 남긴다: 로그인 확인은 빈 임시 폴더에서 돌아야 한다(#1845)
+  writeFileSync(`${prefix}.auth.json`, JSON.stringify({ args, cwd: process.cwd(), cwdEntries: readdirSync('.'), env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? null } }));
   if (scenario.authHang) await hang();
   process.stdout.write(`${JSON.stringify(auth)}\n`);
   process.exit(auth.loggedIn === false ? 1 : 0);

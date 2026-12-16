@@ -862,7 +862,8 @@ async fn 켜는_중에_종료_신호가_오면_작업을_취소하고_정리한_
     let caller = tokio::spawn(async move { app.ensure_booted(&id).await });
     wait_until("build 호출", || world.count("build") == 1).await;
     let pid_file = world.bin.join("hang.pid");
-    wait_until("멈춘 build의 PID", || pid_file.exists()).await;
+    // 셸의 `echo $$ > 파일`은 빈 파일을 먼저 만들고 쓴다: 줄 끝까지 쓰인 pid를 기다린다(있기만 한 빈 파일을 읽으면 ParseIntError)
+    wait_until("멈춘 build의 PID", || std::fs::read_to_string(&pid_file).is_ok_and(|text| text.ends_with('\n') && text.trim().parse::<u32>().is_ok())).await;
     let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     // 저장 파일을 켜기 전 모양(idle)으로 되돌려 둔다: 종료가 지금 상태를 다시 쓰지 않으면 idle로 남는다
     let mut stale = world.stored(&session.id);

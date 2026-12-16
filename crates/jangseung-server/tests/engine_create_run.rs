@@ -285,10 +285,14 @@ async fn 좁은_대상은_201로_답하고_세션_폴더_저장_파일_샌드박
     let calls = world.docker_calls();
     assert_eq!(calls.lines().count(), 1, "{calls}");
     assert!(calls.contains(&format!("--project-name {sandbox_id}")) && calls.contains("config --format json"), "{calls}");
-    // 로그인 확인은 작업 복사본의 프로젝트 폴더에서 한 번
+    // 로그인 확인은 한 번, 작업 복사본의 프로젝트 폴더가 아니라 `TMPDIR` 아래에 새로 만든 빈 폴더에서 돌고 끝나면 그 폴더를 지운다(#1845)
     let claude = world.claude_calls();
     assert_eq!(claude.lines().count(), 1, "{claude}");
-    assert!(claude.trim_end().ends_with(" auth status") && claude.starts_with(home.to_str().unwrap()), "{claude}");
+    let ran_in = claude.trim_end().strip_suffix(" auth status").unwrap_or_else(|| panic!("{claude}"));
+    assert!(!ran_in.starts_with(home.to_str().unwrap()), "{claude}");
+    let scratch_parent = std::fs::canonicalize(world.root.join("tmp")).unwrap();
+    assert!(Path::new(ran_in).parent() == Some(scratch_parent.as_path()) && ran_in.rsplit('/').next().unwrap().starts_with("jangseung-auth-"), "{claude}");
+    assert!(!Path::new(ran_in).exists(), "{claude}");
     assert_eq!(engine.app.recover_runs(), 1, "Node처럼 만들기 전에 복구를 한다");
 }
 

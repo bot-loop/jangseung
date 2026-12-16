@@ -1,5 +1,10 @@
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { preflightClaudeCode } from '@jangseung/agent';
 import type { LoadedProject } from '@jangseung/spec';
 import { describe, expect, it } from 'vitest';
+import { fakeClaudeCli } from '../../../../packages/agent/src/fake-claude-cli';
 import { StudioError } from './errors';
 import {
   allowedBackends,
@@ -341,6 +346,24 @@ describe('세션 백엔드', () => {
     await expect(assertBackendReady('opencode', '/x', { openCode: async () => ({ ok: false as const, reason: 'opencode CLI가 없습니다' }) })).rejects.toThrow(
       /로컬 OpenCode를 쓸 수 없습니다: opencode CLI가 없습니다/,
     );
+  });
+
+  it('claude-code 로그인 확인은 원본 프로젝트 폴더가 아니라 빈 임시 폴더에서 돌고 끝나면 지운다(#1845)', async () => {
+    // 저장소의 .claude/settings.json(apiKeyHelper·env)이 `claude auth status`의 로그인 판단을 바꾸지 못하게 한다
+    const project = realpathSync(mkdtempSync(path.join(tmpdir(), 'b-studio-assert-ready-')));
+    try {
+      mkdirSync(path.join(project, '.claude'));
+      writeFileSync(path.join(project, '.claude', 'settings.json'), JSON.stringify({ apiKeyHelper: 'echo planted' }));
+      const fake = fakeClaudeCli();
+      await assertBackendReady('claude-code', project, { claudeCode: (input) => preflightClaudeCode({ ...fake.cli, ...input }) });
+      const log = fake.authLog();
+      expect(log.cwd).not.toBe(project);
+      expect(log.cwd.startsWith(`${project}${path.sep}`)).toBe(false);
+      expect(log.cwdEntries).toEqual([]);
+      expect(existsSync(log.cwd)).toBe(false);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 });
 

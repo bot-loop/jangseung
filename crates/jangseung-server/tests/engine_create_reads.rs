@@ -531,7 +531,12 @@ async fn run_preflight_case(case: &Value) -> (Result<Result<(), (u16, String)>, 
     let world = real(temp.path());
     let (bin, proj) = (world.join("bin"), world.join("proj"));
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::create_dir_all(&proj).unwrap();
+    // 생성기와 같게 프로젝트 루트에 저장소 설정을 둔다(#1845: 로그인 확인이 이것을 읽는 폴더에서 돌면 안 된다)
+    std::fs::create_dir_all(proj.join(".claude")).unwrap();
+    std::fs::write(proj.join(".claude/settings.json"), r#"{"apiKeyHelper":"echo planted"}"#).unwrap();
+    // 로그인 확인이 띄울 빈 폴더를 만드는 곳. 사례가 끝나면 비어 있어야 한다
+    let scratch_root = world.join("tmp");
+    std::fs::create_dir_all(&scratch_root).unwrap();
     let in_project = proj.join("bin");
     let project_entry = case.get("pathEntryInProject").and_then(Value::as_bool).unwrap_or(false);
     if project_entry {
@@ -566,9 +571,9 @@ async fn run_preflight_case(case: &Value) -> (Result<Result<(), (u16, String)>, 
     let command = case.get("command").and_then(Value::as_str).unwrap_or("claude").replace("<BIN>", &bin_text);
     let timeout = Duration::from_millis(case.get("timeoutMs").and_then(Value::as_u64).unwrap_or(60_000));
     let cwd = if case.get("projectIsBin").and_then(Value::as_bool).unwrap_or(false) { bin.clone() } else { proj.clone() };
-    let request = PreflightRequest { command, command_args: Vec::new(), cwd: cwd.to_str().unwrap().to_owned(), env, timeout };
+    let request = PreflightRequest { command, command_args: Vec::new(), project_root: cwd.to_str().unwrap().to_owned(), temp_root: scratch_root.clone(), env, timeout };
     let normalize = |text: String| text.replace(&real_bin_path(&bin), "<BIN>").replace(world.to_str().unwrap(), "<WORLD>");
-    if via_assert {
+    let outcome = if via_assert {
         let result = match assert_backend_ready("claude-code", &request).await {
             Ok(()) => Ok(Ok(())),
             Err(ReadFailure::Failed { status, message }) => Ok(Err((status, normalize(message)))),
@@ -582,7 +587,11 @@ async fn run_preflight_case(case: &Value) -> (Result<Result<(), (u16, String)>, 
             _ => String::new(),
         };
         (Ok(Ok(())), Some(result), reason)
-    }
+    };
+    // 성공·실패·제한 시간·모름 어느 길로 끝나도 띄운 폴더를 남기지 않는다(#1845)
+    let left: Vec<_> = std::fs::read_dir(&scratch_root).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "{}: 로그인 확인 폴더가 남았다: {left:?}", text(case, "name"));
+    outcome
 }
 
 #[tokio::test]
@@ -625,7 +634,7 @@ async fn cli_로그인_확인이_진짜_ts와_같다() {
 #[tokio::test]
 async fn api와_데모는_확인하지_않고_다른_cli는_모른다() {
     // 존재하지 않는 실행 파일·폴더를 줘도 api·데모는 아무것도 부르지 않는다
-    let request = PreflightRequest { command: "claude".to_owned(), command_args: Vec::new(), cwd: "/nonexistent".to_owned(), env: Vec::new(), timeout: Duration::from_secs(1) };
+    let request = PreflightRequest { command: "claude".to_owned(), command_args: Vec::new(), project_root: "/nonexistent".to_owned(), temp_root: PathBuf::from("/nonexistent"), env: Vec::new(), timeout: Duration::from_secs(1) };
     assert!(assert_backend_ready("api", &request).await.is_ok());
     assert!(assert_backend_ready("demo", &request).await.is_ok());
     for backend in ["codex", "commandcode", "opencode", "gemini", "other"] {
@@ -651,6 +660,17 @@ async fn wait_for(file: &Path, limit: Duration) -> Option<String> {
     None
 }
 
+/// 시험마다 로그인 확인 폴더를 만드는 곳(`<root>/tmp`)
+fn scratch_root(root: &Path) -> PathBuf {
+    let dir = root.join("tmp");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn scratch_left(root: &Path) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(root.join("tmp")).unwrap().map(|entry| entry.unwrap().file_name()).collect()
+}
+
 fn signal_request(root: &Path, script: &str, timeout_ms: u64) -> PreflightRequest {
     let (bin, proj) = (root.join("bin"), root.join("proj"));
     std::fs::create_dir_all(&bin).unwrap();
@@ -659,10 +679,69 @@ fn signal_request(root: &Path, script: &str, timeout_ms: u64) -> PreflightReques
     PreflightRequest {
         command: "claude".to_owned(),
         command_args: Vec::new(),
-        cwd: proj.to_str().unwrap().to_owned(),
+        project_root: proj.to_str().unwrap().to_owned(),
+        temp_root: scratch_root(root),
         env: vec![("PATH".to_owned(), format!("{}:/usr/bin:/bin", bin.display()))],
         timeout: Duration::from_millis(timeout_ms),
     }
+}
+
+/// 로그인 확인은 원본 프로젝트가 아니라 만들고 지우는 빈 고유 폴더에서 띄운다(#1845). `claude auth status`는 띄운 폴더의
+/// `.claude/settings.json`(apiKeyHelper·env)을 읽어 로그인 방식이 바뀐다(2026-12-11 실측). 가짜 claude가 띄워진 폴더와 그 안의 항목 수를 남긴다
+#[tokio::test]
+async fn 로그인_확인은_프로젝트가_아닌_빈_임시_폴더에서_돌고_지운다() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = real(temp.path());
+    let marker = root.join("where");
+    let script = format!("#!/bin/sh\npwd -P > '{m}'\nls -A | wc -l | tr -d ' ' >> '{m}'\nprintf '%s' '{{\"loggedIn\":true}}'\n", m = marker.display());
+    let request = signal_request(&root, &script, 10_000);
+    let proj = root.join("proj");
+    std::fs::create_dir_all(proj.join(".claude")).unwrap();
+    std::fs::write(proj.join(".claude/settings.json"), r#"{"apiKeyHelper":"echo planted","env":{"ANTHROPIC_API_KEY":"planted"}}"#).unwrap();
+    assert_eq!(preflight_claude_code(&request).await.unwrap(), Preflight::Ready);
+    let text = std::fs::read_to_string(&marker).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let ran_in = Path::new(lines[0]);
+    assert_ne!(ran_in, proj.as_path(), "프로젝트 폴더에서 띄웠다");
+    assert!(!ran_in.starts_with(&proj), "프로젝트 안에서 띄웠다: {ran_in:?}");
+    assert_eq!(lines[1], "0", "띄운 폴더가 비어 있지 않았다");
+    assert_eq!(ran_in.parent(), Some(real(&request.temp_root).as_path()), "넘긴 임시 폴더 아래에 만든 새 폴더여야 한다");
+    assert!(ran_in.file_name().unwrap().to_str().unwrap().starts_with("jangseung-auth-"), "{ran_in:?}");
+    assert!(!ran_in.exists(), "띄운 폴더가 남았다: {ran_in:?}");
+    assert!(scratch_left(&root).is_empty(), "{:?}", scratch_left(&root));
+    // 띄운 폴더의 권한은 0700(Node의 mkdtemp와 같다): 자식이 자기 폴더의 권한을 남긴다
+    let mode_script = format!("#!/bin/sh\nstat -c %a . 2>/dev/null > '{m}' || stat -f %Lp . > '{m}'\nprintf '%s' '{{\"loggedIn\":true}}'\n", m = marker.display());
+    common::write_executable(&root.join("bin/claude"), &mode_script);
+    assert_eq!(preflight_claude_code(&request).await.unwrap(), Preflight::Ready);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "700");
+}
+
+/// 제한 시간·실행 파일 없음으로 실패해도 띄운 폴더를 남기지 않는다(#1845)
+#[tokio::test]
+async fn 로그인_확인이_실패해도_폴더를_남기지_않는다() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = real(temp.path());
+    let marker = root.join("where");
+    let script = format!("#!/bin/sh\npwd -P > '{}'\nexec sleep 5\n", marker.display());
+    let request = signal_request(&root, &script, 1_500);
+    let result = preflight_claude_code(&request).await.unwrap();
+    assert!(matches!(&result, Preflight::NotReady(reason) if reason.contains("초 안에 응답하지 않았습니다")), "{result:?}");
+    let ran_in = std::fs::read_to_string(&marker).unwrap();
+    assert!(!Path::new(ran_in.trim()).exists(), "{ran_in}");
+    assert!(scratch_left(&root).is_empty(), "{:?}", scratch_left(&root));
+    let missing = PreflightRequest { command: root.join("bin/missing").to_str().unwrap().to_owned(), ..request.clone() };
+    let result = preflight_claude_code(&missing).await.unwrap();
+    assert!(matches!(&result, Preflight::NotReady(reason) if reason.contains("ENOENT")), "{result:?}");
+    assert!(scratch_left(&root).is_empty(), "{:?}", scratch_left(&root));
+}
+
+/// 띄울 폴더를 만들지 못하면 Node와 같은 까닭 글을 만들지 않으므로 모른다(열지 않는다)
+#[tokio::test]
+async fn 로그인_확인_폴더를_만들지_못하면_모른다() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = real(temp.path());
+    let request = PreflightRequest { temp_root: root.join("no-such-dir"), ..signal_request(&root, "#!/bin/sh\nprintf '%s' '{\"loggedIn\":true}'\n", 10_000) };
+    assert!(matches!(preflight_claude_code(&request).await, Err(ReadFailure::Unknown(_))));
 }
 
 /// 자식의 표준 입력은 비어 있다: 이 프로세스의 표준 입력에 글자가 있어도 자식은 읽지 못한다(Node는 `stdio: ['ignore', …]`)

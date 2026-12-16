@@ -868,7 +868,8 @@ async function preflightCli(backend: Backend, cwd: string): Promise<boolean> {
   if (backend === 'openai') return true;
   if (backend === 'claude-code') {
     const { preflightClaudeCode } = await import('@jangseung/agent');
-    const preflight = await preflightClaudeCode({ cwd });
+    // 띄우는 폴더는 빈 임시 폴더다(#1845). 작업 폴더는 실행 파일을 고르지 않는 폴더로만 넘긴다
+    const preflight = await preflightClaudeCode({ projectRoot: cwd });
     if (!preflight.ok) {
       console.error(`로컬 Claude Code를 쓸 수 없습니다: ${preflight.reason}`);
       return false;

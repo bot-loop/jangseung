@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { decodeNative, encodeNative, native } from '@jangseung/sandbox';
 import { childEnv, resolveCliCommand, type CliMessage } from './claude-cli-process';
 import type { AgentUsage } from './agent-types';
@@ -55,25 +58,35 @@ export function mcpSetupFailure(message: CliMessage, server: string = SERVER): s
  * 샌드박스를 띄우기 전에 이 PC의 Claude Code가 실행되고 로그인돼 있는지 확인한다.
  * `claude auth status`(JSON, 로그인하지 않았으면 종료 코드 1)를 부른다. 프롬프트를 보내지 않으므로 사용량을 쓰지 않는다.
  * 근거: https://code.claude.com/docs/en/cli-reference (CLI commands의 `claude auth status`)
+ *
+ * 띄우는 폴더는 매번 새로 만드는 빈 고유 폴더다(끝나면 실패해도 지운다, #1845). `claude auth status`는 띄운 폴더의 `.claude/settings.json`
+ * (`apiKeyHelper`·`env`)을 읽어 로그인 방식·로그인 여부가 바뀐다(2026-12-11 실측). 원본 프로젝트나 서버의 cwd에서 돌리면 저장소가 b-studio의 로그인 판단을 바꾼다.
  */
 export async function preflightClaudeCode(
   {
     command = 'claude',
     commandArgs = [],
-    cwd = process.cwd(),
+    projectRoot = process.cwd(),
     timeoutMs = 60_000,
     env,
   }: {
     command?: string;
     commandArgs?: readonly string[];
-    cwd?: string;
+    /**
+     * 실행 파일과 자식의 PATH 항목을 고르지 않는 폴더(막는 쪽, 보통 프로젝트 루트). 띄우는 폴더가 아니다.
+     * 없으면 서버의 cwd(예전에 띄우는 폴더이자 고르지 않는 폴더였던 값)
+     */
+    projectRoot?: string;
     timeoutMs?: number;
     /** CLI에 넘길 환경. 계정마다 설정 폴더(CLAUDE_CONFIG_DIR)를 따로 둘 때 준다(#885). 없으면 process.env */
     env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<{ ok: true; account: ClaudeCodeAccount } | { ok: false; reason: string }> {
+  let scratch: string | undefined;
   try {
-    const output = await runToCompletion(command, [...commandArgs, 'auth', 'status'], { cwd, env: env ?? process.env, timeoutMs });
+    // 서버 프로세스의 임시 폴더 아래에 0700으로 만든다(mkdtemp). 자식에게 넘기는 env의 TMPDIR은 보지 않는다
+    scratch = await mkdtemp(path.join(tmpdir(), 'jangseung-auth-'));
+    const output = await runToCompletion(command, [...commandArgs, 'auth', 'status'], { cwd: scratch, forbiddenRoot: projectRoot, env: env ?? process.env, timeoutMs });
     let info: { loggedIn?: unknown; authMethod?: unknown; apiProvider?: unknown; subscriptionType?: unknown };
     try {
       info = JSON.parse(output.stdout) as typeof info;
@@ -96,21 +109,28 @@ export async function preflightClaudeCode(
       ok: false,
       reason: `로컬 Claude Code를 실행하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
     };
+  } finally {
+    // 링크를 따라가지 않고 이 폴더만 지운다(fs.rm). 지우지 못해도 확인 결과는 바꾸지 않는다(판단이 아니라 뒷정리다)
+    if (scratch !== undefined) await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
 /** 짧게 끝나는 명령을 한 번 돌려 출력을 모은다. 제한 시간을 넘기면 끝내고(SIGTERM, 뒤이어 SIGKILL) 실패로 던진다 */
-function runToCompletion(command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number }): Promise<{ stdout: string; stderr: string; code: number | null }> {
+function runToCompletion(
+  command: string,
+  args: string[],
+  options: { cwd: string; forbiddenRoot: string; env: NodeJS.ProcessEnv; timeoutMs: number },
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
     let resolved: string;
     try {
-      // 사전 확인도 cwd(호출부는 프로젝트 루트를 넘긴다) 안의 실행 파일은 고르지 않는다
-      resolved = resolveCliCommand(command, options.env, options.cwd);
+      // 사전 확인도 프로젝트 루트(호출부가 넘긴다) 안의 실행 파일은 고르지 않는다. 띄우는 폴더(빈 임시 폴더)와 따로 받는다
+      resolved = resolveCliCommand(command, options.env, options.forbiddenRoot);
     } catch (error) {
       reject(error as Error);
       return;
     }
-    const child = spawn(resolved, args, { cwd: options.cwd, env: childEnv(options.env, options.cwd), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(resolved, args, { cwd: options.cwd, env: childEnv(options.env, options.forbiddenRoot), stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let settled = false;

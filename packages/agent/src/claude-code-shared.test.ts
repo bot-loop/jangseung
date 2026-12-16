@@ -1,7 +1,8 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { describeAccount, fetchClaudeCodeModels, preflightClaudeCode } from './claude-code-shared';
 import { fakeClaudeCli } from './fake-claude-cli';
 
@@ -62,6 +63,75 @@ describe('preflightClaudeCode (claude auth status)', () => {
     const fake = fakeClaudeCli({ authHang: true });
     const preflight = await preflightClaudeCode({ ...fake.cli, timeoutMs: 200 });
     expect(preflight).toMatchObject({ ok: false, reason: expect.stringContaining('초 안에 응답하지 않았습니다') });
+  });
+});
+
+describe('preflightClaudeCode는 빈 임시 폴더에서 돈다(#1845)', () => {
+  // `claude auth status`는 띄운 폴더의 `.claude/settings.json`(apiKeyHelper·env)을 읽어 로그인 방식이 바뀐다(2026-12-11 실측).
+  // 그래서 로그인 확인은 원본 프로젝트도 서버의 cwd도 아닌, 만들고 지우는 고유 빈 폴더에서 돌아야 한다.
+  // TMPDIR을 이 시험만의 폴더로 바꿔 그 아래에 무엇이 생기고 남는지 본다(가짜 CLI는 바꾸기 전에 만든다)
+  let tempRoot: string;
+  let project: string;
+
+  function stubTempRoot(): void {
+    tempRoot = realpathSync(mkdtempSync(path.join(dir, 'tmp-root-')));
+    vi.stubEnv('TMPDIR', tempRoot);
+    vi.stubEnv('TMP', tempRoot);
+    vi.stubEnv('TEMP', tempRoot);
+  }
+
+  beforeAll(() => {
+    project = realpathSync(mkdtempSync(path.join(dir, 'project-')));
+    mkdirSync(path.join(project, '.claude'));
+    writeFileSync(path.join(project, '.claude', 'settings.json'), JSON.stringify({ apiKeyHelper: 'echo planted', env: { ANTHROPIC_API_KEY: 'planted' } }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('원본 프로젝트가 아니라 빈 고유 폴더에서 띄우고, 끝나면 그 폴더를 지운다', async () => {
+    const fake = fakeClaudeCli();
+    stubTempRoot();
+    const preflight = await preflightClaudeCode({ ...fake.cli, projectRoot: project });
+    expect(preflight).toMatchObject({ ok: true });
+    const log = fake.authLog();
+    expect(log.cwd).not.toBe(project);
+    expect(log.cwd.startsWith(`${project}${path.sep}`)).toBe(false);
+    expect(log.cwd).not.toBe(realpathSync(process.cwd()));
+    // TMPDIR 아래에 새로 만든 폴더이고, 띄울 때 비어 있었다
+    expect(path.dirname(log.cwd)).toBe(tempRoot);
+    expect(log.cwdEntries).toEqual([]);
+    // 끝나면 지운다
+    expect(existsSync(log.cwd)).toBe(false);
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  it('계정의 CLAUDE_CONFIG_DIR은 그대로 넘기고, 부를 때마다 다른 폴더를 쓴다', async () => {
+    const first = fakeClaudeCli();
+    const second = fakeClaudeCli();
+    stubTempRoot();
+    const env = { PATH: process.env.PATH ?? '/usr/bin', CLAUDE_CONFIG_DIR: '/home/kim/.claude-2' };
+    await Promise.all([preflightClaudeCode({ ...first.cli, projectRoot: project, env }), preflightClaudeCode({ ...second.cli, projectRoot: project, env })]);
+    expect(first.authLog().env.CLAUDE_CONFIG_DIR).toBe('/home/kim/.claude-2');
+    expect(first.authLog().cwd).not.toBe(second.authLog().cwd);
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  it('제한 시간으로 실패해도 폴더를 지운다', async () => {
+    const fake = fakeClaudeCli({ authHang: true });
+    stubTempRoot();
+    const preflight = await preflightClaudeCode({ ...fake.cli, projectRoot: project, timeoutMs: 3_000 });
+    expect(preflight).toMatchObject({ ok: false, reason: expect.stringContaining('초 안에 응답하지 않았습니다') });
+    expect(path.dirname(fake.authLog().cwd)).toBe(tempRoot);
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  it('실행 파일을 찾지 못해도 폴더를 남기지 않는다', async () => {
+    stubTempRoot();
+    const preflight = await preflightClaudeCode({ command: path.join(dir, 'no-such-claude'), projectRoot: project });
+    expect(preflight).toMatchObject({ ok: false, reason: expect.stringContaining('ENOENT') });
+    expect(readdirSync(tempRoot)).toEqual([]);
   });
 });
 

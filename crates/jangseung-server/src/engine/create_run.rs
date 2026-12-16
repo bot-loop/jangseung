@@ -407,10 +407,10 @@ impl Run {
         self.slots().project.clone().unwrap_or(JsValue::Null)
     }
 
-    // check_backend_ready: `claude auth status`(작업 복사본의 프로젝트 폴더에서). 로그인이 안 됐으면 409
+    // check_backend_ready: `claude auth status`(빈 임시 폴더에서, 작업 복사본의 프로젝트 폴더는 실행 파일을 고르지 않는 곳으로만, #1845). 로그인이 안 됐으면 409
     async fn check_backend_ready(&self) -> Result<(), String> {
-        let cwd = self.project().prop("root").and_then(JsValue::as_str).map(str::to_owned).unwrap_or_default();
-        let request = PreflightRequest { command: "claude".to_owned(), command_args: Vec::new(), cwd, env: self.app.process_env(), timeout: DEFAULT_PREFLIGHT_TIMEOUT };
+        let project_root = self.project().prop("root").and_then(JsValue::as_str).map(str::to_owned).unwrap_or_default();
+        let request = PreflightRequest { command: "claude".to_owned(), command_args: Vec::new(), project_root, temp_root: std::env::temp_dir(), env: self.app.process_env(), timeout: DEFAULT_PREFLIGHT_TIMEOUT };
         assert_backend_ready("claude-code", &request).await.map_err(|failure| self.from_read(failure))
     }
 

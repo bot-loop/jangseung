@@ -1913,6 +1913,55 @@ mod tests {
         }
     }
 
+    fn git_text(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// #1835: 에이전트가 작업 복사본의 작성자 설정을 바꿔도(`user.*`, 그보다 앞서는 `author.*`·`committer.*`) 체크포인트의 작성자·커미터는
+    /// Repo의 작성자다. 그래야 읽는 쪽(`author_is_ours`)이 우리 것으로 보고 부정 표시(Workflow-Incomplete)와 통과 기록을 읽는다
+    #[tokio::test]
+    async fn 작업_복사본의_작성자_설정을_바꿔도_체크포인트는_우리_것이고_표시가_읽힌다() {
+        let cases: [&[(&str, &str)]; 3] = [
+            &[("user.email", "evil@x"), ("user.name", "evil")],
+            &[("author.email", "evil@x"), ("committer.email", "evil@x"), ("author.name", "evil"), ("committer.name", "evil")],
+            &[("user.email", "evil@x"), ("author.email", "evil@x"), ("committer.email", "evil@x")],
+        ];
+        for settings in cases {
+            let dir = tempfile::tempdir().unwrap();
+            init(dir.path());
+            for (key, value) in settings {
+                sh(dir.path(), &["config", key, value]);
+            }
+            std::fs::write(dir.path().join("a.txt"), "b\n").unwrap();
+            let mut repo = repo(dir.path());
+            let checkpoint = repo
+                .commit(&json!({ "message": "m", "trailers": ["Workflow-Passed: run", "Workflow-Incomplete: max_turns"] }))
+                .await
+                .expect("커밋된다");
+            assert_eq!(checkpoint.get("incomplete"), Some(&json!("max_turns")), "{settings:?}: {checkpoint}");
+            assert_eq!(checkpoint.get("passedStages"), Some(&json!(["run"])), "{settings:?}: {checkpoint}");
+            let who = git_text(dir.path(), &["log", "-1", "--format=%ae|%ce|%an|%cn"]);
+            assert_eq!(who, "t@e|t@e|t|t", "{settings:?}");
+        }
+    }
+
+    /// 작성자가 없는 Repo(원본 살피기 등)는 작성자를 정하지 않는다: 지금처럼 저장소 설정을 따른다
+    #[tokio::test]
+    async fn 작성자가_없는_repo는_작성자를_정하지_않는다() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        sh(dir.path(), &["config", "user.email", "own@x"]);
+        let mut repo = repo(dir.path());
+        repo.author_email = None;
+        repo.author_name = None;
+        let tree = trim(&repo.git(g!["write-tree"]).await.unwrap());
+        let parent = repo.head_sha().await.unwrap();
+        repo.commit_tree(&tree, &parent, "m", true).await.expect("커밋된다");
+        assert_eq!(git_text(dir.path(), &["log", "-1", "--format=%ae|%ce"]), "own@x|own@x");
+    }
+
     /// TS의 사전 검사를 비껴(검사 뒤에 표시를 건 경우) Rust 커밋만 부른다: 고친 내용을 add하고 표시를 건 뒤 작업 폴더만 되돌리거나, 표시를 건 파일을 지워도 멈춘다
     #[tokio::test]
     async fn 커밋은_add_뒤_표시가_걸린_항목이_인덱스나_작업_폴더와_다르면_멈춘다() {
