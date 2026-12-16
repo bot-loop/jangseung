@@ -474,6 +474,15 @@ pub fn token_limit(env: &Env) -> Result<Option<f64>, ReadFailure> {
 
 /// `projectViews(project, 'stopped', offServices)`: 지연 기동 세션은 서비스가 꺼진 채 시작한다. 서비스 선택에서 꺼 둔 서비스는 `off`다
 fn project_views(env: &Env, project: &JsValue, off_services: &[String]) -> Result<Vec<(&'static str, Option<JsValue>)>, ReadFailure> {
+    project_views_in(env, project, off_services, "stopped")
+}
+
+/// `projectViews(project, 'starting', offServices)`: 다시 켜기(ADR-347)는 바로 켜므로 서비스가 `starting`으로 시작한다. 터미널을 쓸 수 없으면 `terminalMode`는 싣지 않는다(옛 값을 지우지도 않는다: Node의 펼치기와 같다)
+pub fn starting_project_views(env: &Env, project: &JsValue, off_services: &[String]) -> Result<Vec<(&'static str, Option<JsValue>)>, ReadFailure> {
+    project_views_in(env, project, off_services, "starting")
+}
+
+fn project_views_in(env: &Env, project: &JsValue, off_services: &[String], initial: &'static str) -> Result<Vec<(&'static str, Option<JsValue>)>, ReadFailure> {
     let terminal = resolve_terminal(env);
     let mut views: Vec<(&'static str, Option<JsValue>)> = vec![("experimental", Some(JsValue::Bool(experimental_enabled(env)))), ("terminal", Some(JsValue::Bool(terminal.allowed)))];
     if terminal.allowed {
@@ -489,7 +498,7 @@ fn project_views(env: &Env, project: &JsValue, off_services: &[String]) -> Resul
     let mut services = Vec::with_capacity(managed.len());
     for entry in managed {
         let (Some(name), Some(service)) = (entry_name(entry), entry_value(entry)) else { return unknown("managed 항목이 [이름, 서비스] 꼴이 아닙니다") };
-        let state = if off_services.iter().any(|off| off == name) { "off" } else { "stopped" };
+        let state = if off_services.iter().any(|off| off == name) { "off" } else { initial };
         services.push(object(vec![
             ("name", Some(JsValue::str(name))),
             ("template", service.prop("template").cloned()),

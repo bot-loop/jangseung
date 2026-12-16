@@ -175,6 +175,8 @@ enum Route<'a> {
     TerminalStream,
     /// `POST /api/sessions/:id/runs/:runId/cancel`(실행 취소, ADR-344)
     Cancel(&'a str, &'a str),
+    /// `POST /api/sessions/:id/resume`(멈춘 세션 다시 켜기, ADR-347)
+    Resume(&'a str),
     /// `GET /api/agents`(에이전트 목록, ADR-341)
     Agents,
     /// `GET /api/agents/stream`(에이전트 목록 통로, ADR-341)
@@ -208,6 +210,7 @@ fn classify<'a>(method: &Method, path: &'a str) -> Route<'a> {
         (&Method::POST, Some((id, "delete"))) if plain_id(id) => Route::Delete(id),
         (&Method::POST, Some((id, "boot"))) if plain_id(id) => Route::Boot(id),
         (&Method::POST, Some((id, "check-changes"))) if plain_id(id) => Route::CheckChanges(id),
+        (&Method::POST, Some((id, "resume"))) if plain_id(id) => Route::Resume(id),
         (&Method::GET, Some((id, "terminal"))) if plain_id(id) => Route::TerminalRead(id),
         (&Method::POST, Some((id, "terminal"))) if plain_id(id) => Route::TerminalWrite(id),
         (&Method::POST, Some((id, tail))) if plain_id(id) => match cancel_run_id(tail) {
@@ -679,7 +682,7 @@ impl EngineApp {
                     _ => unreachable!(),
                 }
             }
-            Route::Rename(_) | Route::Stop(_) | Route::Delete(_) | Route::Boot(_) | Route::Cancel(..) => {
+            Route::Rename(_) | Route::Stop(_) | Route::Delete(_) | Route::Boot(_) | Route::Cancel(..) | Route::Resume(_) => {
                 let user = match Self::open_for(&access) {
                     Ok(user) => user,
                     Err(response) => return response,
@@ -704,6 +707,7 @@ impl EngineApp {
                     Route::Delete(id) => mutate::delete(self, shared, id, user, &policy).await,
                     Route::Boot(id) => mutate::boot(self, shared, id, user, &policy).await,
                     Route::Cancel(id, run_id) => super::cancel_run::cancel(self, shared, id, run_id, user, &policy).await,
+                    Route::Resume(id) => super::resume_run::resume(self, shared, id, user, &policy).await,
                     _ => unreachable!(),
                 }
             }
@@ -921,6 +925,9 @@ mod tests {
         }
         assert_eq!(classify(&get, "/api/sessions/events"), Route::Snapshot("events"));
         assert_eq!(classify(&Method::POST, "/api/sessions/abc/runs/r-1/cancel"), Route::Cancel("abc", "r-1"));
+        assert_eq!(classify(&Method::POST, "/api/sessions/abc/resume"), Route::Resume("abc"));
+        assert_eq!(classify(&Method::GET, "/api/sessions/abc/resume"), Route::Other);
+        assert_eq!(classify(&Method::POST, "/api/sessions/a%2Fb/resume"), Route::Other);
         for cancel in ["/api/sessions/abc/runs/r-1/cancel"] {
             for method in [Method::GET, Method::PATCH, Method::DELETE] {
                 assert_eq!(classify(&method, cancel), Route::Other, "{method} {cancel}");
