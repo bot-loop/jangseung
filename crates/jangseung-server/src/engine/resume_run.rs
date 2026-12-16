@@ -7,7 +7,7 @@
 //! 1. 권한(`authorizeSessionTerminalDriver`, 취소 라우트와 같은 `driver_refusal`): 세션을 바꿀 권한 → 인증을 켠 서버에서 세션 터미널을 쓸 수 있으면 만든 사람만(관리자도 안 된다·없는 세션 404).
 //!    로그인(401)·다른 출처(403)·로컬 토큰은 앞단(`auth::decide`)이 먼저 본다.
 //! 2. 코어 판정(`registry.begin_resume`): 없으면 404, 멈추지 않았으면(켜는 중·켜짐·멈추는 중·idle) 409, 이미 이어받는 중이면 409. 통과하면 "이어받는 중"이 되고 끝나면(성공·실패·패닉) 푼다(`Resuming`).
-//! 3. 확인(아무것도 바꾸지 않는다): 백엔드 허용(409) → 저장 파일의 폴더(409) → 작업 복사본이 있는가(409) → 프로젝트 읽기와 시크릿·평가 자산·계약·서비스 선택·켜기 거름(이른 거절만) → 토큰 한도·제공자 설정.
+//! 3. 확인(아무것도 바꾸지 않는다): 백엔드 허용(409) → 저장 파일의 폴더(409) → 작업 복사본이 있는가(409) → 프로젝트 읽기와 시크릿·평가 자산·계약·서비스 선택·켜기 거름(이른 거절만) → 마지막 체크포인트의 시크릿 선언(#1859, 501) → 토큰 한도·제공자 설정.
 //! 4. 효과: 문서를 지키고 남은 변경을 보관본을 남기고 버림(`discardWorkingCopy`) → **버린 뒤의 프로젝트를 다시 읽고 같은 확인을 다시 돎**(새 샌드박스·스냅샷·켜기는 이 값만 쓴다) → 체크포인트 목록·저장소 설명·Git 기억 → 기록(`trimmedHistory` + `closeUnfinished`) →
 //!    새 샌드박스(`provider.create`) → 표의 세션을 새 세션으로 바꿔 끼움(스냅샷 `starting`·기록·샌드박스 id·켜기 값) → 레지스트리 등록 → 알림 → 듣는 쪽에 되감기 열 → 켜기 시작 → 202와 스냅샷.
 //!
@@ -25,6 +25,7 @@
 //! 2. 프로젝트는 **버린 뒤에 다시 읽어** 그 값으로 만든다. Node는 버리기 전에 읽은 프로젝트로 샌드박스를 만들어 버린(게이트를 거치지 않은) 변경의 설정이 새 샌드박스에 쓰인다(트러블슈팅 943).
 //!    버리기 전의 읽기는 이른 거절용이다. 버린 뒤의 확인에 걸리면 세션은 멈춘 채, 버린 변경은 보관본에 있고 새 샌드박스는 만들지 않는다. 제공자 설정 오류(500)는 버리기 전에 본다.
 //! 3. 이 엔진이 같게 읽는다고 확신할 수 없는 입력은 501이다: studio.yaml을 읽지 못함(Node는 400과 고칠 길), 저장된 서비스 선택이 있음, 시크릿·평가 자산·계약·databases 선언, 내 폴더 방식, claude-code가 아닌 백엔드.
+//!    마지막 체크포인트(커밋 판과 생성 파일 스냅샷)의 studio.yaml이 시크릿을 선언했거나 읽지 못해도 501이다(#1859): 이 엔진은 시크릿 값을 쥐지 않아 문서 지키기가 값을 찾을 수 없다. Node는 그 값을 찾아 막는다(값이 없거나 읽지 못하면 지킬 문서가 있을 때 409).
 //! 4. 저장 파일의 폴더가 다를 때(409)와 작업 복사본이 없을 때(409)의 글에 서버 경로를 싣지 않는다(서버 로그에만 남긴다, ADR-342와 같은 방향).
 //! 5. 문서 지키기는 닫기의 되돌리기와 같은 규칙이다(`close_revert`의 다른 점 1·2): 기억한 Git이 없으면 문서를 체크포인트로 남기지 않고, 요구사항 문서는 보관본으로만 남긴다.
 //! 6. 백업 id 순번은 옛 켜기 값의 것을 잇는다(Node는 새 저장소라 다시 1부터): 같은 초에 앞 백업과 id가 겹치지 않는다. 앞서 백업이 없던 세션은 Node와 같은 id다.
@@ -39,7 +40,8 @@ use std::sync::Arc;
 use axum::response::Response;
 use jangseung_guard::js_json::{object, JsValue};
 use jangseung_io::lifecycle_io::DestroyOutcome;
-use jangseung_io::spec_load::load_project;
+use base64::Engine as _;
+use jangseung_io::spec_load::{load_project, spec_secret_names};
 use jangseung_session::json_text::parse_encoded;
 use jangseung_session::lifecycle::resume_check;
 use jangseung_session::registry::Registry;
@@ -59,6 +61,7 @@ use super::recover::INTERRUPTED_BY_STOP;
 use super::sandbox_boot::{contract_declaring_services, screen_project, BootRequest};
 use super::sandbox_create::{create_sandbox, destroy_created, CreatedSandbox, SandboxConfig};
 use super::serve::{error_json, json_body, locked, not_implemented, EngineApp, Shared, NOT_FOUND};
+use super::workdir_files::SPEC_FILE;
 use super::session_effects::notice_event;
 use crate::auth::ManagePolicy;
 
@@ -218,6 +221,16 @@ async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checke
         return Err(not_implemented("저장된 세션의 프로젝트 id를 읽지 못해 이어서 작업하지 않았습니다"));
     };
     read_project(&env, &old, &project_id, id, "아무것도 바꾸지 않았습니다").await?;
+    // 문서 지키기가 놓일 체크포인트(기억한 마지막 체크포인트)의 시크릿 선언(#1859). 작업 복사본에서만 선언을 지우면 위 읽기는 지나지만,
+    // 문서 체크포인트는 시크릿 검사 없이 커밋된다(이 엔진은 시크릿 값을 쥐지 않는다). 선언이 있거나 읽지 못하면 아무것도 바꾸기 전에 닫는다.
+    // 기억한 Git이 없으면 문서를 체크포인트로 남기지 않는다(`close_revert`의 다른 점 2)
+    if let Some(memory) = old.git_memory() {
+        let fx = EngineRevertEffects::new(old.clone(), shared.clone(), id);
+        if let Err(reason) = checkpoint_declares_no_secrets(&fx, &memory.last_checkpoint).await {
+            eprintln!("[b-studio] 세션 {id}를 이어서 작업하지 않았습니다: {reason}");
+            return Err(not_implemented(CHECKPOINT_SECRETS));
+        }
+    }
     let token_limit = token_limit(&env).map_err(from_read)?;
     let config = app.sandbox_config().map_err(|reason| not_implemented(&format!("샌드박스 설정을 Node와 같게 읽지 못해 이어서 작업하지 않았습니다: {reason}")))?;
     // `providerFromEnv()`가 던지는 설정(500). Node는 버린 뒤에 만나지만 이 엔진은 버리기 전에 본다
@@ -225,6 +238,67 @@ async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checke
         return Err(error_json(500, message));
     }
     Ok(Checked { old, snapshot, work_dir, config, project_id, token_limit })
+}
+
+/// 마지막 체크포인트가 시크릿을 선언했거나 그 선언을 읽지 못했다(#1859). 서버 경로를 싣지 않는다
+pub const CHECKPOINT_SECRETS: &str = "마지막 체크포인트의 studio.yaml이 시크릿을 선언했거나 그 선언을 확인하지 못해, 이 엔진은 문서를 시크릿 검사 없이 체크포인트로 남기지 않고 이어서 작업하지 않았습니다(아무것도 바꾸지 않았습니다)";
+
+/// 생성 파일 스냅샷 안의 studio.yaml 상한(`load_project`와 같다). 읽기 전에 본다
+const MAX_SNAPSHOT_SPEC_BYTES: u64 = 4 * 1024 * 1024;
+
+/// 체크포인트(sha)의 studio.yaml이 시크릿을 선언하지 않았음을 확인한다(#1859). 커밋에 든 판과 생성 파일 스냅샷(ADR-141, git 추적 밖의 studio.yaml) **둘 다** 본다.
+/// **막는 쪽**(이 엔진은 시크릿 값을 쥐지 않아 찾을 수 없으니, 선언이 하나라도 있으면 막는다). 그래서 모르는 입력은 걸린 것이다:
+/// 있는데 일반 파일이 아니거나(링크·서브모듈) 너무 크거나 읽지 못하거나 형식이 틀리면 `Err`. 두 곳 모두 없으면 그 체크포인트는 시크릿을 선언하지 않았다(`Ok`)
+async fn checkpoint_declares_no_secrets(fx: &EngineRevertEffects, sha: &str) -> Result<(), String> {
+    let mut names: Vec<String> = Vec::new();
+    let committed = fx.call("blobAt", json!({ "file": SPEC_FILE, "ref": sha })).await.map_err(|reason| format!("체크포인트의 {SPEC_FILE}을 꺼내지 못했습니다: {reason}"))?;
+    match committed.get("kind").and_then(Value::as_str) {
+        Some("missing") => {}
+        Some("file") => {
+            let encoded = committed.get("content").and_then(Value::as_str).ok_or_else(|| format!("체크포인트의 {SPEC_FILE} 내용을 읽지 못했습니다"))?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| format!("체크포인트의 {SPEC_FILE} 내용을 풀지 못했습니다"))?;
+            names.extend(spec_secret_names(&String::from_utf8_lossy(&bytes)).map_err(|failure| format!("체크포인트의 {SPEC_FILE}: {}", failure.message))?);
+        }
+        Some("unsupported") => return Err(format!("체크포인트의 {SPEC_FILE}이 일반 파일이 아닙니다")),
+        _ => return Err(format!("체크포인트의 {SPEC_FILE} 읽기의 답을 알아보지 못했습니다")),
+    }
+    let snapshot = jangseung_guard::node_path::join(&[&fx.repo().git_dir_path(), "b-studio/excluded", sha, "files", SPEC_FILE]);
+    let read = {
+        let snapshot = snapshot.clone();
+        tokio::task::spawn_blocking(move || read_snapshot_spec(&snapshot)).await.map_err(|_| "생성 파일 스냅샷 읽기가 끝나지 않았습니다".to_owned())?
+    };
+    if let Some(text) = read.map_err(|reason| format!("{reason}: {snapshot}"))? {
+        names.extend(spec_secret_names(&text).map_err(|failure| format!("생성 파일 스냅샷의 {SPEC_FILE}: {}", failure.message))?);
+    }
+    if names.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("체크포인트 {sha}의 {SPEC_FILE}이 시크릿을 선언합니다: {}", names.join(", ")))
+    }
+}
+
+/// 생성 파일 스냅샷의 studio.yaml. 없으면 `Ok(None)`. 링크를 따라가지 않고(O_NOFOLLOW) 연 파일이 일반 파일인지·상한 안인지 읽기 전에 본다
+fn read_snapshot_spec(path: &str) -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path) {
+        Ok(file) => file,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT) | Some(libc::ENOTDIR)) => return Ok(None),
+        Err(error) => return Err(format!("생성 파일 스냅샷의 {SPEC_FILE}을 열지 못했습니다({error})")),
+    };
+    let meta = file.metadata().map_err(|error| format!("생성 파일 스냅샷의 {SPEC_FILE}을 확인하지 못했습니다({error})"))?;
+    if !meta.is_file() {
+        return Err(format!("생성 파일 스냅샷의 {SPEC_FILE}이 일반 파일이 아닙니다"));
+    }
+    if meta.len() > MAX_SNAPSHOT_SPEC_BYTES {
+        return Err(format!("생성 파일 스냅샷의 {SPEC_FILE}이 너무 큽니다"));
+    }
+    let mut bytes = Vec::new();
+    file.by_ref().take(MAX_SNAPSHOT_SPEC_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("생성 파일 스냅샷의 {SPEC_FILE}을 읽지 못했습니다({error})"))?;
+    if bytes.len() as u64 > MAX_SNAPSHOT_SPEC_BYTES {
+        return Err(format!("생성 파일 스냅샷의 {SPEC_FILE}이 너무 큽니다"));
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// 작업 복사본에서 프로젝트를 읽고 이 엔진이 켤 수 있는지 본다(`loadProject` → 시크릿·평가 자산·계약 → 서비스 선택 → 켜기 거름).

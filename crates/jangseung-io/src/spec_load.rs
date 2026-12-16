@@ -165,6 +165,26 @@ fn path_text(issue: &jangseung_guard::spec_schema::Issue) -> String {
         .join(".")
 }
 
+/// studio.yaml **글**이 선언한 시크릿 이름(#1859). 파일을 읽지 않는다: 체크포인트에 커밋된 판·생성 파일 스냅샷처럼 작업 복사본이 아닌 곳의 글을 읽을 때 쓴다.
+/// `load_project`와 같은 YAML·스키마 판정(`StudioSpecSchema`)을 지나야 한다. 상한을 넘거나 형식이 틀리면 `Err`다(모르는 입력을 선언이 없다고 읽지 않는다)
+pub fn spec_secret_names(text: &str) -> Result<Vec<String>, SpecFailure> {
+    if text.len() > MAX_YAML_BYTES {
+        return Err(SpecFailure::message(format!("{SPEC_FILE}: 파일이 너무 큽니다({MAX_YAML_BYTES}바이트까지)")));
+    }
+    let value = parse_yaml(text, SPEC_FILE, false)?;
+    let spec = jangseung_guard::spec_schema::validate("StudioSpecSchema", Some(&value));
+    if !spec.issues.is_empty() {
+        let issues = spec.issues.iter().map(|issue| format!("{}: {}", path_text(issue), issue.message)).collect();
+        return Err(SpecFailure::issues(format!("{SPEC_FILE} 형식이 올바르지 않습니다"), issues));
+    }
+    let value = spec.value.ok_or_else(|| SpecFailure::message(format!("{SPEC_FILE} 형식이 올바르지 않습니다")))?;
+    match value.prop("secrets") {
+        None => Ok(Vec::new()),
+        Some(JsValue::Obj(secrets)) => Ok(secrets.entries_js_order().into_iter().map(|(name, _)| name.to_owned()).collect()),
+        Some(_) => Err(SpecFailure::message(format!("{SPEC_FILE}의 secrets를 읽지 못했습니다"))),
+    }
+}
+
 pub async fn load_project(dir: &str) -> Result<JsValue, SpecFailure> {
     let cwd = std::env::current_dir().map_err(|_| SpecFailure::message("현재 폴더를 알 수 없습니다"))?;
     let cwd = cwd.to_string_lossy().into_owned();
