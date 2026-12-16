@@ -359,6 +359,12 @@ async fn settle_done(host: &dyn FrontHost, run: &Arc<ActiveRun>, text: &str) -> 
             StopOutcome::default()
         }
         SettleOutcome::Violation(reason) => close_for_violation(host, run, &reason, false).await,
+        // 취소 단계만 서고 신호는 아직이었다(화면의 취소가 단계를 먼저 바꾼다): 통과로 닫지 않고 취소로 닫는다(#1843, ADR-344)
+        SettleOutcome::Cancelling => {
+            let summary = abandon_terminal_run(host.close(), run, &Abandon { status: EndStatus::Cancelled, reason: Some(CANCELLED_REASON), platform_failure: None, outcome_known: false }).await;
+            carry_run_violation(host.violation(), run).await;
+            reply(&summary)
+        }
     }
 }
 
