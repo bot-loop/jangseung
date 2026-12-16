@@ -38,6 +38,7 @@ pub mod js;
 pub mod js_json;
 pub mod js_locale;
 pub mod load_check;
+pub mod local_token_guard;
 pub mod load_runner;
 pub mod model_router;
 pub mod next_routes;
