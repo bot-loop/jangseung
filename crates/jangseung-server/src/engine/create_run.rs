@@ -75,7 +75,7 @@ fn refuse(reason: &str) -> Response {
     unknown("이 엔진이 Node와 같은 세션을 만들 수 있다고 확신하지 못해 아무것도 만들지 않았습니다(서버 로그에 까닭)")
 }
 
-fn non_empty_list(project: &JsValue, key: &str) -> Result<bool, ()> {
+pub(super) fn non_empty_list(project: &JsValue, key: &str) -> Result<bool, ()> {
     match project.prop(key) {
         None | Some(JsValue::Null) => Ok(false),
         Some(JsValue::Arr(items)) => Ok(!items.is_empty()),
@@ -83,7 +83,7 @@ fn non_empty_list(project: &JsValue, key: &str) -> Result<bool, ()> {
     }
 }
 
-fn declares_evaluation_assets(project: &JsValue) -> Result<bool, ()> {
+pub(super) fn declares_evaluation_assets(project: &JsValue) -> Result<bool, ()> {
     match project.prop("spec").and_then(|spec| spec.prop("workflow")).and_then(|workflow| workflow.prop("evaluationAssets")) {
         None | Some(JsValue::Null) => Ok(false),
         Some(JsValue::Arr(items)) => Ok(!items.is_empty()),

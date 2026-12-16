@@ -27,8 +27,6 @@ const EXCLUDED: Record<string, Exclusion> = {
   // ── 엔진에 아직 없어 돌 수 없는 것 ──
   'terminal-local-workspace-platform-failure': { kind: 'missing', reason: '로컬 방식(workspace: local) 세션 만들기가 501이다', piece: '로컬 방식 만들기' },
   'desk-rules-first-request-pass': { kind: 'missing', reason: '규칙으로 고르기(route: rules)는 501이다(규칙 파일을 읽고 후보마다 CLI 로그인을 확인하는 판정을 옮기지 않았다). 직접 고르기의 첫 요청 인자로 만들기(T9)는 있다', piece: '규칙으로 고르기' },
-  'desk-stop-resume-turn': { kind: 'missing', reason: '다시 켜기(POST /api/sessions/:id/resume)가 없어 501이고 resumed 이벤트가 오지 않는다', piece: '다시 켜기 라우트(조각 미정)' },
-  'desk-stop-while-running': { kind: 'missing', reason: '다시 켜기(POST /api/sessions/:id/resume)가 없어 501이고 resumed 이벤트가 오지 않는다', piece: '다시 켜기 라우트(조각 미정)' },
   'fleet-terminal-two-candidates': { kind: 'missing', reason: 'Fleet 만들기가 없어 501이다(agentScenarios)', piece: 'Fleet' },
   'task-plan-terminal-two-lanes': { kind: 'missing', reason: '작업 분해 만들기가 없어 501이다(agentScenarios)', piece: '작업 분해' },
 };

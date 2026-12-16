@@ -251,7 +251,7 @@ pub async fn realign_before_run(fx: &dyn RevertEffects) -> Result<(), String> {
 }
 
 /// `discardWorkingCopy`: 문서를 먼저 지키고(조건부) 남은 변경은 `discard`가 보관본을 남기고 버린다. 문서 체크포인트와 알림(버린 뒤에 낼 것)을 함께 돌려준다
-async fn discard_working_copy(fx: &dyn RevertEffects, memory: Option<&GitMemory>, protect_docs: bool) -> Result<(Option<Value>, RestoreOutcome, Vec<&'static str>), String> {
+pub(super) async fn discard_working_copy(fx: &dyn RevertEffects, memory: Option<&GitMemory>, protect_docs: bool) -> Result<(Option<Value>, RestoreOutcome, Vec<&'static str>), String> {
     let mut notices: Vec<&'static str> = Vec::new();
     let mut docs_checkpoint: Option<Value> = None;
     if protect_docs {

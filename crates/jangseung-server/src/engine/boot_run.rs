@@ -244,6 +244,32 @@ impl LiveBoot {
         }
     }
 
+    /// 다시 켜기(`resumeSession`, ADR-347)가 새 샌드박스로 만드는 켜기 값. Node의 `newSession`처럼 **새 세션 객체**다: 상태 코어·취소 신호·감시·실행 자리·위반·알림·사용량 기억은 모두 새로 시작한다.
+    /// 저장 파일에서 이어지는 값만 옛 값에서 옮긴다: CLI 대화(`terminalConversation`, 다시 연 CLI가 `--resume`으로 이어 붙인다)·사용량 장부(`agentLedger`)·게이트를 거친 체크포인트(`gatedCheckpoints`).
+    /// 미리보기 토큰·작업 폴더·작성자·원본의 바뀐 파일 수는 `persist`에 부른 쪽이 옛 값을 넣는다. 백업 id 순번은 옛 것을 잇는다(Node는 새 저장소라 1부터 다시 센다: 같은 초에 난 앞 백업과 id가 겹치지 않게 한다)
+    pub(super) fn resumed(created: CreatedSandbox, project: JsValue, selection: ServiceSelection, state: Arc<SessionState>, persist: PersistBase, old: &LiveBoot) -> Self {
+        let mut boot = LiveBoot::new(created, project, selection, state, persist);
+        boot.backup_ids = old.backup_ids.clone();
+        *lock(&boot.terminal_conversation) = old.terminal_conversation();
+        *lock(&boot.agent_ledger) = lock(&old.agent_ledger).clone();
+        lock(&boot.checkpoint_memory).gated = old.gated_checkpoints();
+        boot
+    }
+
+    /// 다시 켜기의 켜기 시작을 상태 코어에서 미리 받는다. **표에 넣기 전에** 부른다: 표에 보인 뒤에는 지금 켜기(`ensure_booted`)가 먼저 시작을 받아 `resumed` 없이 켤 수 있다.
+    /// 받은 뒤 띄우지 못하고 버리면(패닉) 세션은 `starting`으로 남는다. 첫 상태가 `starting`이라 상태를 바꾸지 않는다(`Start{change: None}`)
+    pub(super) fn claim_resumed_boot(&self) -> Option<ResumedStart> {
+        match self.plan() {
+            Plan::Start { generation, change, done, wait: _ } => Some(ResumedStart { generation, change, done }),
+            Plan::Ready | Plan::Wait(_) | Plan::Stopped => None,
+        }
+    }
+
+    /// 만들 때 정해 바뀌지 않는 저장 값(다시 켜기가 새 켜기 값에 옮긴다). 기억한 Git은 가변 기억(`git_memory`)에 있어 여기서는 비어 있다
+    pub(super) fn persist_base(&self) -> PersistBase {
+        PersistBase { preview_token: self.persist.preview_token.clone(), git: None, source_dirty_files: self.persist.source_dirty_files, state_dir: self.persist.state_dir.clone(), author: self.persist.author.clone() }
+    }
+
     pub fn baselines(&self) -> &Baselines {
         &self.baselines
     }
@@ -614,6 +640,11 @@ impl LiveBoot {
         let bytes = {
             let table = locked(shared);
             let entry = table.get(id).ok_or("표에 세션이 없습니다")?;
+            // 다시 켜기(ADR-347)가 새 켜기 값으로 바꿔 끼운 뒤의 옛 켜기 값은 쓰지 않는다: 새 스냅샷을 옛 샌드박스 id와 함께 써서 복구가 엉뚱한 샌드박스를 치우게 하지 않는다.
+            // 표가 아직 켜기 값을 쥐지 않았으면(만드는 중) 이 켜기 값의 것이다
+            if entry.live_boot().is_some_and(|current| !std::ptr::eq(Arc::as_ptr(&current), self)) {
+                return Err("이 세션은 다시 켜져 새 켜기 값이 저장합니다(옛 켜기 값의 늦은 저장은 쓰지 않았습니다)".to_owned());
+            }
             let saved_at = match entry.updated_at() {
                 Some(JsValue::Str(text)) => text.clone(),
                 _ => return Err("저장 시각을 읽지 못했습니다".to_owned()),
@@ -673,6 +704,40 @@ struct Run {
     pause: Option<Arc<FinishPause>>,
     /// 시험용: ready 뒤 감시가 첫 걸음에서 패닉한다
     panic_in_watch: bool,
+    /// 다시 켜기의 켜기(`boot(session, generation, resumed)`)면 그 값. 켜기 시작 알림(notice)을 내지 않고, 켜진 뒤 ready 앞에서 `resumed` 이벤트를 낸다
+    resumed: Option<ResumeInfo>,
+}
+
+/// 다시 켜기가 상태 코어에서 미리 받은 켜기 시작
+pub(super) struct ResumedStart {
+    generation: u64,
+    change: Option<Change>,
+    done: watch::Sender<bool>,
+}
+
+/// 다시 켜기가 켜기에 넘기는 값(Node `BootResume`). DB 복원 기준점(`databaseFrom`)은 쓰지 않는다: 켜기 거름이 `databases` 선언을 거절해 복원할 DB가 없다
+#[derive(Debug, Clone)]
+pub struct ResumeInfo {
+    /// 이어서 시작하는 체크포인트(`list[0]`, 다시 켜기가 버리기 뒤에 읽은 목록의 첫 항목)
+    pub head: JsValue,
+    /// 마지막 체크포인트로 돌아가며 버린 파일
+    pub discarded: Vec<String>,
+    /// 버린 변경의 보관본(`{id, createdAt, files}`). 버린 것이 없으면 없다
+    pub backup: Option<JsValue>,
+}
+
+impl ResumeInfo {
+    /// `{ type: 'resumed', checkpoint: head, discarded, databases: [], restarted: [], backup }`. 키 순서는 Node의 객체와 같고 `backup`이 없으면 빠진다
+    fn event(&self) -> JsValue {
+        object(vec![
+            ("type", Some(JsValue::str("resumed"))),
+            ("checkpoint", Some(self.head.clone())),
+            ("discarded", Some(JsValue::Arr(self.discarded.iter().cloned().map(JsValue::Str).collect()))),
+            ("databases", Some(JsValue::Arr(Vec::new()))),
+            ("restarted", Some(JsValue::Arr(Vec::new()))),
+            ("backup", self.backup.clone()),
+        ])
+    }
 }
 
 impl Run {
@@ -840,8 +905,10 @@ impl Run {
         if self.silent() {
             return;
         }
-        // `ensureBooted`의 순서: notice → 상태 거울(`starting`)
-        self.emit(&super::session_effects::notice_event(NOTICE_TEXT, &iso_now()), iso_now());
+        // `ensureBooted`의 순서: notice → 상태 거울(`starting`). 다시 켜기의 켜기(`startBoot`)는 notice를 내지 않는다(Node의 `boot`는 알리지 않고 `ensureBooted`만 알린다)
+        if self.resumed.is_none() {
+            self.emit(&super::session_effects::notice_event(NOTICE_TEXT, &iso_now()), iso_now());
+        }
         if let Some(change) = change {
             let _ = self.apply_status(&change);
         }
@@ -865,6 +932,10 @@ impl Run {
                     return;
                 }
                 // 평가 자산 맞추기·DB 저장은 하지 않는다: 거름이 그런 프로젝트를 닫는다
+                // 다시 켜기면 ready 앞에 `resumed`를 낸다(DB 복원은 거름이 닫아 복원한 DB도 다시 띄운 서비스도 없다)
+                if let Some(info) = &self.resumed {
+                    self.emit_resumed(info);
+                }
                 self.finish(BootOutcome::Ready).await;
             }
             Err(error) => {
@@ -875,6 +946,19 @@ impl Run {
                 self.capture_failure_logs(&created).await;
                 drop(created);
                 self.fail(error).await;
+            }
+        }
+    }
+
+    /// `emit(session, { type: 'resumed', checkpoint: head, ... })`. 늦은 결과면 아무것도 쓰지 않는다(`emit`과 같은 확인, 같은 잠금)
+    fn emit_resumed(&self, info: &ResumeInfo) {
+        let mut table = locked(&self.shared);
+        if self.silent() {
+            return;
+        }
+        if let Some(entry) = table.entry_mut(&self.id) {
+            if let Err(reason) = entry.emit_event(&info.event(), iso_now()) {
+                eprintln!("[b-studio] 세션 기록에 이벤트를 쌓지 못했습니다 {}: {reason}", self.id);
             }
         }
     }
@@ -942,6 +1026,34 @@ async fn run(ctx: Arc<Run>, change: Option<Change>, done: watch::Sender<bool>) {
 // ───────────────────────── 입구 ─────────────────────────
 
 impl EngineApp {
+    /// 켜기 작업 하나를 띄운다(상태 코어가 `Start`를 돌려준 뒤에만 부른다). 기다리지 않는다
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_boot(&self, shared: &Shared, session_id: &str, boot: &Arc<LiveBoot>, config: SandboxConfig, generation: u64, change: Option<Change>, done: watch::Sender<bool>, resumed: Option<ResumeInfo>) {
+        let ctx = Arc::new(Run {
+            shared: shared.clone(),
+            id: session_id.to_owned(),
+            boot: boot.clone(),
+            config,
+            options: self.boot_options().clone(),
+            generation,
+            finished: AtomicBool::new(false),
+            panic_on_first_event: self.boot_panic(),
+            first_event: AtomicBool::new(false),
+            panic_on_probe: self.boot_panic_probe(),
+            first_probe: AtomicBool::new(false),
+            pause: self.finish_pause(),
+            panic_in_watch: self.watch_panic(),
+            resumed,
+        });
+        tokio::spawn(run(ctx, change, done));
+    }
+
+    /// 다시 켜기의 `startBoot(session, resumed)`: 미리 받아 둔 시작(`LiveBoot::claim_resumed_boot`)으로 켜기를 띄우고 **기다리지 않는다**(Node도 `bootPromise`를 남기고 돌아온다)
+    pub(super) fn spawn_resumed_boot(&self, shared: &Shared, session_id: &str, boot: &Arc<LiveBoot>, config: SandboxConfig, start: ResumedStart, resumed: ResumeInfo) {
+        let ResumedStart { generation, change, done } = start;
+        self.spawn_boot(shared, session_id, boot, config, generation, change, done, Some(resumed));
+    }
+
     /// `ensureBooted(session)`: 샌드박스를 켠다. 동시에 여러 번 불려도 한 번만 켜고, 이미 켜져 있으면 그냥 돌아오고, 중지된 세션이면 409로 거절한다.
     /// 거름에 걸리면 아무것도 바꾸지 않고 `Unsupported`다. 부른 Future가 버려져도 켜기는 끝까지 돈다
     pub async fn ensure_booted(self: &Arc<Self>, session_id: &str) -> Result<(), BootRunError> {
@@ -967,22 +1079,7 @@ impl EngineApp {
             Plan::Wait(wait) => wait,
             Plan::Start { generation, change, done, wait } => {
                 // 상태 코어가 시작을 돌려준 뒤에는 await 없이 작업을 띄운다: 이 Future가 여기서 버려져도 켜기는 시작된 채로 남지 않고 끝까지 돈다
-                let ctx = Arc::new(Run {
-                    shared: shared.clone(),
-                    id: session_id.to_owned(),
-                    boot: boot.clone(),
-                    config,
-                    options: self.boot_options().clone(),
-                    generation,
-                    finished: AtomicBool::new(false),
-                    panic_on_first_event: self.boot_panic(),
-                    first_event: AtomicBool::new(false),
-                    panic_on_probe: self.boot_panic_probe(),
-                    first_probe: AtomicBool::new(false),
-                    pause: self.finish_pause(),
-                    panic_in_watch: self.watch_panic(),
-                });
-                tokio::spawn(run(ctx, change, done));
+                self.spawn_boot(&shared, session_id, &boot, config, generation, change, done, None);
                 Some(wait)
             }
         };
