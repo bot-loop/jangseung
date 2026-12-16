@@ -4,7 +4,9 @@
 //! Node가 하는 일(`packages/agent/src/claude-code-shared.ts`의 `preflightClaudeCode`·`runToCompletion`, `claude-cli-process.ts`의 `resolveCliCommand`·`childEnv`)
 //! 1. 실행 파일 찾기: 경로가 든 명령은 절대 경로만, 이름만이면 `PATH`의 절대 항목에서 실행할 수 있는 파일. **프로젝트 폴더 안의 후보는 버린다**(`resolve_cli_command`, Node가 napi로 부르는 같은 Rust 함수). 못 찾으면 `spawn <명령> ENOENT: <까닭>`.
 //! 2. 환경: `PATH`에서 빈·상대·프로젝트 안 항목을 뺀다(`child_path`). 나머지 환경은 그대로.
-//! 3. `<명령> auth status`를 프로젝트 폴더에서 띄운다(표준 입력 없음). 표준 출력은 앞 64,000 글자, 표준 오류는 끝 2,000 글자만 모은다. **종료 코드는 보지 않는다**(로그인하지 않았으면 종료 코드 1이 JSON과 함께 온다).
+//! 3. `<명령> auth status`를 **매번 새로 만드는 빈 고유 폴더**(`<임시 폴더>/jangseung-auth-…`, 0700)에서 띄운다(표준 입력 없음). 끝나면 실패해도 그 폴더를 지운다(#1845).
+//!    `claude auth status`는 띄운 폴더의 `.claude/settings.json`(`apiKeyHelper`·`env`)을 읽어 로그인 방식·로그인 여부가 바뀐다(2026-12-11 실측): 원본 프로젝트에서 띄우면 저장소가 로그인 판단을 바꾼다.
+//!    폴더를 만들지 못하면 Node는 그 오류 글을 까닭으로 쓰는데 이 엔진은 같은 글을 만들지 않으므로 `Unknown`이다. 표준 출력은 앞 64,000 글자, 표준 오류는 끝 2,000 글자만 모은다. **종료 코드는 보지 않는다**(로그인하지 않았으면 종료 코드 1이 JSON과 함께 온다).
 //! 4. 60초 안에 닫히지 않으면 `SIGTERM`을 보내고 2초 뒤에도 살아 있으면 `SIGKILL`(기다리지 않고 바로 실패: `60초 안에 응답하지 않았습니다`).
 //! 5. 표준 출력을 JSON으로 읽어 `loggedIn`이 참/거짓인 객체여야 한다. 거짓이면 로그인 안내, 못 읽으면 `인증 상태를 읽지 못했습니다`(표준 오류 끝 두 줄을 덧붙인다).
 //! 6. `assertBackendReady`가 실패를 409 `로컬 Claude Code를 쓸 수 없습니다: <까닭>`으로 바꾼다.
@@ -12,7 +14,10 @@
 //! 막는 검사다(막는 쪽): 실행 파일은 프로젝트 폴더(에이전트가 파일을 쓰는 곳) 안에서 고르지 않는다. 이 모듈이 고르는 실행 파일은 `resolve_cli_command`가 돌려준 글자 하나이고, 그 글자를 그대로 띄운다(확인한 경로와 띄우는 경로가 같다).
 //! 모르는 것은 열지 않고 `Unknown`이다: 띄우기 실패의 갈래(`ENOENT`·`EACCES` 말고), 표준 출력이 상한을 넘음, 표준 오류에 읽는 방식이 갈릴 수 있는 글자, JS는 읽는데 이 읽기는 못 읽는 JSON.
 //! 인자는 배열로 넘기고 셸을 거치지 않는다. 실행 파일·`PATH`·환경·제한 시간은 인자로 받는다(시험이 임시 폴더의 가짜 스크립트로 바꾼다).
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jangseung_guard::js;
@@ -40,8 +45,10 @@ pub struct PreflightRequest {
     pub command: String,
     /// 명령 앞에 붙는 인자(Node: `commandArgs`, 보통 비어 있다). 뒤에 `auth status`가 붙는다
     pub command_args: Vec<String>,
-    /// 프로젝트 루트(`project.root`): 띄우는 폴더이자 실행 파일을 고르지 않는 폴더
-    pub cwd: String,
+    /// 프로젝트 루트(`project.root`): 실행 파일과 자식의 `PATH` 항목을 고르지 않는 폴더(막는 쪽). **띄우는 폴더가 아니다**(#1845)
+    pub project_root: String,
+    /// 띄울 빈 폴더를 만들 곳(Node: `os.tmpdir()`). 서버는 `std::env::temp_dir()`을 넘긴다. 시험은 자기 임시 폴더를 넘겨 남은 것이 없는지 본다
+    pub temp_root: PathBuf,
     /// 자식에게 줄 환경(Node: `process.env`). `PATH`는 `child_path`로 거른다
     pub env: Vec<(String, String)>,
     pub timeout: Duration,
@@ -54,7 +61,8 @@ impl std::fmt::Debug for PreflightRequest {
         f.debug_struct("PreflightRequest")
             .field("command", &self.command)
             .field("command_args", &self.command_args)
-            .field("cwd", &self.cwd)
+            .field("project_root", &self.project_root)
+            .field("temp_root", &self.temp_root)
             .field("env_names", &names)
             .field("timeout", &self.timeout)
             .finish()
@@ -139,10 +147,39 @@ struct Output {
     stderr: Vec<u8>,
 }
 
+/// 로그인 확인을 띄우는 빈 고유 폴더. 손잡이가 버려지면(성공·실패·제한 시간·요청이 끊겨 Future가 버려짐) 폴더를 지운다.
+/// `remove_dir_all`은 링크를 따라가지 않는다: 안에 링크가 생겨도 링크만 지우고, 폴더 자리가 링크로 바뀌어도 그 링크만 지운다
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        // 지우지 못해도 확인 결과는 바꾸지 않는다(판단이 아니라 뒷정리다)
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `mkdtemp(path.join(tmpdir(), 'jangseung-auth-'))`처럼 0700의 새 폴더를 만든다. 이미 있는 이름이면 다른 이름으로 다시 한다(남의 폴더를 쓰지 않는다)
+fn make_scratch(root: &Path) -> std::io::Result<ScratchDir> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut last = None;
+    for _ in 0..16 {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let path = root.join(format!("jangseung-auth-{}-{nanos:x}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(ScratchDir(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => last = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("임시 폴더 이름을 고르지 못했습니다")))
+}
+
 /// 안쪽 `Err(글)`은 Node의 `reject(new Error(글))`(까닭이 글이 된다). 바깥 `Err`은 같게 읽는다고 확신할 수 없는 것
 async fn run_to_completion(request: &PreflightRequest) -> Result<Result<Output, String>, ReadFailure> {
+    // Node처럼 실행 파일을 고르기 전에 만든다. 이 손잡이는 이 함수가 끝나거나 버려질 때 함께 버려져 폴더를 지운다
+    let scratch = make_scratch(&request.temp_root).map_err(|error| ReadFailure::Unknown(format!("로그인 확인을 띄울 빈 폴더를 만들지 못했습니다({:?})", error.kind())))?;
     let path_value = request.env.iter().find(|(key, _)| key == "PATH").map(|(_, value)| value.as_str());
-    let resolved = match resolve_cli_command(&request.command, path_value, Some(&request.cwd)) {
+    let resolved = match resolve_cli_command(&request.command, path_value, Some(&request.project_root)) {
         Ok(path) => path,
         Err(why) => return Ok(Err(format!("spawn {} ENOENT: {why}", request.command))),
     };
@@ -150,12 +187,12 @@ async fn run_to_completion(request: &PreflightRequest) -> Result<Result<Output, 
     let env: Vec<(String, String)> = request
         .env
         .iter()
-        .map(|(key, value)| if key == "PATH" { (key.clone(), child_path(value, Some(&request.cwd))) } else { (key.clone(), value.clone()) })
+        .map(|(key, value)| if key == "PATH" { (key.clone(), child_path(value, Some(&request.project_root))) } else { (key.clone(), value.clone()) })
         .collect();
     let mut args: Vec<String> = request.command_args.clone();
     args.extend(["auth".to_owned(), "status".to_owned()]);
     let mut command = Command::new(&resolved);
-    command.args(&args).current_dir(&request.cwd).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(&args).current_dir(&scratch.0).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // 이 확인을 기다리던 쪽이 그만두면(요청이 끊겨 핸들러가 버려진다) 제한 시간도 함께 사라진다: 자식 손잡이가 버려질 때 자식을 끝낸다.
     // 제한 시간 길에서는 `terminate`가 손잡이를 가져가 SIGTERM → 2초 뒤 SIGKILL 순서를 지킨다
     command.kill_on_drop(true);

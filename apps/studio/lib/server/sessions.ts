@@ -9201,7 +9201,8 @@ export function cliModelOverride(modelId: string | undefined): string | undefine
 }
 
 export interface BackendPreflights {
-  claudeCode?: (input: { cwd: string; env?: NodeJS.ProcessEnv }) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** projectRoot는 실행 파일을 고르지 않는 폴더일 뿐 띄우는 폴더가 아니다: 로그인 확인은 빈 임시 폴더에서 돈다(#1845) */
+  claudeCode?: (input: { projectRoot: string; env?: NodeJS.ProcessEnv }) => Promise<{ ok: true } | { ok: false; reason: string }>;
   codex?: (input?: { env?: NodeJS.ProcessEnv }) => Promise<{ ok: true } | { ok: false; reason: string }>;
   commandCode?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
   openCode?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
@@ -9212,10 +9213,11 @@ export interface BackendPreflights {
  * CLI 백엔드는 세션을 만들기 전에 로그인을 확인한다. 실패하면 샌드박스를 띄우지 않고 이유를 돌려준다.
  * 확인 함수를 주입할 수 있게 빼 두어(테스트) 실제 CLI를 부르지 않고 검사할 수 있다.
  */
-export async function assertBackendReady(backend: SessionMode, cwd: string, preflights: BackendPreflights = {}, env?: NodeJS.ProcessEnv): Promise<void> {
+export async function assertBackendReady(backend: SessionMode, projectRoot: string, preflights: BackendPreflights = {}, env?: NodeJS.ProcessEnv): Promise<void> {
   // env는 고른 AI 계정의 환경(#885). claude-code·codex만 계정마다 설정 폴더를 둔다
   if (backend === 'claude-code') {
-    const result = await (preflights.claudeCode ?? preflightClaudeCode)({ cwd, ...(env ? { env } : {}) });
+    // 프로젝트 루트는 실행 파일을 고르지 않는 폴더로만 넘긴다. 저장소의 .claude/settings.json이 로그인 판단을 바꾸지 못하게 빈 임시 폴더에서 띄운다(#1845)
+    const result = await (preflights.claudeCode ?? preflightClaudeCode)({ projectRoot, ...(env ? { env } : {}) });
     if (!result.ok) throw new StudioError(409, `로컬 Claude Code를 쓸 수 없습니다: ${result.reason}`);
     return;
   }

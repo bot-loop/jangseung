@@ -637,7 +637,8 @@ const preflightCases: PreflightCase[] = [
   { name: '로그인하지 않았다(종료 코드 1)', script: sh(`printf '%s' '{"loggedIn":false}'; exit 1`), via: 'assert' },
   { name: '종료 코드는 보지 않는다', script: sh(`printf '%s' '{"loggedIn":true}'; exit 3`), via: 'assert' },
   { name: '인자는 auth status', script: sh(`[ "$1 $2" = "auth status" ] && [ $# -eq 2 ] && printf '%s' '{"loggedIn":true}' || printf '%s' '{"loggedIn":false}'`), via: 'assert' },
-  { name: '띄우는 폴더는 프로젝트 루트', script: sh(`[ "$(basename "$(pwd -P)")" = "proj" ] && printf '%s' '{"loggedIn":true}' || printf '%s' '{"loggedIn":false}'`), via: 'assert' },
+  // 띄우는 폴더는 프로젝트 루트가 아니라 빈 임시 폴더다(#1845). 프로젝트 루트에는 .claude/settings.json을 둔다
+  { name: '띄우는 폴더는 프로젝트 루트가 아닌 빈 폴더', script: sh(`[ "$(basename "$(pwd -P)")" != "proj" ] && [ ! -e .claude ] && [ -z "$(ls -A)" ] && printf '%s' '{"loggedIn":true}' || printf '%s' '{"loggedIn":false}'`), via: 'assert' },
   { name: '환경은 그대로 넘어간다', script: sh(`[ "$FAKE_FLAG" = "yes" ] && printf '%s' '{"loggedIn":true}' || printf '%s' '{"loggedIn":false}'`), via: 'assert', env: { FAKE_FLAG: 'yes' } },
   { name: '표준 입력은 비어 있다', script: sh(`if read -r line; then printf '%s' '{"loggedIn":false}'; else printf '%s' '{"loggedIn":true}'; fi`), via: 'assert' },
   { name: '출력이 JSON이 아니고 표준 오류가 없다', script: sh(`printf 'hello'`), via: 'assert' },
@@ -671,7 +672,8 @@ const preflightCases: PreflightCase[] = [
   { name: '제한 시간 안에 끝난다', script: sh(`sleep 0.1; printf '%s' '{"loggedIn":true}'`), via: 'preflight', command: '<BIN>/claude', timeoutMs: 5000 },
 ];
 const projDir = path.join(world, 'proj');
-mkdirSync(projDir, { recursive: true });
+mkdirSync(path.join(projDir, '.claude'), { recursive: true });
+writeFileSync(path.join(projDir, '.claude', 'settings.json'), '{"apiKeyHelper":"echo planted"}');
 const normBin = (text: string): string => text.split(binDir).join('<BIN>').split(world).join('<WORLD>');
 const preflightResults: unknown[] = [];
 for (const testCase of preflightCases) {
@@ -697,7 +699,7 @@ for (const testCase of preflightCases) {
     }
   } else {
     const command = (testCase.command ?? 'claude').replace('<BIN>', binDir);
-    const result = await preflightClaudeCode({ command, cwd, timeoutMs: testCase.timeoutMs ?? 60_000, env: { ...process.env } });
+    const result = await preflightClaudeCode({ command, projectRoot: cwd, timeoutMs: testCase.timeoutMs ?? 60_000, env: { ...process.env } });
     expected = result.ok ? { ok: true } : { ok: false, reason: normBin(result.reason) };
   }
   preflightResults.push({ ...testCase, expected });

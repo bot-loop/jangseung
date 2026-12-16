@@ -1296,3 +1296,164 @@ async fn 요청_시작에서_감시_등록이_없으면_위반으로_적는다()
     assert!(violation.as_deref().is_some_and(|text| text.contains(jangseung_server::engine::turn_front::WATCH_MISSING)), "{violation:?}");
     rig.finish().await;
 }
+
+// ═════════════════════════ 실행 취소 라우트(#1843, ADR-344) ═════════════════════════
+
+const NO_RUN_TO_CANCEL: &str = "취소할 수 있는 요청이 없습니다. 이미 끝났거나 결과를 저장하는 중입니다";
+
+async fn cancel(rig: &Rig, run_id: &str) -> RawResponse {
+    send(&rig.engine, "POST", &format!("/api/sessions/{}/runs/{run_id}/cancel", rig.id), None).await
+}
+
+fn error_of(response: &RawResponse) -> (u16, String) {
+    (response.status(), json_of(response)["error"].as_str().unwrap_or_default().to_owned())
+}
+
+impl EventTap {
+    /// `snapshot_sync` 뒤의 이벤트 중 그 종류들
+    fn after_sync(&self, kinds: &[&str]) -> Vec<Value> {
+        let frames = self.frames();
+        let at = frames.iter().position(|frame| frame["type"] == "snapshot_sync").expect("snapshot_sync");
+        frames[at + 1..].iter().filter(|frame| kinds.iter().any(|kind| frame["type"] == *kind)).cloned().collect()
+    }
+}
+
+/// 화면의 취소: 202와 `{runId}`로 바로 답하고, 뒤에서 실행을 취소로 닫으며 실행이 바꾼 파일을 되돌린다. 체크포인트를 남기지 않는다.
+/// 이벤트 순서는 Node와 같다: `run_cancelling` → `reverted(cancelled)` → `run_finished(cancelled)`
+#[tokio::test]
+async fn 취소_라우트는_202로_답하고_실행을_취소로_닫아_되돌린다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    let tap = EventTap::open(&rig.engine, &rig.id).await;
+    let before = commits(&rig).await;
+    rig.write_turn("버튼을 고쳐 줘", "취소될 내용\n").await;
+    let run = rig.open_run().await.expect("열린 실행");
+
+    let response = cancel(&rig, &run.id).await;
+
+    assert_eq!(response.status(), 202, "{}", String::from_utf8_lossy(&response.body));
+    assert_eq!(json_of(&response), serde_json::json!({ "runId": run.id }));
+    wait_closed(&rig).await;
+    wait_until("run_finished", || !tap.after_sync(&["run_finished"]).is_empty()).await;
+    assert!(run.cancel.is_cancelled(), "취소 신호가 섰다");
+    assert_eq!(std::fs::read_to_string(rig.work.join("app/readme.txt")).unwrap(), "데모\n", "되돌려야 한다");
+    assert_eq!(commits(&rig).await, before, "취소한 실행은 체크포인트를 남기지 않는다");
+    let events = tap.after_sync(&["run_cancelling", "reverted", "run_finished", "checkpoint"]);
+    let kinds: Vec<&str> = events.iter().map(|event| event["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["run_cancelling", "reverted", "run_finished"], "{events:?}");
+    assert_eq!(events[0], serde_json::json!({ "type": "run_cancelling", "runId": run.id }), "사용자 취소에는 reason이 없다");
+    assert_eq!(events[1]["cancelled"], true);
+    assert_eq!(events[1]["files"], serde_json::json!(["app/readme.txt"]));
+    assert_eq!(events[2]["status"], "cancelled");
+    assert_eq!(events[2]["summary"], "요청을 취소하고 바뀐 파일 1개를 되돌렸습니다");
+    let snapshot = json_of(&send(&rig.engine, "GET", &format!("/api/sessions/{}", rig.id), None).await);
+    assert_eq!(snapshot["running"], false);
+    assert!(snapshot.get("cancelling").is_none(), "점유가 풀리면 취소 표시도 지운다: {snapshot}");
+    assert_eq!(rig.engine.app.turn_tasks().running(), 0, "닫기 태스크가 남았다");
+    // 닫힌 실행을 다시 취소하면 Node처럼 409다
+    assert_eq!(error_of(&cancel(&rig, &run.id).await), (409, NO_RUN_TO_CANCEL.to_owned()));
+    rig.finish().await;
+}
+
+/// 이미 취소 중인 실행에 또 보내면 조용히 202다(Node의 `'already'`). 닫기는 한 번이고 `run_cancelling`도 한 번이다.
+/// 도구 호출이 `serial`을 쥔 동안에는 닫기가 그 뒤에 줄을 선다
+#[tokio::test]
+async fn 취소_중에_또_보내면_202이고_한_번만_닫는다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    let tap = EventTap::open(&rig.engine, &rig.id).await;
+    rig.write_turn("버튼을 고쳐 줘", "취소될 내용\n").await;
+    let run = rig.open_run().await.expect("열린 실행");
+    let held = run.serial.lock().await;
+
+    assert_eq!(cancel(&rig, &run.id).await.status(), 202);
+    // 신호는 닫기를 기다리지 않고 바로 선다: 도는 게이트·도구의 기다림이 이 신호로 끊긴다
+    assert!(run.cancel.is_cancelled(), "취소 신호가 닫기 전에 서야 한다");
+    assert_eq!(cancel(&rig, &run.id).await.status(), 202);
+    // 도구 호출이 끝나기 전에는 닫지 않는다
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!jangseung_server::engine::terminal_run::RunHost::state(&rig.engine.app.terminal_run_host(&rig.id).await.unwrap()).terminal_run_closed(run.ticket), "serial을 쥔 동안 닫았다");
+    drop(held);
+
+    wait_closed(&rig).await;
+    wait_until("run_finished", || !tap.after_sync(&["run_finished"]).is_empty()).await;
+    assert_eq!(tap.after_sync(&["run_cancelling"]).len(), 1);
+    assert_eq!(tap.after_sync(&["run_finished"]).len(), 1);
+    assert_eq!(std::fs::read_to_string(rig.work.join("app/readme.txt")).unwrap(), "데모\n");
+    rig.finish().await;
+}
+
+/// 다른 실행 id는 409이고 아무것도 바꾸지 않는다(실행은 열린 채, 신호도 서지 않는다)
+#[tokio::test]
+async fn 다른_실행_id의_취소는_409이고_아무것도_바꾸지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    let tap = EventTap::open(&rig.engine, &rig.id).await;
+    rig.write_turn("버튼을 고쳐 줘", "고친 데모\n").await;
+    let run = rig.open_run().await.expect("열린 실행");
+
+    assert_eq!(error_of(&cancel(&rig, "other-run").await), (409, NO_RUN_TO_CANCEL.to_owned()));
+
+    assert!(rig.open_run().await.is_some(), "실행은 열린 채다");
+    assert!(!run.cancel.is_cancelled());
+    assert_eq!(std::fs::read_to_string(rig.work.join("app/readme.txt")).unwrap(), "고친 데모\n");
+    assert!(tap.after_sync(&["run_cancelling"]).is_empty());
+    rig.finish().await;
+}
+
+/// 열린 실행이 없는 세션·없는 세션·멈춘 세션: Node와 같은 상태 코드다(409·404·409)
+#[tokio::test]
+async fn 실행_없음은_409_없는_세션은_404_멈춘_세션은_409다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    assert_eq!(error_of(&cancel(&rig, "r1").await), (409, NO_RUN_TO_CANCEL.to_owned()));
+    let missing = send(&rig.engine, "POST", "/api/sessions/no-such-session/runs/r1/cancel", None).await;
+    assert_eq!(error_of(&missing), (404, "세션을 찾을 수 없습니다".to_owned()));
+    let id = rig.id.clone();
+    stop(&rig.engine, &id).await;
+    assert_eq!(error_of(&cancel(&rig, "r1").await), (409, NO_RUN_TO_CANCEL.to_owned()));
+}
+
+/// 앞단의 검사(다른 출처·로컬 토큰)를 그대로 지난다: 다른 출처나 토큰 없는 요청은 실행을 건드리지 않는다
+#[tokio::test]
+async fn 다른_출처나_토큰_없는_취소는_거절하고_실행을_건드리지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    rig.write_turn("버튼을 고쳐 줘", "고친 데모\n").await;
+    let run = rig.open_run().await.expect("열린 실행");
+    let path = format!("/api/sessions/{}/runs/{}/cancel", rig.id, run.id);
+
+    let cross = raw_request(rig.engine.port, &format!("POST {path} HTTP/1.1\r\nHost: localhost:3000\r\nOrigin: http://evil.example\r\nCookie: b_studio_local={}\r\nConnection: close\r\n\r\n", rig.engine.token)).await;
+    assert_eq!(error_of(&cross), (403, "다른 출처에서 보낸 요청은 받지 않습니다".to_owned()));
+    let no_token = raw_request(rig.engine.port, &format!("POST {path} HTTP/1.1\r\nHost: localhost:3000\r\nConnection: close\r\n\r\n")).await;
+    assert!(no_token.status() == 401 || no_token.status() == 403, "토큰 없는 요청: {}", no_token.status());
+
+    assert!(rig.open_run().await.is_some(), "실행은 열린 채다");
+    assert!(!run.cancel.is_cancelled(), "취소 신호가 서면 안 된다");
+    rig.finish().await;
+}
+
+/// 취소한 뒤(닫기는 도구 호출의 `serial` 뒤에 줄을 서 있다) 온 턴 끝(통과 신호)은 통과로 닫지 않는다: 열린 실행이 아니라 빈 답이고, 실행은 취소로 닫힌다
+#[tokio::test]
+async fn 취소_뒤에_온_통과_신호는_통과로_닫지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    let tap = EventTap::open(&rig.engine, &rig.id).await;
+    let before = commits(&rig).await;
+    rig.write_turn("버튼을 고쳐 줘", "취소될 내용\n").await;
+    let run = rig.open_run().await.expect("열린 실행");
+    let held = run.serial.lock().await;
+    assert_eq!(cancel(&rig, &run.id).await.status(), 202);
+
+    let (status, answer) = rig.post("/stop", stop_input("고쳤습니다")).await;
+    assert_eq!((status, &answer), (200, &serde_json::json!({})), "취소 중인 실행을 턴 끝이 집지 않는다");
+    drop(held);
+
+    wait_until("run_finished", || !tap.after_sync(&["run_finished"]).is_empty()).await;
+    let finished = tap.after_sync(&["run_finished"]);
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0]["status"], "cancelled", "취소한 실행이 통과로 닫혔다: {finished:?}");
+    assert_eq!(commits(&rig).await, before, "체크포인트를 남기지 않는다");
+    assert_eq!(std::fs::read_to_string(rig.work.join("app/readme.txt")).unwrap(), "데모\n");
+    rig.finish().await;
+}
