@@ -129,10 +129,27 @@ export async function startRoutedSession(
     const allowCheckChanges = input.allowCheckChanges === true && input.intent === 'build';
     // 터미널의 첫 요청은 CLI가 훅으로 알려 온다. 그 실행이 가져가게 터미널을 열기 전에 켜 둔다
     if (allowCheckChanges) setTerminalCheckChanges(session.id, true);
-    return { session, routing, terminal: await openWithFirstRequest(session.id, request, input.intent, terminalDeps) };
+    let terminal: RoutedTerminal | undefined;
+    try {
+      terminal = await openWithFirstRequest(session.id, request, input.intent, terminalDeps);
+    } finally {
+      // 넘겼는데 상한 안에 시작되지 않은 때(CLI가 묻는 창에 답하면 그 첫 요청이 이어진다)만 남긴다. 그 밖(열기 실패·넘기지 못함·시작됨)은 지운다(#1848):
+      // 남겨 두면 사람이 그 터미널에 직접 넣는 다른 요청이 허용을 가져간다. 시작된 실행이 가져갔으면 이미 지워져 있고, 읽기만으로 시작했으면 가져가지 않아 남아 있다
+      if (allowCheckChanges && !(terminal?.pasted === true && terminal.pasteError !== undefined)) disarmCheckChanges(session.id);
+    }
+    return { session, routing, terminal };
   } catch (error) {
     // 세션은 이미 만들어졌다. 지우지 않고 돌려줘 화면이 그 세션을 열고 까닭을 보이게 한다
     return { session, routing, sendError: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** 만들기에서 세운 확인 선언 변경 허용을 지운다. 세션이 그 사이 사라졌으면 지울 것이 없다(던지지 않는다: 열기의 실패 글을 가리지 않게) */
+function disarmCheckChanges(sessionId: string): void {
+  try {
+    setTerminalCheckChanges(sessionId, false);
+  } catch (error) {
+    console.warn(`[b-studio] 첫 요청과 함께 만든 세션 ${sessionId}의 확인 선언 변경 허용을 지우지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
