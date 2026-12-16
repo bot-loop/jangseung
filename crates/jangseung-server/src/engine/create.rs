@@ -11,6 +11,7 @@
 //! - 이 라우트에 닿는 조건(`Access::Allowed`, 로컬 토큰 쿠키): **여는 쪽(허용 목록)**. 앞단이 사용자를 확인한 요청만 닿는다(`serve::open_for`). 이 모듈은 사용자 이름을 쓰지 않는다.
 //! - 세션 터미널 접근(`assert_local_request`): **막는 쪽**. 이 컴퓨터의 주소가 아니면 거절한다. 인증 설정을 읽지 못하면 이 컴퓨터의 주소만(Node와 같다).
 //! - 백엔드·계정·프로젝트·workspace 검사: **막는 쪽**. 목록(`allowedBackends`)·계정 파일·프로젝트 폴더에 없으면 거절한다. 모르는 입력은 거절이 아니라 501(열지 않는다)이다.
+//! - 규칙으로 고르기의 후보 훑기(`check_rules`, ADR-349): **여는 쪽**(규칙이 고른 AI로 만든다). 로그인을 확인하지 못하는 후보에 닿거나 규칙 파일·키워드를 Node와 같게 읽는다고 확신할 수 없으면 건너뛰지 않고 501이다.
 //! - 프로젝트 찾기(`projects::find`): **여는 쪽(허용 목록)**. 폴더 이름은 id의 꼴(`[a-z0-9-]`)과 `read_dir` 이름이 정확히 같을 때만 연다.
 //! - 파싱 상한(`MAX_CREATE_BODY_BYTES`)·알 수 없는 본문: 501(열지 않는다).
 use std::sync::Arc;
@@ -23,7 +24,9 @@ use hyper::body::Bytes;
 use super::backend_ready::{assert_backend_ready, PreflightRequest, DEFAULT_PREFLIGHT_TIMEOUT};
 use super::create_reads::ReadFailure;
 use super::create_run::{self, Plan};
-use super::first_request::Routed;
+use super::backend_rules;
+use super::first_request::{self, Routed};
+use jangseung_guard::backend_rules::{match_candidates, Chooser, Intent, Kind, Next};
 use super::terminal_open;
 use super::projects::{self, Find, FoundProject};
 use super::serve::{error_json, experimental_enabled, not_implemented, EngineApp};
@@ -148,18 +151,26 @@ const SESSION_BACKENDS: [&str; 6] = ["api", "claude-code", "codex", "commandcode
 
 /// `sessionMode()`: 모르는 값은 500(오타가 조용히 다른 모드로 떨어지지 않게)
 fn session_mode(env: &Env) -> Check<&'static str> {
+    session_mode_text(env).map_err(|message| bad(500, &message))
+}
+
+fn session_mode_text(env: &Env) -> Result<&'static str, String> {
     let value = env.get("JANGSEUNG_MODE").map(auth::js_trim).unwrap_or("");
     if value.is_empty() {
         return Ok("api");
     }
     match SESSION_MODES.iter().find(|known| **known == value) {
         Some(mode) => Ok(mode),
-        None => Err(bad(500, &format!("JANGSEUNG_MODE는 api, claude-code, codex, commandcode, opencode, gemini, demo 중 하나여야 합니다 (지금 값: {value})"))),
+        None => Err(format!("JANGSEUNG_MODE는 api, claude-code, codex, commandcode, opencode, gemini, demo 중 하나여야 합니다 (지금 값: {value})")),
     }
 }
 
 /// `allowedBackends(serverMode)`: 서버 모드가 먼저, `JANGSEUNG_BACKENDS`(쉼표, 앞뒤 공백, 빈 항목 뺌)가 그 뒤에 들어간 순서. demo는 demo뿐
 fn allowed_backends(env: &Env, server_mode: &'static str) -> Check<Vec<&'static str>> {
+    allowed_backends_text(env, server_mode).map_err(|message| bad(500, &message))
+}
+
+fn allowed_backends_text(env: &Env, server_mode: &'static str) -> Result<Vec<&'static str>, String> {
     if server_mode == "demo" {
         return Ok(vec!["demo"]);
     }
@@ -170,13 +181,30 @@ fn allowed_backends(env: &Env, server_mode: &'static str) -> Check<Vec<&'static 
             continue;
         }
         let Some(known) = SESSION_BACKENDS.iter().find(|known| **known == value) else {
-            return Err(bad(500, &format!("JANGSEUNG_BACKENDS에 알 수 없는 백엔드가 있습니다: {value} (api, claude-code, codex, commandcode, opencode, gemini)")));
+            return Err(format!("JANGSEUNG_BACKENDS에 알 수 없는 백엔드가 있습니다: {value} (api, claude-code, codex, commandcode, opencode, gemini)"));
         };
         if !allowed.contains(known) {
             allowed.push(known);
         }
     }
     Ok(allowed)
+}
+
+/// `allowedBackends()`(서버 모드도 그 자리에서 읽는다). 규칙 파일 읽기(`backend_rules`)가 형식 검사에 쓴다. 서버 설정이 틀리면 그 글
+pub(super) fn allowed_list(env: &Env) -> Result<Vec<&'static str>, String> {
+    allowed_backends_text(env, session_mode_text(env)?)
+}
+
+/// `assertResumableBackend(snapshot)`(다시 켜기, ADR-347): 세션이 저장한 백엔드를 **지금 서버가 허용**해야 한다(허용 목록이다: 목록에 없으면 409). 서버 설정이 틀리면 Node처럼 500
+pub(super) fn resumable_backend(env: &Env, backend: &str) -> Check<()> {
+    let allowed = allowed_backends(env, session_mode(env)?)?;
+    if allowed.contains(&backend) {
+        return Ok(());
+    }
+    Err(bad(
+        409,
+        &format!("이 세션은 {backend} 백엔드로 만들었는데, 지금 스튜디오는 이 백엔드를 허용하지 않습니다. JANGSEUNG_MODE={backend}로 실행하거나 JANGSEUNG_BACKENDS에 {backend}를 넣은 뒤 이어서 작업하세요"),
+    ))
 }
 
 /// `resolveSessionBackend(requested)`: 요청이 없으면(빈 글자 포함) 서버 모드, 있으면 허용 목록에서만 받는다
@@ -422,7 +450,7 @@ async fn check_plain(app: &EngineApp, body: &JsValue, project_id: &str, account_
 // ───────────────────────── route가 있으면: 규칙·직접 고름 ─────────────────────────
 
 /// `route`가 있는 요청. 라우트의 검사 → `startRoutedSession`(터미널로만) → `findProject` → `chooseDirect`(허용 → 터미널로 띄울 수 있는가 → CLI 로그인 확인) → `createSession`.
-/// 규칙으로 고르기(규칙 파일을 읽고 후보마다 CLI 로그인을 확인한다)는 옮기지 않는다. 직접 고른 claude-code는 좁은 대상(복사본·기본 계정·이 컴퓨터 방식 터미널)이면 만든 뒤 터미널을 열며 첫 요청을 넘긴다(T9, ADR-340)
+/// 직접 고른 claude-code는 좁은 대상(복사본·기본 계정·이 컴퓨터 방식 터미널)이면 만든 뒤 터미널을 열며 첫 요청을 넘긴다(T9, ADR-340). 규칙으로 고르기는 `check_rules`(ADR-349)
 async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_id: &str, account_id: Option<&str>, local: bool, terminal_requested: bool) -> Check<Plan> {
     let env = app.env();
     let rules = match route {
@@ -475,16 +503,18 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
         return Err(bad(400, &format!("터미널로 보낼 수 없는 서버입니다. {}", terminal_closed_message(env))));
     }
     let found = require_project(env, project_id).await?;
-    // 규칙으로 고르면 규칙 파일을 읽고 후보마다 CLI 로그인을 확인한다(CLI를 실행한다): 옮기지 않는다
+    let mode = terminal.mode.unwrap_or(TerminalMode::Host);
+    // 확인 선언 변경 허용은 만들기 실행의 첫 요청에서만 켠다(Node: `allowCheckChanges === true && intent === 'build'`). 세우고 지우는 것은 만든 뒤(`first_request::finish`, ADR-345)
+    let allow_check_changes = matches!(field("allowCheckChanges"), Some(JsValue::Bool(true))) && !ask;
+    // 규칙으로 고르기(`chooseBackend`, ADR-349): 규칙 파일을 읽고 맞는 후보마다 허용 → 터미널로 띄울 수 있는가 → CLI 로그인 확인
     let Some(backend) = direct_backend else {
-        return Err(unknown("규칙으로 AI를 고르려면 규칙 파일을 읽고 CLI 로그인을 확인해야 해서 이 엔진이 판정하지 않습니다"));
+        return check_rules(app, project_id, found, &request_text, ask, local, allow_check_changes, mode).await;
     };
     // `chooseDirect`: 허용 목록(400) → 터미널로 띄울 수 있는가(400) → CLI 로그인 확인
     let allowed = allowed_backends(env, session_mode(env)?)?;
     if !allowed.contains(&backend) {
         return Err(bad(400, &format!("이 스튜디오가 허용하지 않는 백엔드입니다(JANGSEUNG_BACKENDS): {}", echoable(backend)?)));
     }
-    let mode = terminal.mode.unwrap_or(TerminalMode::Host);
     if let Some(reason) = terminal_backend_reason(env, mode, backend) {
         return Err(bad(400, &format!("{}: {reason}", echoable(backend)?)));
     }
@@ -496,18 +526,31 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
     if local || account_id.is_some_and(|id| !id.is_empty()) {
         return Err(unknown("첫 요청과 함께 만들기는 작업 복사본 방식과 기본 계정만 옮겼습니다"));
     }
-    // 확인 선언 변경 허용은 만들기 실행의 첫 요청에서만 켠다(Node: `allowCheckChanges === true && intent === 'build'`). 세우고 지우는 것은 만든 뒤(`first_request::finish`, ADR-345)
-    let allow_check_changes = matches!(field("allowCheckChanges"), Some(JsValue::Bool(true))) && !ask;
     let requested_model = match field("model") {
         Some(JsValue::Str(text)) => Some(text.as_str()),
         _ => None,
     };
     let routed = Routed::new(&request_text, ask, requested_model, allow_check_changes);
+    narrow_first_request(app, &request_text, routed.paste())?;
+    // `chooseDirect`의 로그인 확인. 안 되면 409, 확신할 수 없으면 501. 세션을 만들기 전이다
+    if let Err(message) = claude_code_ready(app, &found).await? {
+        return Err(bad(409, &format!("고른 AI를 쓸 수 없어 요청을 보내지 않았습니다. {backend}: {message}")));
+    }
+    let model = routed.model().map(str::to_owned);
+    // 이 뒤는 일반 만들기와 같다(`createSession`): 계정(고르지 않음) → 토큰 한도(500) → 미리보기 설정(500) → 모델 기본값 → 작업 복사본·샌드박스
+    check_token_limit(env)?;
+    check_preview(env)?;
+    create_run::plan(app, project_id, session_mode(env)?, model.as_deref(), *found, Some(routed)).await
+}
+
+/// 첫 요청과 함께 만들기의 좁은 대상 가운데 고른 AI와 무관한 조건. 아무것도 만들거나 실행하기 전에 501이다
+fn narrow_first_request(app: &EngineApp, request_text: &str, paste: &str) -> Check<()> {
+    let env = app.env();
     // 요구사항 id(`R4.1` 같은 토큰)가 든 요청은 설계 문서의 승인 상태를 읽어 막을 수 있다(`assertDesignApprovedForRequest`). 그 판정은 옮기지 않았다.
     // 읽기만 요청도 같다(Node는 만들기 의도에서만 보지만, 의도로 가르지 않고 닫는다: 넓게 닫는 쪽으로 틀린다).
     // **원문과 CLI로 갈 다듬은 글을 모두 본다**: 원문만 보면 `R` 뒤에 제어 문자를 끼운 글이 검사를 비켜 가고 다듬은 뒤 `R4.1`이 되어 CLI로 간다(독립 검토 지적, Node도 같은 틈)
     let ids_in = |text: &str| !jangseung_guard::test_discovery::extract_requirement_ids(text).is_empty();
-    if ids_in(&request_text) || ids_in(routed.paste()) {
+    if ids_in(request_text) || ids_in(paste) {
         return Err(unknown("요구사항 id가 든 첫 요청은 설계 문서의 승인 상태를 읽어야 해서 이 엔진이 아직 판정하지 않습니다"));
     }
     // 만든 뒤 터미널을 열 수 있어야 한다(이 컴퓨터 방식 + 훅을 돌릴 node). 열 수 없는 서버에서 세션만 만들고 501로 답하지 않는다
@@ -518,7 +561,12 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
         eprintln!("[b-studio 앞단] 첫 요청과 함께 만들기를 501로 답합니다(터미널을 열 준비): {reason}");
         return Err(not_implemented(&reason));
     }
-    // `chooseDirect`의 로그인 확인: `claude auth status`(빈 임시 폴더에서, 원본 프로젝트 폴더는 실행 파일을 고르지 않는 곳으로만, #1845). 안 되면 409, 확신할 수 없으면 501. 세션을 만들기 전이다
+    Ok(())
+}
+
+/// claude-code 기본 계정의 로그인 확인(`assertBackendReady('claude-code', project.root)`): `claude auth status`를 빈 임시 폴더에서 띄운다
+/// (원본 프로젝트 폴더는 실행 파일을 고르지 않는 곳으로만, #1845). `Ok(Err(글))`은 Node가 409로 거절하는 까닭(`로컬 Claude Code를 쓸 수 없습니다: …`), 확신할 수 없으면 501
+async fn claude_code_ready(app: &EngineApp, found: &FoundProject) -> Check<Result<(), String>> {
     let request = PreflightRequest {
         command: "claude".to_owned(),
         command_args: Vec::new(),
@@ -528,15 +576,70 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
         timeout: DEFAULT_PREFLIGHT_TIMEOUT,
     };
     match assert_backend_ready("claude-code", &request).await {
-        Ok(()) => {}
-        Err(ReadFailure::Failed { message, .. }) => return Err(bad(409, &format!("고른 AI를 쓸 수 없어 요청을 보내지 않았습니다. {backend}: {message}"))),
+        Ok(()) => Ok(Ok(())),
+        Err(ReadFailure::Failed { message, .. }) => Ok(Err(message)),
         Err(ReadFailure::Unknown(reason)) => {
             eprintln!("[b-studio 앞단] 첫 요청과 함께 만들기를 501로 답합니다(로그인 확인): {reason}");
-            return Err(unknown("고른 AI의 CLI 로그인을 Node와 같게 확인한다고 확신할 수 없습니다(서버 로그에 까닭)"));
+            Err(unknown("고른 AI의 CLI 로그인을 Node와 같게 확인한다고 확신할 수 없습니다(서버 로그에 까닭)"))
         }
     }
-    let model = routed.model().map(str::to_owned);
-    // 이 뒤는 일반 만들기와 같다(`createSession`): 계정(고르지 않음) → 토큰 한도(500) → 미리보기 설정(500) → 모델 기본값 → 작업 복사본·샌드박스
+}
+
+// ───────────────────────── 규칙으로 고르기 ─────────────────────────
+
+/// `route: rules`(ADR-349). Node `chooseBackend`: 작업 종류(`classifyTask`) → 규칙 파일(캐시, `backend_rules`) → 맞는 규칙을 위에서부터 + 기본값(없으면 서버 기본) →
+/// 후보마다 허용 목록 → 터미널로 띄울 수 있는가(`terminalBackends`) → 로그인 확인(같은 CLI·계정은 한 번). 모두 쓸 수 없으면 409(까닭을 모은 글).
+/// 고른 AI가 claude-code 기본 계정이면 직접 고르기와 같은 좁은 대상으로 만든다. **로그인 확인을 이 엔진이 할 수 없는 후보(다른 CLI·계정)에 닿으면 그 자리에서 501이다**:
+/// Node라면 그 확인이 실패해 다음 후보로 가거나 성공해 그 AI로 만들었을 것이라, 확인하지 않고 건너뛰거나 고르지 않는다(여는 쪽이라 끝까지 확인하지 못하면 모른다).
+#[allow(clippy::too_many_arguments)]
+async fn check_rules(app: &EngineApp, project_id: &str, found: Box<FoundProject>, request_text: &str, ask: bool, local: bool, allow_check_changes: bool, mode: TerminalMode) -> Check<Plan> {
+    let env = app.env();
+    let kind = Routed::kind_of(request_text);
+    let field = |name: &str| kind.as_ref().and_then(|kind| kind.prop(name)).and_then(JsValue::as_str).map(str::to_owned);
+    let (Some(complexity), Some(risk)) = (field("complexity"), field("risk")) else {
+        return Err(unknown("요청의 작업 종류를 읽지 못했습니다"));
+    };
+    // 규칙 파일은 Node처럼 이 자리에서 읽어 캐시한다(뒤의 판정이 501로 닫아도 Node는 여기까지 와서 읽었다)
+    let rules = match backend_rules::read(app.backend_rules(), env).await {
+        Ok(rules) => rules,
+        Err(reason) => {
+            eprintln!("[b-studio 앞단] 규칙으로 고르기를 501로 답합니다(규칙 파일): {reason}");
+            return Err(unknown("저장한 규칙을 Node와 같게 읽는다고 확신할 수 없습니다(서버 로그에 까닭)"));
+        }
+    };
+    let intent = if ask { Intent::Ask } else { Intent::Build };
+    let matched = match match_candidates(&rules, request_text, intent, Kind { complexity: &complexity, risk: &risk }) {
+        Ok(matched) => matched,
+        Err(reason) => return Err(unknown(&reason)),
+    };
+    // 맞는 규칙도 기본값도 없을 때의 서버 기본(`defaultBackend()` = `resolveSessionBackend(undefined)`). Node는 기본값이 없을 때만 부른다(서버 설정이 틀리면 500)
+    let default = if rules.fallback.is_none() { Some(resolve_backend(env, None)?.to_owned()) } else { None };
+    let allowed: Vec<String> = allowed_backends(env, session_mode(env)?)?.into_iter().map(str::to_owned).collect();
+    let mut chooser = Chooser::new(&rules, matched, || default.ok_or(()), allowed).map_err(|()| unknown("서버 기본 백엔드를 정하지 못했습니다"))?;
+    // 좁은 대상 가운데 고른 AI와 무관한 조건은 로그인 확인(CLI 실행) 전에 본다
+    if local {
+        return Err(unknown("첫 요청과 함께 만들기는 작업 복사본 방식과 기본 계정만 옮겼습니다"));
+    }
+    narrow_first_request(app, request_text, &first_request::terminal_paste_text(request_text, ask))?;
+    let only = |backend: &str| terminal_backend_reason(env, mode, backend);
+    let decision = loop {
+        match chooser.next(&only) {
+            Next::Check { backend, account_id } => {
+                if backend != "claude-code" || account_id.is_some() {
+                    return Err(unknown("규칙이 고른 후보 가운데 이 엔진이 로그인을 확인하지 못하는 AI(claude-code 기본 계정 밖)가 있습니다"));
+                }
+                let ready = claude_code_ready(app, &found).await?;
+                chooser.answer(ready);
+            }
+            Next::Chosen(decision) => break decision,
+            Next::Exhausted(message) => return Err(bad(409, &message)),
+        }
+    };
+    // 로그인을 확인한 후보만 고른다: claude-code 기본 계정뿐이다
+    debug_assert!(decision.target.backend == "claude-code" && decision.target.account_id.is_none());
+    let model = decision.target.model.clone();
+    let routed = Routed::chosen(request_text, ask, model.clone(), allow_check_changes, decision.to_js(kind));
+    // 이 뒤는 직접 고르기와 같다(`newSessionModel(projectId, backend, routing.model)` → `createSession`)
     check_token_limit(env)?;
     check_preview(env)?;
     create_run::plan(app, project_id, session_mode(env)?, model.as_deref(), *found, Some(routed)).await

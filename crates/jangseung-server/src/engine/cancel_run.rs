@@ -51,7 +51,7 @@ use super::violation_run::{close_without_verdict, EngineViolationHost};
 use crate::auth::{self, ManagePolicy};
 
 /// `authorizeSessionTerminalDriver`: 세션을 바꿀 권한 → (인증을 켠 서버에서 세션 터미널을 쓸 수 있으면) 만든 사람만
-fn driver_refusal(app: &EngineApp, engine: &Engine, id: &str, user: &str, policy: &ManagePolicy) -> Result<(), Refusal> {
+pub(super) fn driver_refusal(app: &EngineApp, engine: &Engine, id: &str, user: &str, policy: &ManagePolicy) -> Result<(), Refusal> {
     manage_refusal(engine, id, user, policy)?;
     let env = app.env();
     if auth::auth_mode_name(env) != Some("none") && create::resolve_terminal(env).allowed {

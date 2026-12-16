@@ -1,5 +1,5 @@
 //! 켠 세션의 ready 뒤 감시: 서비스 로그 따라가기와 5초 사용량·샌드박스 연결 상태(`followLogs`·`watchUsage`·`newSandboxLinkTracker`, `apps/studio/lib/server/sessions.ts`·`lib/sandbox-link.ts`, ⑤e-3c, ADR-272, #1587).
-//! 켜기가 `ready`로 끝나 거울에 옮긴 직후 `boot_run`이 시작한다(Node의 `applyStatus` ready 갈래). **파일 감시(`files_changed`)는 옮기지 않는다**(사람이 정했다).
+//! 켜기가 `ready`로 끝나 거울에 옮긴 직후 `boot_run`이 시작한다(Node의 `applyStatus` ready 갈래). 파일 감시(`files_changed`)는 `file_watch`가 하고 그 작업도 여기 슬롯이 쥔다(ADR-346).
 //!
 //! Node와 같은 것
 //! - 로그: `docker compose logs --follow --no-color --timestamps --tail 100`(서비스를 좁히지 않는다)의 줄마다 `{type:'log', service, text, at}`. 시작할 때 기록에 있던 줄(서비스·시각·글이 모두 같은 것)은 건너뛴다(그 집합은 시작할 때 한 번만 만든다).
@@ -139,9 +139,11 @@ struct Task {
 struct Slots {
     logs: Option<Task>,
     usage: Option<Task>,
+    /// 파일 감시(`session.fileWatcher`, ADR-346)
+    files: Option<Task>,
 }
 
-/// 세션마다 하나. 로그 따라가기(`session.logFollower`)와 사용량 타이머(`session.usageTimer`)를 쥔다
+/// 세션마다 하나. 로그 따라가기(`session.logFollower`)와 사용량 타이머(`session.usageTimer`), 파일 감시(`session.fileWatcher`)를 쥔다
 #[derive(Default)]
 pub struct Watchers {
     slots: Mutex<Slots>,
@@ -199,12 +201,50 @@ impl Watchers {
         true
     }
 
-    /// 두 감시에 취소 신호를 올린다(기다리지 않는다). `LiveBoot::cancel`이 부른다
+    /// 세 감시에 취소 신호를 올린다(기다리지 않는다). `LiveBoot::cancel`이 부른다
     pub(super) fn cancel_all(&self) {
         let slots = lock(&self.slots);
-        for task in [&slots.logs, &slots.usage].into_iter().flatten() {
+        for task in [&slots.logs, &slots.usage, &slots.files].into_iter().flatten() {
             task.cancel.cancel();
         }
+    }
+
+    /// 파일 감시를 시작한다(`watchFiles`). `seen`은 시작 전에 훑은 지금 모습이다. 살아 있는 파일 감시가 있으면 새로 만들지 않는다(`if (session.fileWatcher) return`).
+    /// 이미 취소됐으면(멈추기·지우기·종료가 먼저였다) 시작하지 않는다. 취소 신호를 슬롯 잠금 안에서 보는 까닭은 `start`와 같다. 시작했으면 `true`
+    pub(super) fn start_files(&self, ctx: super::file_watch::FileWatchCtx, seen: super::file_watch::Tree) -> bool {
+        let ctx = Arc::new(ctx);
+        let mut slots = lock(&self.slots);
+        if ctx.boot.is_cancelled() {
+            return false;
+        }
+        if slots.files.as_ref().is_some_and(|task| !task.handle.is_finished() && !task.cancel.is_cancelled()) {
+            return false;
+        }
+        if let Some(old) = slots.files.take() {
+            old.cancel.cancel();
+        }
+        let cancel = Arc::new(Cancel::default());
+        let handle = {
+            let (ctx, cancel) = (ctx.clone(), cancel.clone());
+            tokio::spawn(async move {
+                if CatchPanic::new(super::file_watch::watch_files(ctx.clone(), cancel, seen)).await.is_err() {
+                    eprintln!("[b-studio] 세션 {}의 파일 감시가 비정상으로 끝났습니다(패닉). 세션 상태는 그대로입니다", ctx.id);
+                }
+            })
+        };
+        slots.files = Some(Task { cancel, handle });
+        true
+    }
+
+    /// `session.fileWatcher?.close()`: 파일 감시를 끊고 끝나기를 기다린다. 묶던 알림은 버린다
+    pub(super) async fn stop_files(&self) {
+        let task = lock(&self.slots).files.take();
+        finish(task).await;
+    }
+
+    /// 시험용: 파일 감시가 지금 살아 있는가
+    pub(super) fn files_running(&self) -> bool {
+        lock(&self.slots).files.as_ref().is_some_and(|task| !task.handle.is_finished())
     }
 
     /// `session.logFollower?.abort()`: 로그 따라가기를 끊고 끝나기를 기다린다

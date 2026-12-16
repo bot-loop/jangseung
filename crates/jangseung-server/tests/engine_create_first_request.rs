@@ -425,9 +425,8 @@ async fn 이_엔진이_판정하지_못하는_요청은_아무것도_만들기_�
     let world = World::new();
     world.put_node("/usr/bin/true");
     let engine = start(&world, &[], &[ID], (150, 20)).await;
-    let rules = r#"{"projectId":"demo","route":"rules","terminal":true,"request":"고쳐 주세요"}"#.to_owned();
+    // 규칙으로 고르기(ADR-349)의 501 갈래는 `engine_create_rules.rs`가 본다
     for (name, body) in [
-        ("규칙으로 고르기", rules),
         ("내 폴더 방식", routed(&json!("고쳐 주세요"), r#""workspace":"local""#)),
         ("계정을 고름", routed(&json!("고쳐 주세요"), r#""accountId":"claude-code""#)),
         // 설계 승인이 걸릴 수 있는 요구사항 id: 설계 문서를 읽는 판정은 옮기지 않았다

@@ -13,7 +13,9 @@ use jangseung_server::auth::Env;
 use jangseung_server::engine::sandbox_boot::{BootOptions, ReadinessOverride};
 use jangseung_server::engine::serve::EngineApp;
 use jangseung_server::engine::terminal_core::BoxFut;
-use jangseung_server::engine::terminal_run::{begin_terminal_run, release_ticket, BeginOptions, Begun, RunEffects, RunHost};
+use jangseung_guard::js_json::JsValue;
+use jangseung_server::engine::terminal_run::{begin_terminal_run, release_ticket, ActiveRun, BeginOptions, Begun, EligibilityFacts, EngineRunHost, RunEffects, RunHost, RunSlot};
+use jangseung_session::status::SessionState;
 use jangseung_server::proxy::{engine_router, serve, AuthGate};
 use common::{raw_request, RawResponse};
 use serde_json::{json, Value};
@@ -330,4 +332,139 @@ async fn 멈춘_세션에서는_열지_않고_거울도_바뀌지_않는다() {
     assert_eq!(running_of(&engine, &id).await, json!(false));
     assert!(!host.state().busy());
     assert!(engine.app.terminal_run_host("nope").await.is_err());
+}
+
+// ───────────────────────── 잠금 순서(#1849) ─────────────────────────
+
+/// 열린 실행을 붙이기 직전(실행 칸 `RunSlot`의 잠금을 쥔 채, `before_install`)에 `pause`를 부르는 호스트. 나머지는 진짜 호스트(`EngineRunHost`)에 맡긴다
+struct Pausing {
+    inner: EngineRunHost,
+    pause: Box<dyn Fn() + Send + Sync>,
+}
+
+impl RunHost for Pausing {
+    fn state(&self) -> &SessionState {
+        self.inner.state()
+    }
+    fn runs(&self) -> &RunSlot {
+        self.inner.runs()
+    }
+    fn eligibility(&self) -> EligibilityFacts {
+        self.inner.eligibility()
+    }
+    fn still_current(&self) -> bool {
+        self.inner.still_current()
+    }
+    fn new_run_id(&self) -> Result<String, String> {
+        self.inner.new_run_id()
+    }
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.inner.env_var(name)
+    }
+    fn now_ms(&self) -> u64 {
+        self.inner.now_ms()
+    }
+    fn iso_now(&self) -> String {
+        self.inner.iso_now()
+    }
+    fn owner(&self) -> Option<String> {
+        self.inner.owner()
+    }
+    fn tokens(&self) -> Option<JsValue> {
+        self.inner.tokens()
+    }
+    fn run_backend(&self) -> String {
+        self.inner.run_backend()
+    }
+    fn allow_check_changes_next(&self) -> bool {
+        self.inner.allow_check_changes_next()
+    }
+    fn clear_allow_check_changes_next(&self) {
+        self.inner.clear_allow_check_changes_next();
+    }
+    fn take_allow_check_changes_next(&self) -> bool {
+        self.inner.take_allow_check_changes_next()
+    }
+    fn emit(&self, event: &JsValue) {
+        self.inner.emit(event);
+    }
+    fn mirror_busy(&self) {
+        self.inner.mirror_busy();
+    }
+    fn start_stall_watch(&self, stall_ms: u64) {
+        self.inner.start_stall_watch(stall_ms);
+    }
+    fn watch_cancel(&self, run: &Arc<ActiveRun>) {
+        self.inner.watch_cancel(run);
+    }
+    fn before_install(&self) {
+        (self.pause)();
+    }
+}
+
+/// #1849: 목록(`GET /api/agents`의 계산)과 실행 열기가 겹쳐도 서로 기다려 멈추지 않는다.
+/// 옛 코드는 목록이 세션 표 잠금을 쥔 채 실행 칸 잠금을 잡고, 열기는 실행 칸 잠금을 쥔 채(붙이기·재확인·이벤트·거울) 세션 표 잠금을 잡았다.
+/// 두 틈으로 순서를 고정한다(기계 속도에 기대지 않는다): 열기가 실행 칸을 쥐고 멈춤 → 목록이 표 잠금을 쥐고 알림 → 열기가 표를, 목록이 실행 칸을 찾는다.
+/// 옛 순서면 이 다음이 늘 교착이라 시간 상한을 넘긴다. 두 쪽은 따로 띄운 스레드에서 돌아 시험의 런타임을 막지 않는다
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn 목록과_실행_열기가_겹쳐도_두_잠금을_엇갈려_잡아_멈추지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &[]).await;
+    let id = make_session(&world, &engine).await;
+    let (_, shared) = engine.app.live_session(&id).expect("살아 있는 세션");
+    let inner = engine.app.terminal_run_host(&id).await.unwrap();
+    let handle = tokio::runtime::Handle::current();
+
+    let (slot_held_tx, slot_held_rx) = std::sync::mpsc::channel::<()>();
+    let (table_held_tx, table_held_rx) = std::sync::mpsc::channel::<()>();
+    let (slot_held_tx, table_held_rx) = (Mutex::new(slot_held_tx), Mutex::new(table_held_rx));
+    let host = Pausing {
+        inner,
+        pause: Box::new(move || {
+            // 실행 칸 잠금을 쥔 채: 목록이 표 잠금을 쥘 때까지 기다린다(오지 않으면 10초 뒤 그대로 간다)
+            let _ = slot_held_tx.lock().unwrap().send(());
+            let _ = table_held_rx.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        }),
+    };
+
+    // 열기: 따로 띄운 스레드에서 끝까지 돈다
+    let (opened_tx, opened_rx) = oneshot::channel();
+    let opener_handle = handle.clone();
+    std::thread::spawn(move || {
+        let begun = opener_handle.block_on(begin_terminal_run(&host, &Passing, "고쳐 주세요", BeginOptions { from_prompt: true, read_only: None }));
+        let _ = opened_tx.send((begun, host));
+    });
+
+    // 목록: 열기가 실행 칸을 쥔 뒤에 표 잠금을 잡고, 쥔 동안 한 번 알린다
+    let (listed_tx, listed_rx) = oneshot::channel();
+    let (app, list_shared) = (engine.app.clone(), shared.clone());
+    let lister_handle = handle.clone();
+    std::thread::spawn(move || {
+        let _runtime = lister_handle.enter();
+        slot_held_rx.recv_timeout(Duration::from_secs(20)).expect("열기가 실행 칸을 쥐는 자리에 오지 않았습니다");
+        let fired = std::sync::atomic::AtomicBool::new(false);
+        let table_held_tx = Mutex::new(table_held_tx);
+        let gap = || {
+            if !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let _ = table_held_tx.lock().unwrap().send(());
+            }
+        };
+        let listed = jangseung_server::engine::agents_route::overview_gap(&app, &list_shared, &gap).map(|overview| overview.items.len());
+        let _ = listed_tx.send((listed, fired.load(std::sync::atomic::Ordering::SeqCst)));
+    });
+
+    let both = async { (listed_rx.await, opened_rx.await) };
+    let (listed, opened) = match tokio::time::timeout(Duration::from_secs(20), both).await {
+        Ok(both) => both,
+        Err(_) => panic!("목록과 실행 열기가 20초 안에 끝나지 않았습니다: 세션 표 잠금과 실행 칸 잠금을 서로 반대 순서로 쥐고 기다린다(교착)"),
+    };
+    let (listed, fired) = listed.expect("목록 스레드가 끝나지 못했습니다");
+    assert!(fired, "목록이 표 잠금을 쥔 틈을 지나지 않았다(겹치지 않은 시험)");
+    assert_eq!(listed, Ok(1), "목록은 세션 하나를 낸다");
+    let (begun, host) = opened.expect("열기 스레드가 끝나지 못했습니다");
+    let Ok(Begun::Opened(run)) = begun else { panic!("열려야 한다: {begun:?}") };
+    assert_eq!(running_of(&engine, &id).await, json!(true), "열린 실행은 snapshot.running을 켠다");
+    assert!(release_ticket(&host, run.ticket));
+    stop(&engine, &id).await;
 }

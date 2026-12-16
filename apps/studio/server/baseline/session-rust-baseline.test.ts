@@ -21,38 +21,11 @@ interface Exclusion {
   piece: string;
 }
 
-const FILE_WATCH = '파일 감시(files_changed 이벤트·fileRevision)가 없어 사진의 `files_changed`·`fileRevision`이 갈린다(`close_file_watcher`는 옮기지 않기로 사람이 정했다, watch_run.rs)';
-const diff = (piece: string, ...reasons: string[]): Exclusion => ({ kind: 'diff', reason: `Rust 차이: ${reasons.join(' / ')}`, piece });
-const WATCH_PIECE = '파일 감시(제품 결정 대기)';
 const EXCLUDED: Record<string, Exclusion> = {
-  // ── 사진이 갈리는 것 ──
-  'terminal-pass-checkpoint': diff(WATCH_PIECE, FILE_WATCH),
-  'terminal-gate-feedback-then-pass': diff(WATCH_PIECE, FILE_WATCH),
-  'terminal-attempts-exhausted': diff(WATCH_PIECE, FILE_WATCH),
-  'terminal-platform-failure': diff(WATCH_PIECE, FILE_WATCH),
-  'terminal-max-turns-pass': diff(WATCH_PIECE, FILE_WATCH),
-  'terminal-max-turns-fail': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-hook-session-end-closes-run': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-hook-session-end-after-feedback': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-hook-stop-failure': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-direct-first-request-pass': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-telemetry': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-gate-file-moved': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-gateway-tamper': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-user-commit-unwound': diff(WATCH_PIECE, FILE_WATCH),
-  'desk-user-branch-switch-reverted': diff(WATCH_PIECE, FILE_WATCH),
-  // GET /api/agents는 구현했다(T8). 이 시나리오는 목록 응답의 gate.checkpoints(1이어야 하는데 0)와 이벤트의 files_changed만 갈리고, 둘 다 위 두 원인이다(목록 자체의 다른 칸은 사진과 같다)
-  'desk-agents-overview': diff(WATCH_PIECE, FILE_WATCH),
-  // 실행 취소 라우트는 구현했다(#1843, ADR-344). 응답(202 {runId})·이벤트(run_cancelling → reverted → run_finished)·저장 파일·디스크는 사진과 같고, 이벤트의 files_changed와 스냅샷의 fileRevision만 갈린다
-  'terminal-cancel-revert': diff(WATCH_PIECE, FILE_WATCH),
-  // 확인 선언 변경 허용(ADR-345)은 옮겼다: 사진의 diff는 이벤트의 files_changed와 스냅샷의 fileRevision 두 덩어리뿐이다(첫 요청이 허용으로 통과하고 다음 요청이 막히는 http·게이트·커밋·디스크는 같다)
-  'desk-check-changes-first-request': diff(WATCH_PIECE, FILE_WATCH),
+  // 사진이 갈리는 것(`kind: 'diff'`)은 지금 없다. 파일 감시(`files_changed`·`fileRevision`) 차이로 빠져 있던 18개는 파일 감시를 옮겨(ADR-346) 모두 돌린다
 
   // ── 엔진에 아직 없어 돌 수 없는 것 ──
   'terminal-local-workspace-platform-failure': { kind: 'missing', reason: '로컬 방식(workspace: local) 세션 만들기가 501이다', piece: '로컬 방식 만들기' },
-  'desk-rules-first-request-pass': { kind: 'missing', reason: '규칙으로 고르기(route: rules)는 501이다(규칙 파일을 읽고 후보마다 CLI 로그인을 확인하는 판정을 옮기지 않았다). 직접 고르기의 첫 요청 인자로 만들기(T9)는 있다', piece: '규칙으로 고르기' },
-  'desk-stop-resume-turn': { kind: 'missing', reason: '다시 켜기(POST /api/sessions/:id/resume)가 없어 501이고 resumed 이벤트가 오지 않는다', piece: '다시 켜기 라우트(조각 미정)' },
-  'desk-stop-while-running': { kind: 'missing', reason: '다시 켜기(POST /api/sessions/:id/resume)가 없어 501이고 resumed 이벤트가 오지 않는다', piece: '다시 켜기 라우트(조각 미정)' },
   'fleet-terminal-two-candidates': { kind: 'missing', reason: 'Fleet 만들기가 없어 501이다(agentScenarios)', piece: 'Fleet' },
   'task-plan-terminal-two-lanes': { kind: 'missing', reason: '작업 분해 만들기가 없어 501이다(agentScenarios)', piece: '작업 분해' },
 };
