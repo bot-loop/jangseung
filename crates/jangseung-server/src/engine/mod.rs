@@ -56,6 +56,7 @@ pub mod checkpoint_state;
 pub mod close_revert;
 pub mod close_run;
 pub mod close_text;
+pub mod check_changes;
 pub mod cleanup;
 pub mod create;
 pub mod create_reads;

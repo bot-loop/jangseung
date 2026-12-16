@@ -496,15 +496,13 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
     if local || account_id.is_some_and(|id| !id.is_empty()) {
         return Err(unknown("첫 요청과 함께 만들기는 작업 복사본 방식과 기본 계정만 옮겼습니다"));
     }
-    // 확인 선언 변경 허용은 만들기 실행의 첫 요청에서만 켠다(Node: `allowCheckChanges === true && intent === 'build'`). 이 엔진은 그 표시를 읽는 게이트가 없다
-    if matches!(field("allowCheckChanges"), Some(JsValue::Bool(true))) && !ask {
-        return Err(unknown("확인 선언의 변경을 받아들이는 첫 요청(allowCheckChanges)은 이 엔진이 아직 판정하지 않습니다"));
-    }
+    // 확인 선언 변경 허용은 만들기 실행의 첫 요청에서만 켠다(Node: `allowCheckChanges === true && intent === 'build'`). 세우고 지우는 것은 만든 뒤(`first_request::finish`, ADR-345)
+    let allow_check_changes = matches!(field("allowCheckChanges"), Some(JsValue::Bool(true))) && !ask;
     let requested_model = match field("model") {
         Some(JsValue::Str(text)) => Some(text.as_str()),
         _ => None,
     };
-    let routed = Routed::new(&request_text, ask, requested_model);
+    let routed = Routed::new(&request_text, ask, requested_model, allow_check_changes);
     // 요구사항 id(`R4.1` 같은 토큰)가 든 요청은 설계 문서의 승인 상태를 읽어 막을 수 있다(`assertDesignApprovedForRequest`). 그 판정은 옮기지 않았다.
     // 읽기만 요청도 같다(Node는 만들기 의도에서만 보지만, 의도로 가르지 않고 닫는다: 넓게 닫는 쪽으로 틀린다).
     // **원문과 CLI로 갈 다듬은 글을 모두 본다**: 원문만 보면 `R` 뒤에 제어 문자를 끼운 글이 검사를 비켜 가고 다듬은 뒤 `R4.1`이 되어 CLI로 간다(독립 검토 지적, Node도 같은 틈)
