@@ -6,7 +6,7 @@
 //!   확인하는 값과 CLI로 가는 값이 같은 글자다: 이 함수가 돌려준 글을 `open_terminal_with`가 그대로 코어에 넘기고, 코어가 PTY 인자 조립(`pty_launch`)까지 같은 글을 넘긴다.
 //!   `pty_launch`는 마지막으로 `first_prompt_arg`(`-`로 시작하거나 빈칸 없는 한 낱말이면 앞말, NUL·빈 글·길이 상한은 거절)를 다시 건다(이 모듈이 지운 글자가 다시 생기지 않는다).
 //! - 첫 요청은 이 길(만들기)로만 들어온다. 열기 라우트(`POST /api/sessions/:id/terminal`)는 본문에서 첫 요청을 읽지 않고 `None`을 넘긴다.
-//! - 모르는 것은 만들기 전에 501이다(`create.rs`): 설계 승인 판정(요구사항 id)·규칙으로 고르기·계정·내 폴더·컨테이너 방식.
+//! - 모르는 것은 만들기 전에 501이다(`create.rs`): 설계 승인 판정(요구사항 id)·계정·내 폴더·컨테이너 방식. 규칙으로 고르기(ADR-349)는 claude-code 기본 계정을 고른 때만 만든다.
 //! - 확인 선언 변경 허용(`allowCheckChanges: true` + 만들기 의도, ADR-345)은 터미널을 열기 전에 표시를 세운다(Node와 같다). 첫 요청의 실행이 그 표시를 가져간다.
 //!   **Node보다 닫는다**: 첫 요청을 CLI에 넘기지 못했거나(열기 실패·이미 열린 터미널) 첫 요청의 실행이 시작됐는데 가져가지 않았으면(읽기만으로 갈림) 세운 표시를 지운다.
 //!   사람이 이 요청에 켠 허용이라 그 뒤 사람이 터미널에 직접 넣는 다른 요청이 가져가면 안 된다. 넘겼는데 상한 안에 시작되지 않은 때만(폴더 신뢰 창 등) 늦게 시작될 그 요청을 위해 남긴다.
@@ -106,8 +106,7 @@ impl Routed {
     /// `request`는 앞뒤 공백을 걷은 요청, `model`은 본문의 `model`(글자)
     pub(super) fn new(request: &str, ask: bool, model: Option<&str>, allow_check_changes: bool) -> Self {
         let model = model.map(js::trim).filter(|value| !value.is_empty()).map(str::to_owned);
-        // `classifyTask`는 JSON 글을 돌려준다(Node도 `JSON.parse`한다). 같은 입력에서는 늘 읽힌다
-        let kind = js_json::parse(&classify_task(request)).ok();
+        let kind = Self::kind_of(request);
         let routing = object(vec![
             ("backend", Some(JsValue::str("claude-code"))),
             ("model", model.as_deref().map(JsValue::str)),
@@ -117,6 +116,16 @@ impl Routed {
             ("skipped", Some(JsValue::Arr(Vec::new()))),
         ]);
         Routed { paste: terminal_paste_text(request, ask), routing, model, allow_check_changes: allow_check_changes && !ask }
+    }
+
+    /// 규칙이 고른 AI(`route: rules`, ADR-349). `routing`은 고른 결과(`Decision::to_js`), `model`은 고른 규칙의 모델(형식 검사가 앞뒤 공백을 걷었다)
+    pub(super) fn chosen(request: &str, ask: bool, model: Option<String>, allow_check_changes: bool, routing: JsValue) -> Self {
+        Routed { paste: terminal_paste_text(request, ask), routing, model, allow_check_changes: allow_check_changes && !ask }
+    }
+
+    /// 요청의 작업 종류(`classifyTask`의 값). `classifyTask`는 JSON 글을 돌려준다(Node도 `JSON.parse`한다). 같은 입력에서는 늘 읽힌다
+    pub(super) fn kind_of(request: &str) -> Option<JsValue> {
+        js_json::parse(&classify_task(request)).ok()
     }
 
     pub(super) fn model(&self) -> Option<&str> {

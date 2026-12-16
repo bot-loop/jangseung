@@ -3,6 +3,7 @@
 //! 옮기기 전 TS 구현과 같은 입력에 같은 결과를 낸다. 다른 곳은 모두 "의도한 차이"로 테스트 이름에 적었고,
 //! 거부 목록에서 더 넓게 막는 쪽으로만 다르다.
 
+pub mod backend_rules;
 pub mod check_evidence;
 pub mod checkpoint_git;
 pub mod cli_command;
