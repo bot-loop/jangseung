@@ -89,6 +89,16 @@ describe('claudeCodeAsk', () => {
     expect(fake.argOf(log, '--effort')).toBe('medium');
   });
 
+  it('모델 "자동"(auto)은 CLI가 모르는 이름이라 넘기지 않고, 묻는 글로 고른 실제 단계를 넘긴다(#1842)', async () => {
+    const { fake, ask } = setup({ turns: [[{ text: '{"ok":true}' }], [{ text: '{"ok":true}' }]] }, { model: 'auto' });
+    await ask({ system: 's', user: '결제 승인 로직을 고쳐줘' });
+    await ask({ system: 's', user: '버튼 문구를 바꿔줘' });
+    const [risky, plain] = fake.logs();
+    expect(fake.argOf(risky!, '--model')).toBe('opus');
+    expect(fake.argOf(plain!, '--model')).toBe('sonnet');
+    for (const log of fake.logs()) expect(log.args.join(' ').toLowerCase()).not.toMatch(/--model[ =]auto/);
+  });
+
   it('모델이 실패를 돌려주면 이유를 담아 던진다(사용 한도 문구도 그대로 남긴다)', async () => {
     const { ask } = setup({ result: { subtype: 'error_during_execution', is_error: true, errors: ['Claude usage limit reached'] } });
     await expect(ask({ system: 's', user: 'u' })).rejects.toThrow(/사용 한도|usage limit/);

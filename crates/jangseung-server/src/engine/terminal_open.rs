@@ -209,6 +209,21 @@ fn cli_model_override(model: &str) -> Option<String> {
     (!value.is_empty() && !value.starts_with("local-cli")).then(|| value.to_owned())
 }
 
+/// 터미널 CLI를 띄울 때 넘길 모델(#1842). 세션 모델이 "자동"(`auto`)이면 실제 단계(haiku·sonnet·opus·fable 별칭)로 바꾼다: `claude --model auto`는
+/// unrecognized_model로 끝난다(트러블슈팅 880). 이 엔진은 구독 한도를 읽지 않으므로 한도는 모름으로 보고 규칙표(ADR-091)대로 고른다(fable 없음).
+/// 만들기의 첫 요청 글이 있으면 그 글로, 없거나 읽기만 하는 요청이면 보통 만들기(sonnet)로 본다. 그 밖의 값은 지금처럼 `cli_model_override` 그대로다
+pub fn terminal_launch_model(model_id: Option<&str>, initial_prompt: Option<&str>, now_ms: f64) -> Option<String> {
+    let model = cli_model_override(model_id?)?;
+    if !model.eq_ignore_ascii_case("auto") {
+        return Some(model);
+    }
+    let build = initial_prompt.filter(|text| !text.starts_with(jangseung_session::terminal::classify::READ_ONLY_MARK)).unwrap_or("");
+    let decision = jangseung_guard::cli_router::route_cli_tier_with_quota(build, "build", None, None, now_ms).ok()?;
+    let parsed = jangseung_guard::js_json::parse(&decision).ok()?;
+    // 못 고르면 모델 없이(로그인 계정의 기본 모델로) 띄운다. `auto`를 넘기지는 않는다
+    parsed.prop("tier").and_then(JsValue::as_str).map(str::to_owned)
+}
+
 impl EngineApp {
     /// 이미 만들어 둔 백엔드(없으면 `None`). 만들지 않고 node도 다시 보지 않는다: 세션을 멈출 때 기억한 관문을 잊는 데만 쓴다
     pub(super) fn existing_host_backend(&self) -> Option<Arc<HostTerminalBackend>> {
@@ -282,7 +297,10 @@ impl EngineApp {
         let host = Arc::new(host);
         let boot = host.boot().clone();
         let sandbox_id = boot.sandbox_id().to_owned();
-        let model = host.with_snapshot(|snapshot| snapshot.prop("modelId").and_then(JsValue::as_str).and_then(cli_model_override)).flatten();
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_millis() as f64);
+        let model = host
+            .with_snapshot(|snapshot| terminal_launch_model(snapshot.prop("modelId").and_then(JsValue::as_str), initial_prompt.as_deref(), now_ms))
+            .flatten();
         let weak = Arc::downgrade(self);
 
         let gateway: Arc<dyn Fn() -> BoxFut<'static, Result<String, String>> + Send + Sync> = {

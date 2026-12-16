@@ -1304,6 +1304,12 @@ pub fn route_cli_tier(prompt: String, intent: String, sticky_tier: Option<String
     fail(cli_router::route_cli_tier(&prompt, &intent, sticky_tier.as_deref()))
 }
 
+/// 구독 한도를 보는 자동 고르기(#1842). `quota_json`은 `{windows:[{kind, usedPercent, resetsAtMs?}], fetchedAtMs?}` 또는 없음(모름)
+#[napi]
+pub fn route_cli_tier_with_quota(prompt: String, intent: String, sticky_tier: Option<String>, quota_json: Option<String>, now_ms: f64) -> Result<String> {
+    fail(cli_router::route_cli_tier_with_quota(&prompt, &intent, sticky_tier.as_deref(), quota_json.as_deref(), now_ms))
+}
+
 // ── agent: coordination(3단계 3i). 객체는 JSON 문자열(encodeNative·decodeNative). 선언한 모양이 어긋난 입력은 던진다
 use jangseung_guard::coordination;
 

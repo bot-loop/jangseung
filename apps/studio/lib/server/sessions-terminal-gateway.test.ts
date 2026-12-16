@@ -125,7 +125,7 @@ vi.mock('@jangseung/sandbox', async (importOriginal) => {
 
 vi.mock('./projects', () => ({ findProject: async () => (await import('@jangseung/spec')).loadProject(fake.root) }));
 // codex 백엔드 세션(#825)은 만들 때 실제 CLI 로그인을 확인한다. 여기서는 CLI를 부르지 않고 통과시킨다
-vi.mock('@jangseung/agent', async (importOriginal) => ({ ...(await importOriginal<typeof import('@jangseung/agent')>()), preflightCodex: async () => ({ ok: true as const }) }));
+vi.mock('@jangseung/agent', async (importOriginal) => ({ ...(await importOriginal<typeof import('@jangseung/agent')>()), preflightCodex: async () => ({ ok: true as const }), preflightClaudeCode: async () => ({ ok: true as const }) }));
 vi.mock('./session-terminal', () => ({
   disposeSessionTerminal: async () => {},
   interruptSessionTerminal: (sessionId: string) => {
@@ -319,7 +319,7 @@ interface Opened {
   ofType<T extends StudioEvent['type']>(type: T): Array<Extract<StudioEvent, { type: T }>>;
 }
 
-async function open({ lazy = false, workspace = 'copy', backend, modelId }: { lazy?: boolean; workspace?: 'copy' | 'local'; backend?: 'codex'; modelId?: string } = {}): Promise<Opened> {
+async function open({ lazy = false, workspace = 'copy', backend, modelId }: { lazy?: boolean; workspace?: 'copy' | 'local'; backend?: 'codex' | 'claude-code'; modelId?: string } = {}): Promise<Opened> {
   // lazy: 사람이 만든 일반 세션처럼 샌드박스를 필요할 때 켠다(개인 PC 모드의 기본)
   const id = (await createSession('termgw', 'kim', workspace, { ...(lazy ? { boot: 'on-demand' as const } : {}), ...(backend ? { backend } : {}), ...(modelId ? { modelId } : {}) })).id;
   const started = Date.now();
@@ -2622,6 +2622,42 @@ describe('검사 동안 에이전트 컨테이너를 멈춘다 (이슈 #765)', (
   }, 30_000);
 });
 
+
+describe('모델 "자동" 세션의 터미널(#1842)', () => {
+  afterEach(() => {
+    delete process.env.JANGSEUNG_BACKENDS;
+  });
+
+  it('띄울 때 고른 단계를 실행 기록의 모델 칸에 싣고, 세션 기록에 남겨 이어서 작업한 뒤에도 stickiness로 쓴다', async () => {
+    process.env.JANGSEUNG_BACKENDS = 'claude-code';
+    const session = await open({ backend: 'claude-code', modelId: 'auto' });
+    const target = sessionTerminalTarget(session.id);
+    expect(target.model).toBeUndefined();
+    // 한도를 모른다(캐시 없음): 위험한 만들기 첫 요청 → opus
+    const first = await target.resolveModel!('결제 승인 로직을 고쳐줘');
+    expect(first.model).toBe('opus');
+    first.opened?.();
+    expect(session.ofType('notice').some((event) => event.text.includes('Opus로 터미널을 띄웁니다') && event.text.includes('한도를 몰라'))).toBe(true);
+    await session.gateway.prompt({ hook_event_name: 'UserPromptSubmit', prompt: '결제 승인 로직을 고쳐줘' });
+    const started = session.ofType('run_started').at(-1)!;
+    expect(started).toMatchObject({ via: 'terminal', model: 'opus' });
+    expect(JSON.stringify(session.ofType('run_started'))).not.toContain('"model":"auto"');
+
+    const snapshot = getSnapshot(session.id)!;
+    await stopSession(session.id);
+    const saved = JSON.parse(await readFile(sessionFile(stateDirOf(snapshot)), 'utf8')) as { terminalAutoTier?: unknown };
+    expect(saved.terminalAutoTier).toBe('opus');
+    await resumeSession(session.id);
+    const began = Date.now();
+    while (getSnapshot(session.id)?.status !== 'ready') {
+      if (Date.now() - began > 10_000) throw new Error(`세션이 준비되지 않았습니다 (${getSnapshot(session.id)?.status})`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    // 다시 띄울 때 첫 요청이 없어도 앞서 고른 opus를 이어 쓴다(압박이 아니므로 내리지 않는다)
+    expect((await sessionTerminalTarget(session.id).resolveModel!(undefined)).model).toBe('opus');
+    await stopSession(session.id);
+  }, 30_000);
+});
 
 describe('Codex 터미널(#825)', () => {
   /** codex 세션을 이 컴퓨터 방식으로 연다. 서버가 codex를 허용해야 세션을 만들 수 있다 */

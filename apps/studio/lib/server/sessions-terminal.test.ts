@@ -62,7 +62,9 @@ vi.mock('./session-terminal', () => ({
   sessionTerminalMode: () => 'container',
 }));
 
-import { createSession, getSnapshot, sessionTerminalAllowed, sessionTerminalTarget, stopSession } from './sessions';
+import { terminalPasteText } from '../terminal';
+import { createSession, exploreQaBackendFor, getSnapshot, sessionHistory, sessionTerminalAllowed, sessionTerminalTarget, stopSession } from './sessions';
+import type { AccountLimits } from './usage-limits';
 
 const saved = { mode: process.env.JANGSEUNG_MODE, auth: process.env.JANGSEUNG_AUTH, sessions: process.env.JANGSEUNG_SESSIONS_DIR, experimental: process.env.JANGSEUNG_EXPERIMENTAL };
 
@@ -238,6 +240,84 @@ describe('라우팅이 고른 모델을 터미널 CLI에 넘긴다(#988)', () =>
     } finally {
       if (saved === undefined) delete process.env.JANGSEUNG_BACKENDS;
       else process.env.JANGSEUNG_BACKENDS = saved;
+    }
+  }, 30_000);
+});
+
+describe('모델 "자동" 세션은 CLI에 auto를 넘기지 않고 띄울 때 단계를 고른다(#1842)', () => {
+  function limits(fiveUsed: number, weekUsed: number): AccountLimits {
+    const now = Date.now();
+    return {
+      id: 'claude-code',
+      backend: 'claude-code',
+      status: 'ok',
+      source: 'claude-oauth',
+      fetchedAt: new Date(now).toISOString(),
+      windows: [
+        { kind: 'five_hour', usedPercent: fiveUsed, resetsAt: new Date(now + 2.5 * 60 * 60_000).toISOString() },
+        { kind: 'weekly', usedPercent: weekUsed, resetsAt: new Date(now + 3.5 * 24 * 60 * 60_000).toISOString() },
+      ],
+    };
+  }
+
+  it('대상의 모델에 auto를 싣지 않고, 띄울 때 첫 요청·캐시된 한도·앞서 고른 단계로 고르며 알림에 이유를 남긴다', async () => {
+    await setup();
+    const savedBackends = process.env.JANGSEUNG_BACKENDS;
+    process.env.JANGSEUNG_BACKENDS = 'codex,claude-code';
+    const holder = globalThis as unknown as Record<symbol, unknown>;
+    const key = Symbol.for('b-studio.usage-limits');
+    const savedLimits = holder[key];
+    let current: AccountLimits | undefined;
+    const asked: unknown[] = [];
+    // 사용량 API를 부르지 않는 가짜: 캐시된 값만 돌려주고, read가 불리면 실패로 남긴다
+    holder[key] = {
+      read: async () => {
+        throw new Error('띄울 때 사용량 API를 새로 부르면 안 됩니다');
+      },
+      cached: (account: unknown) => {
+        asked.push(account);
+        return current;
+      },
+    };
+    try {
+      const id = (await createSession('termproj', 'kim', 'copy', { backend: 'claude-code', modelId: 'auto' })).id;
+      await waitFor(id, 'ready');
+      const target = sessionTerminalTarget(id) as ReturnType<typeof sessionTerminalTarget> & { resolveModel?: (initialPrompt?: string) => Promise<{ model?: string; opened?: () => void }> };
+      expect(target.model).not.toBe('auto');
+      expect(target.resolveModel).toBeTypeOf('function');
+
+      // 한도 모름 + 첫 요청 없음 → 보통 만들기(sonnet)
+      expect((await target.resolveModel!(undefined)).model).toBe('sonnet');
+
+      // 한도 넉넉 + 위험한 첫 요청 → fable. 세션의 기본 계정으로 캐시를 본다
+      current = limits(20, 20);
+      const first = await target.resolveModel!(terminalPasteText('결제 승인 로직을 고쳐줘'));
+      expect(first.model).toBe('fable');
+      expect(asked.at(-1)).toMatchObject({ id: 'claude-code', backend: 'claude-code' });
+      first.opened?.();
+      const notices = sessionHistory(id).filter((event): event is Extract<typeof event, { type: 'notice' }> => event.type === 'notice');
+      expect(notices.some((event) => event.text.includes('Fable') && event.text.includes('5시간 사용 20%'))).toBe(true);
+
+      // 다시 띄울 때: 압박이 아니면 앞서 고른 fable을 첫 요청 없이도 유지한다
+      current = limits(50, 50);
+      expect((await target.resolveModel!(undefined)).model).toBe('fable');
+      // 압박이면 한 단계 내린다
+      current = limits(20, 88);
+      expect((await target.resolveModel!(undefined)).model).toBe('opus');
+      // 같은 세션의 다른 CLI 호출(탐색 QA)도 auto를 넘기지 않는다. 이 경로는 한도를 보지 않으므로(모름) 앞서 고른 fable을 이어 쓰지 않고 규칙표 단계(sonnet)다
+      const explore = exploreQaBackendFor(id).backend;
+      expect(explore).toMatchObject({ kind: 'claude-code', model: 'sonnet' });
+      await stopSession(id);
+
+      // 고른 모델이 있는 세션은 지금처럼 그 값을 그대로 넘긴다
+      const fixed = (await createSession('termproj', 'kim', 'copy', { backend: 'claude-code', modelId: 'opus' })).id;
+      await waitFor(fixed, 'ready');
+      expect(sessionTerminalTarget(fixed).model).toBe('opus');
+      await stopSession(fixed);
+    } finally {
+      holder[key] = savedLimits;
+      if (savedBackends === undefined) delete process.env.JANGSEUNG_BACKENDS;
+      else process.env.JANGSEUNG_BACKENDS = savedBackends;
     }
   }, 30_000);
 });

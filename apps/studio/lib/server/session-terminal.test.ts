@@ -441,6 +441,34 @@ describe('세션 터미널 (이슈 #673)', () => {
     await disposeSessionTerminal(other, target.sandboxId, backend);
   });
 
+  it('띄울 때 고르는 모델(#1842): 새로 열 때만 첫 요청과 함께 묻고 그 모델로 띄우며, 띄운 뒤에만 고른 것을 알린다', async () => {
+    const { backend, record } = fakeBackend();
+    const accepting: TerminalBackend = { ...backend, acceptsInitialPrompt: true };
+    const asked: Array<string | undefined> = [];
+    let opened = 0;
+    const choosing: TerminalTarget = {
+      ...target,
+      resolveModel: async (initialPrompt) => {
+        asked.push(initialPrompt);
+        return { model: 'fable', opened: () => void (opened += 1) };
+      },
+    };
+    await openSessionTerminal(id, choosing, {}, accepting, { initialPrompt: '결제 승인 로직을 고쳐줘' });
+    expect(asked).toEqual(['결제 승인 로직을 고쳐줘']);
+    expect(record.targets.at(-1)?.model).toBe('fable');
+    expect(opened).toBe(1);
+    // 이미 열려 있으면 다시 고르지 않는다
+    await openSessionTerminal(id, choosing, {}, accepting);
+    expect(asked).toHaveLength(1);
+    await disposeSessionTerminal(id, target.sandboxId, backend);
+
+    // 열지 못하면 고른 것을 알리지 않는다(기억도 하지 않는다)
+    const failing = fakeBackend({ failPrepare: '자리를 만들지 못했습니다' });
+    const other = `${id}-fail`;
+    await expect(openSessionTerminal(other, choosing, {}, failing.backend)).rejects.toThrow('자리를 만들지 못했습니다');
+    expect(opened).toBe(1);
+  });
+
   it('지난 대화(#872): 이 스튜디오에서 그 샌드박스의 터미널을 처음 열 때만 이어 붙인다. 첫 요청이 있거나 받지 않는 백엔드면 넘기지 않는다', async () => {
     const { backend, record } = fakeBackend();
     const accepting: TerminalBackend = { ...backend, acceptsInitialPrompt: true, acceptsResume: true };

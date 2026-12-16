@@ -167,6 +167,13 @@ fn is_model_char(b: u8) -> bool {
 
 /** CLI 실행 인자로 넘길 모델 id. 꼴이 맞지 않으면 거절한다 */
 pub fn cli_model_arg(model: &str) -> Result<String, GatewayError> {
+    // 모델 고르기의 "자동"은 CLI가 모르는 이름이다(`claude --model auto`는 unrecognized_model로 끝난다, #1842). 띄우는 쪽이 실제 단계로 바꿔야 한다. 놓쳤으면 띄우지 않는다
+    if model.eq_ignore_ascii_case("auto") {
+        return Err(GatewayError::new(
+            "CLI에 넘길 모델이 정해지지 않았습니다",
+            "\"자동\"은 터미널을 띄울 때 실제 모델로 바꿔 넘깁니다. 바꾸지 못했으면 띄우지 않습니다",
+        ));
+    }
     let bytes = model.as_bytes();
     let ok = !bytes.is_empty()
         && bytes.len() <= 128
@@ -862,6 +869,17 @@ pub fn hook_response(kind: &str, text: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 모델 고르기의 "자동"은 CLI가 모르는 이름이다(`claude --model auto`는 unrecognized_model로 끝난다, #1842). 띄우는 쪽이 실제 단계로 바꿔야 하고, 놓치면 여기서 거절한다
+    #[test]
+    fn cli_model_arg_refuses_the_auto_placeholder() {
+        for value in ["auto", "Auto", "AUTO"] {
+            assert!(cli_model_arg(value).is_err(), "{value}");
+        }
+        for value in ["sonnet", "opus", "fable", "haiku", "claude-opus-5[1m]", "autopilot-1"] {
+            assert_eq!(cli_model_arg(value).ok().as_deref(), Some(value));
+        }
+    }
 
     #[test]
     fn shell_quote_breaks_single_quotes() {

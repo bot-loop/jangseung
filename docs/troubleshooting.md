@@ -11535,6 +11535,12 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 - 남은 것: 상한이 지나 남긴 표시는 그 뒤 처음 시작되는 만들기 요청이 가져간다. 묻는 창에 답한 뒤 이어진 첫 요청이 읽기만으로 판정되면 표시는 남아 사람이 다음에 넣는 만들기 요청이 가져간다(Rust와 같다). 진짜 claude로는 돌려 보지 않았다(가짜 터미널·가짜 감시만).
 - 교훈: 다음 한 번에 쓰라고 세운 표시는 그 한 번이 오지 않는 모든 갈래에서 거둔다. 남겨 둘 갈래만 이름으로 고르고 나머지는 지운다.
 
+## 880. 모델 "자동" 세션의 터미널이 `--model=auto`로 CLI를 띄워 시작하지 못했다(#1842)
+- 증상: 모델 고르기에서 "자동"을 고른 claude-code 세션의 터미널이 `claude --model=auto`로 CLI를 띄웠다. 진짜 Claude Code 2.1.345에서 `claude -p --model auto --output-format json "…"`는 exit 1, `is_error: true`, "There's an issue with the selected model (auto)…"로 끝나고 표준 오류에 `[claude-code:unrecognized_model] {"model":"auto"}`를 남겼다(2026-12-11 한 번 잼). 같은 세션의 계획·리뷰 한 번 묻기(`claude-code-ask.ts`)와 탐색 QA도 `--model auto`를 넘겼다. Rust 엔진도 같았다.
+- 원인: `auto`는 b-studio가 "요청마다 고른다"는 뜻으로 둔 값이고 CLI의 모델 이름이 아니다. 채팅식 경로를 지우면서(#1501·#1555) 요청마다 고르던 자리가 사라졌는데, 터미널은 세션 모델을 `cliModelOverride`로 걸러 그대로 넘겼다. 모델 인자 검사(`cli_model_arg`)는 꼴만 보아 `auto`를 받았다.
+- 고침: CLI를 띄울 때마다 실제 단계를 고른다(ADR-343 "실행 경로 연결"). Node는 터미널 대상의 `resolveModel`이 첫 요청·캐시된 구독 한도·앞서 고른 단계(`terminalAutoTier`)로 고르고, 한 번 묻기는 묻는 글로, 탐색 QA는 앞서 고른 단계로 고른다. Rust 엔진은 `terminal_launch_model`이 한도 모름으로 고른다. 두 엔진의 `cli_model_arg`가 `auto`(대소문자 무시)를 거절해 놓친 길이 있으면 띄우지 않는다. 고치기 전 시험은 대상의 모델이 `auto`였고(`expected 'auto' not to be 'auto'`), 한 번 묻기는 `--model auto`를 넘겼고(`expected 'auto' to be 'opus'`), 인자 검사 시험이 실패했다.
+- 교훈: 화면의 선택지 값이 바깥 프로그램의 인자로 나가면 그 값이 바깥 프로그램이 아는 이름인지 본다. 값을 뜻으로 바꾸던 자리를 지우면 그 값이 나가는 길을 모두 찾는다(`cliModelOverride`를 부르는 곳, `--model`을 붙이는 곳).
+
 ## 940. Rust 엔진에서 멈춘 세션의 다시 켜기가 501이라 resumed가 오지 않았다(#1855)
 - 증상: `--engine rust`에서 desk의 "이어서 작업"(`POST /api/sessions/:id/resume`)이 501이었다. 기준 사진 시험에서 `desk-stop-resume-turn`(71.7초)·`desk-stop-while-running`(66.2초)이 "이벤트를 기다리다 시간이 지났습니다(resumed)"로 실패했다(제외 목록에서 빼고 돌린 고치기 전 출력).
 - 원인: 라우트가 없었다. 엔진의 켜기 값(`LiveBoot`)은 만들 때 한 번 만들고, 멈춘 뒤 새 샌드박스로 바꿔 끼우는 길이 없었다.

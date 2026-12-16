@@ -12,6 +12,7 @@ import {
   markRecommended,
   readClaudeLimits,
   readCodexLimits,
+  routingQuota,
   type AccountLimits,
   type UsageLimitDeps,
 } from './usage-limits';
@@ -402,6 +403,90 @@ describe('createUsageLimits', () => {
 
     expect(result).toMatchObject({ status: 'unknown', windows: [] });
     expect(result?.error).toContain('로그인');
+  });
+});
+
+describe('cached(고르기가 쓰는 캐시된 한도, #1842)', () => {
+  async function claudeHome() {
+    await import('node:fs/promises').then((fs) => fs.mkdir(path.join(dir, '.claude'), { recursive: true }));
+    await writeFile(path.join(dir, '.claude', '.credentials.json'), credentials());
+  }
+  const account = { id: 'claude-code', backend: 'claude-code' };
+
+  it('읽은 적이 없으면 없음이고 사용량 API를 부르지 않는다', () => {
+    const fetch = vi.fn(async () => Response.json(usageBody()));
+    const limits = createUsageLimits(deps({ fetch }));
+    expect(limits.cached(account)).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('마지막으로 읽기에 성공한 값을 돌려주고, 묻는 간격이 지나도 새로 묻지 않는다', async () => {
+    await claudeHome();
+    let now = NOW;
+    const fetch = vi.fn(async () => Response.json(usageBody()));
+    const limits = createUsageLimits(deps({ fetch, now: () => now }));
+    await limits.read([account]);
+    now += 60 * 60_000;
+    const cached = limits.cached(account);
+    expect(cached).toMatchObject({ status: 'warn', source: 'claude-oauth', fetchedAt: new Date(NOW).toISOString() });
+    expect(cached?.windows.map((window) => window.kind)).toEqual(['five_hour', 'weekly']);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('마지막 읽기가 실패했으면(429 포함) 지난 값을 쓰지 않는다', async () => {
+    await claudeHome();
+    let now = NOW;
+    let status = 200;
+    const fetch = vi.fn(async () => (status === 200 ? Response.json(usageBody()) : new Response('', { status })));
+    const limits = createUsageLimits(deps({ fetch, now: () => now }));
+    await limits.read([account]);
+    status = 429;
+    now += 11 * 60_000;
+    await limits.read([account]);
+    expect(limits.cached(account)).toBeUndefined();
+  });
+
+  it('JANGSEUNG_CLAUDE_USAGE_API=0이면 없음이다', async () => {
+    await claudeHome();
+    const env: Record<string, string | undefined> = {};
+    const limits = createUsageLimits(deps({ env }));
+    await limits.read([account]);
+    env.JANGSEUNG_CLAUDE_USAGE_API = '0';
+    expect(limits.cached(account)).toBeUndefined();
+  });
+});
+
+describe('routingQuota(한도 → 고르기 입력)', () => {
+  const fresh: AccountLimits = {
+    id: 'claude-code',
+    backend: 'claude-code',
+    status: 'warn',
+    source: 'claude-oauth',
+    fetchedAt: '2026-10-23T12:00:00.000Z',
+    windows: [
+      { kind: 'five_hour', usedPercent: 37, resetsAt: '2026-10-23T13:50:00.000Z' },
+      { kind: 'weekly', usedPercent: 90.4, resetsAt: '2026-10-26T02:00:00.000Z' },
+      { kind: 'other', usedPercent: 10, minutes: 60 },
+    ],
+  };
+
+  it('5시간·주간 창과 읽은 시각만 넘긴다', () => {
+    expect(routingQuota(fresh)).toEqual({
+      fetchedAt: '2026-10-23T12:00:00.000Z',
+      windows: [
+        { kind: 'five_hour', usedPercent: 37, resetsAt: '2026-10-23T13:50:00.000Z' },
+        { kind: 'weekly', usedPercent: 90.4, resetsAt: '2026-10-26T02:00:00.000Z' },
+      ],
+    });
+  });
+
+  it('없거나·모름·오래된 값·오류가 있는 값·Claude가 아닌 값은 넘기지 않는다(모름)', () => {
+    expect(routingQuota(undefined)).toBeUndefined();
+    expect(routingQuota({ ...fresh, status: 'unknown' })).toBeUndefined();
+    expect(routingQuota({ ...fresh, stale: true })).toBeUndefined();
+    expect(routingQuota({ ...fresh, error: '잠시 뒤 다시 묻습니다' })).toBeUndefined();
+    expect(routingQuota({ ...fresh, source: 'codex-app-server', backend: 'codex' })).toBeUndefined();
+    expect(routingQuota({ ...fresh, source: 'disabled' })).toBeUndefined();
   });
 });
 
