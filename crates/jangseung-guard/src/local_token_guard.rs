@@ -644,7 +644,7 @@ fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, 
                 continue;
             }
             let target = words[at + 1..].iter().find(|next| !next.starts_with('-') || **next == "-");
-            let next: Vec<String> = match target {
+            let next: Vec<(String, bool)> = match target {
                 // `cd`만 쓰면 `$HOME`으로 간다(명령 안에서 바꾼 `HOME`도)
                 None => match resolve_word("~", &shell, view) {
                     Some(next) => next,
@@ -656,9 +656,12 @@ fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, 
                     None => return true,
                 },
             };
-            for base in next {
+            for (base, widened) in next {
                 if !view.budget.spend(cost(&base) + 64) {
                     return true;
+                }
+                if widened && !view.tail_evidence(&base, zsh) {
+                    continue;
                 }
                 if is_glob(&base, zsh) {
                     // 펼친 꼴을 따라가지는 못한다. 토큰이나 홈 아래 윗폴더와 맞으면 걸린 것으로 본다
@@ -722,20 +725,20 @@ fn anywhere(rest: &str) -> Vec<String> {
 /// 이 명령에서 대입한 변수를 낱말 어디에 있든 값 후보로 바꾼 꼴들. 값으로 바꾼 꼴을 다시 풀어(고정점) 깊이 상한까지 들어가고,
 /// 바꾼 자리마다 어느 폴더 아래든 그 꼬리(`/**/꼬리`)도 둔다(조건·함수·하위 셸 안의 대입처럼 읽지 못한 값이 있을 수 있다).
 /// `${NAME<연산자>값}`의 값도 후보다. 깊이·개수 상한을 넘거나 일의 양이 모자라면 `None`(걸린 것으로 본다)
-fn expand_assigned(word: &str, shell: &Shell, budget: &Budget) -> Option<Vec<String>> {
+fn expand_assigned(word: &str, shell: &Shell, budget: &Budget) -> Option<Vec<(String, bool)>> {
     // 명령 안에서 바꾼 `HOME`은 `~`도 바꾼다
     let start = match word.strip_prefix('~') {
         Some(rest) if shell.vars.contains_key("HOME") && (rest.is_empty() || rest.starts_with('/')) => format!("$HOME{rest}"),
         _ => word.to_owned(),
     };
     if shell.vars.is_empty() || !start.contains('$') {
-        return Some(vec![start]);
+        return Some(vec![(start, false)]);
     }
-    let mut done: Vec<String> = Vec::new();
+    let mut done: Vec<(String, bool)> = Vec::new();
     let mut todo: Vec<(String, usize)> = vec![(start, 0)];
     while let Some((form, depth)) = todo.pop() {
         let Some(var) = var_refs(&form).find(|var| shell.vars.contains_key(var.name)) else {
-            done.push(form);
+            done.push((form, false));
             continue;
         };
         if depth >= MAX_VAR_DEPTH {
@@ -752,10 +755,10 @@ fn expand_assigned(word: &str, shell: &Shell, budget: &Budget) -> Option<Vec<Str
         if let Some(operand) = var.operand.filter(|operand| !operand.is_empty()) {
             todo.push((format!("{prefix}{operand}{suffix}"), depth + 1));
         }
-        done.extend(anywhere(suffix));
+        done.extend(anywhere(suffix).into_iter().map(|wide| (wide, true)));
         if SPECIAL_VARS.contains(&var.name) {
             // 셸이 아는 원래 뜻(`$HOME`은 홈)도 후보다. 이 꼴은 더 풀지 않는다
-            done.push(form.clone());
+            done.push((form.clone(), false));
         }
         if done.len() + todo.len() > MAX_VALUES {
             return None;
@@ -771,45 +774,51 @@ fn expand_assigned(word: &str, shell: &Shell, budget: &Budget) -> Option<Vec<Str
 /// - `$XDG_CACHE_HOME`은 `~/.cache`로, 물려받은 변수로 시작하면 어느 폴더 아래든 그 꼬리. 변수만 있는 낱말은 보지 않는다(`cd $PWD`·`grep -r x $SRC_DIR`)
 /// - `${NAME<연산자>값}`은 그 값과 나머지를 이은 꼴도 본다(`${X:-~/.cache}/…`)
 ///
-/// 후보 수(펼친 꼴 수 × 작업 폴더 후보 수)가 상한을 넘으면 만들지 않는다
-fn resolve_word(word: &str, shell: &Shell, view: &TargetView) -> Option<Vec<String>> {
+/// 후보 수(펼친 꼴 수 × 작업 폴더 후보 수)가 상한을 넘으면 만들지 않는다. 후보의 둘째 값은 모르는 앞머리를 `/**`로 넓힌 후보인가다
+/// (넓힌 후보는 꼬리에 토큰을 가리키는 근거가 있을 때만 쓴다, `TargetView::tail_evidence`)
+fn resolve_word(word: &str, shell: &Shell, view: &TargetView) -> Option<Vec<(String, bool)>> {
     let forms = expand_assigned(word, shell, view.budget)?;
     if forms.len().saturating_mul(shell.bases.len().max(1)) > MAX_BASES {
         return None;
     }
     let mut out = Vec::new();
-    for form in &forms {
+    for (form, widened) in &forms {
         if !view.budget.spend((shell.bases.len() as u64 + 2) * (cost(form) + 64)) {
             return None;
         }
-        resolve_form(form, shell, 0, &mut out)?;
+        if *widened {
+            out.push((form.clone(), true));
+        } else {
+            resolve_form(form, shell, 0, &mut out)?;
+        }
     }
     Some(out)
 }
 
 /// 대입 변수를 풀어 낸 한 꼴의 후보들. `${…}`의 값 안의 `${…}`를 따라 깊이 상한까지 들어간다
-fn resolve_form(word: &str, shell: &Shell, depth: usize, out: &mut Vec<String>) -> Option<()> {
+fn resolve_form(word: &str, shell: &Shell, depth: usize, out: &mut Vec<(String, bool)>) -> Option<()> {
     if depth > MAX_VAR_DEPTH {
         return None;
     }
     let home = shell.home;
-    let on_bases = |rest: &str, out: &mut Vec<String>| out.extend(shell.bases.iter().map(|base| node_path::normalize(&format!("{base}{rest}"))));
+    let on_bases = |rest: &str, out: &mut Vec<(String, bool)>| out.extend(shell.bases.iter().map(|base| (node_path::normalize(&format!("{base}{rest}")), false)));
+    let wide = |rest: &str| anywhere(rest).into_iter().map(|wide| (wide, true));
     match leading(word) {
         Lead::Plain => match absolute(word, None, home) {
-            Some(full) => out.push(full),
-            None => out.extend(shell.bases.iter().filter_map(|base| absolute(word, Some(base), home))),
+            Some(full) => out.push((full, false)),
+            None => out.extend(shell.bases.iter().filter_map(|base| absolute(word, Some(base), home)).map(|full| (full, false))),
         },
         Lead::Pwd(rest) => on_bases(rest, out),
         Lead::Named(rest) => {
-            out.extend(home.map(|home| node_path::normalize(&format!("{home}{rest}"))));
-            out.extend(anywhere(rest));
+            out.extend(home.map(|home| (node_path::normalize(&format!("{home}{rest}")), false)));
+            out.extend(wide(rest));
         }
         Lead::Var(name, operand, rest) => {
             match name {
-                "HOME" => out.extend(home.map(|home| node_path::normalize(&format!("{home}{rest}")))),
+                "HOME" => out.extend(home.map(|home| (node_path::normalize(&format!("{home}{rest}")), false))),
                 "PWD" | "OLDPWD" => on_bases(rest, out),
-                "XDG_CACHE_HOME" => out.extend(home.map(|home| node_path::normalize(&format!("{home}/.cache{rest}")))),
-                _ => out.extend(anywhere(rest)),
+                "XDG_CACHE_HOME" => out.extend(home.map(|home| (node_path::normalize(&format!("{home}/.cache{rest}")), false))),
+                _ => out.extend(wide(rest)),
             }
             if let Some(operand) = operand.filter(|operand| !operand.is_empty()) {
                 resolve_form(&format!("{operand}{rest}"), shell, depth + 1, out)?;
@@ -827,9 +836,12 @@ fn is_glob(full: &str, zsh: bool) -> bool {
 /// 글로브인지는 `~`·`$HOME`을 펼친 뒤의 꼴로 정한다(`ls $HOME/.cache`와 `ls ~/.cache`가 같게)
 fn word_reaches(word: &str, shell: &Shell, recursive: bool, view: &TargetView) -> bool {
     let Some(candidates) = resolve_word(word, shell, view) else { return true };
-    candidates.iter().any(|full| {
+    candidates.iter().any(|(full, widened)| {
         if !view.budget.spend(cost(full) + 64) {
             return true;
+        }
+        if *widened && !view.tail_evidence(full, shell.zsh) {
+            return false;
         }
         let glob = is_glob(full, shell.zsh);
         let reach = if glob { view.glob_reach(full, shell.zsh) } else { view.classify(full) };
@@ -872,6 +884,7 @@ struct TargetView<'a> {
     real: std::cell::OnceCell<Vec<String>>,
     home: Option<String>,
     real_home: std::cell::OnceCell<Vec<String>>,
+    names: std::cell::OnceCell<Vec<String>>,
 }
 
 impl<'a> TargetView<'a> {
@@ -884,6 +897,7 @@ impl<'a> TargetView<'a> {
             real: std::cell::OnceCell::new(),
             home: targets.home.as_deref().map(fold_path),
             real_home: std::cell::OnceCell::new(),
+            names: std::cell::OnceCell::new(),
         }
     }
 
@@ -929,6 +943,37 @@ impl<'a> TargetView<'a> {
                 homes.push(fold_path(&trimmed_path(&real)));
             }
             homes
+        })
+    }
+
+    /// 토큰 경로의 조각 이름(접은 꼴, 글자 그대로와 링크를 푼 꼴). 홈 아래의 토큰은 홈 아래 조각만(`.cache`·`jangseung`·`launch`·`local-token`)
+    fn names(&self) -> &[String] {
+        self.names.get_or_init(|| {
+            let mut names: Vec<String> = Vec::new();
+            for target in self.lexical.iter().chain(self.real().iter()) {
+                let below = self.homes().iter().find_map(|home| target.strip_prefix(&format!("{home}/"))).unwrap_or(target);
+                for part in segments_of(below) {
+                    if !names.iter().any(|name| name == part) {
+                        names.push(part.to_owned());
+                    }
+                }
+            }
+            names
+        })
+    }
+
+    /// 모르는 앞머리를 `/**`로 넓힌 후보의 꼬리에 토큰을 가리키는 근거가 있는가: 와일드카드가 아닌 글자를 가진 꼬리 조각 하나가
+    /// 토큰 경로의 조각과 글로브로 맞는다. 근거가 없으면(`$X/*`·`$X/*.log`·`$X/**`) 넓힌 후보로는 걸지 않는다(아는 값의 후보는 따로 본다).
+    /// 일의 양이 모자라면 근거가 있다고 답한다(그때는 판정 전체가 걸린 것이 된다)
+    fn tail_evidence(&self, widened: &str, zsh: bool) -> bool {
+        if !self.budget.spend(cost(widened) * 4) {
+            return true;
+        }
+        let tail = widened.strip_prefix("/**").unwrap_or(widened);
+        let loose = fold_path(&loosen_glob(tail, zsh));
+        segments_of(&loose).iter().filter(|part| has_literal(part)).any(|part| {
+            let tokens = glob_tokens(part);
+            self.names().iter().any(|name| glob_name_match(&tokens, name, self.budget))
         })
     }
 
@@ -1008,6 +1053,22 @@ impl<'a> TargetView<'a> {
             })
             .max()
     }
+}
+
+/// 글로브 조각에 와일드카드(`*` `?` `[…]`)가 아닌 글자가 있는가
+fn has_literal(part: &str) -> bool {
+    let mut in_class = false;
+    part.chars().any(|c| match c {
+        '[' if !in_class => {
+            in_class = true;
+            false
+        }
+        ']' if in_class => {
+            in_class = false;
+            false
+        }
+        _ => !in_class && !matches!(c, '*' | '?'),
+    })
 }
 
 /// 셸이 펼치는 것을 넓은 글로브로 바꾼다: 중괄호 묶음(`{a,b}`)과 변수(`$X`·`${X}`)는 `*`로(어느 값이든 맞는 쪽).

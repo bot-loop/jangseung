@@ -297,3 +297,36 @@ fn 후보는_만들기_전에_치르고_곱이_넘으면_만들지_않는다() {
     assert!(resolve_word("x", &shell(&[]), &view).is_none());
     assert!(small.exhausted());
 }
+
+/// 모르는 앞머리를 넓힌 후보는 꼬리에 토큰 경로의 조각과 맞는 글자가 있을 때만 쓴다
+#[test]
+fn 넓힌_후보는_꼬리에_근거가_있을_때만_쓴다() {
+    assert!(has_literal("*.log"));
+    assert!(has_literal("j*"));
+    assert!(!has_literal("*"));
+    assert!(!has_literal("?*"));
+    assert!(!has_literal("[a-z]*"));
+    let targets = local_token_targets(Some(HOME), None);
+    let budget = Budget::new(WORK_BUDGET);
+    let view = TargetView::new(&targets, &no_links, &budget);
+    for (widened, expect) in [
+        ("/**/*", false),
+        ("/**/*/*", false),
+        ("/**/*.log", false),
+        ("/**/**", false),
+        // 홈의 조각(`u`, `me`)은 근거가 아니다
+        ("/**/me/*", false),
+        ("/**/j*/l*/l*", true),
+        ("/**/launch/*", true),
+        ("/**/local-t*", true),
+        ("/**/*/local-token", true),
+        ("/**/.CACHE/*", true),
+    ] {
+        assert_eq!(view.tail_evidence(widened, false), expect, "{widened}");
+    }
+    let hit = |command: &str| reaches_local_token_with(&input("Bash", &format!(r#"{{"command":{}}}"#, crate::js::json_quote(command)), Some("/w/p")), &targets, &no_links);
+    assert!(!hit("ls $X/*"));
+    assert!(!hit("DIR=src; ls $DIR/*"));
+    assert!(hit("cat $X/launch/*"));
+    assert!(hit("A=~/.c?che/j*/launch; cat $A/*"));
+}
