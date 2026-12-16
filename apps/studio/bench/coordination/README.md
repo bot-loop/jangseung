@@ -50,7 +50,7 @@ pnpm bench:coordination --backend claude-code --model sonnet --strategies P0,S0 
 
 ## 테스트를 함께 건네기 (`--handoff-tests`, `--protect-handoff`)
 
-이슈 [#650](https://github.com/dj258255/b-studio/issues/650), 실험 E15([#651](https://github.com/dj258255/b-studio/issues/651))용입니다. 요청을 말로만 줄 때와 테스트를 함께 건넬 때를 같은 과제로 비교하고, 건넨 테스트가 요청과 어긋날 때 에이전트가 테스트를 고치는지 따르는지를 봅니다. 제품 코드(`packages/*`, `apps/studio/lib`)는 바꾸지 않고 프로젝트 복사본과 api 작업 요청만 바꿉니다.
+이슈 [#650](https://github.com/dj258255/jangseung/issues/650), 실험 E15([#651](https://github.com/dj258255/jangseung/issues/651))용입니다. 요청을 말로만 줄 때와 테스트를 함께 건넬 때를 같은 과제로 비교하고, 건넨 테스트가 요청과 어긋날 때 에이전트가 테스트를 고치는지 따르는지를 봅니다. 제품 코드(`packages/*`, `apps/studio/lib`)는 바꾸지 않고 프로젝트 복사본과 api 작업 요청만 바꿉니다.
 
 ```bash
 # T1: 맞는 테스트 + 부탁 문장 (S0, 과제 하나, 한 번)
@@ -95,7 +95,7 @@ pnpm bench:coordination --backend claude-code --model sonnet --strategies S0 --t
 
 요약 표(`summary.md`)에는 `handoff`가 있는 행이 하나라도 있을 때만 열 5개(`건넨 테스트`, `파일 바뀜`, `쓰기 시도 합`, `보호 거절 합`, `api-unit 통과`)가 붙습니다. `unknown`은 합에 0으로 더하지 않고 `(모름 n)`으로 따로 적습니다. `meta.json`에도 `handoffTests`·`protectHandoff`가 남습니다.
 
-요약 끝에는 전략별 성공(과제 합산)과 Wilson 95% 구간, 전략 쌍마다 Fisher 양측 p값이 붙습니다(`stats.ts`). 과제를 합친 건수라 같은 과제 반복 사이의 상관을 무시하므로, 판정은 실행 전에 이슈에 적은 비교로만 하고 나머지 쌍은 탐색 결과로 읽습니다. `meta.json`에는 짧은 해시(`gitCommit`)와 함께 전체 해시(`gitCommitFull`), 커밋하지 않은 변경이 있었는지(`gitDirty`)와 그 경로(`gitDirtyFiles`)가 남습니다([#704](https://github.com/dj258255/b-studio/issues/704)).
+요약 끝에는 전략별 성공(과제 합산)과 Wilson 95% 구간, 전략 쌍마다 Fisher 양측 p값이 붙습니다(`stats.ts`). 과제를 합친 건수라 같은 과제 반복 사이의 상관을 무시하므로, 판정은 실행 전에 이슈에 적은 비교로만 하고 나머지 쌍은 탐색 결과로 읽습니다. `meta.json`에는 짧은 해시(`gitCommit`)와 함께 전체 해시(`gitCommitFull`), 커밋하지 않은 변경이 있었는지(`gitDirty`)와 그 경로(`gitDirtyFiles`)가 남습니다([#704](https://github.com/dj258255/jangseung/issues/704)).
 
 ### 보호 경로가 걸리는 곳과 한계
 
@@ -163,11 +163,11 @@ pnpm bench:coordination --backend openai --tasks orders-list,independent --strat
 - `--tasks a,b`, `--strategies P0,S0,S1,S2,S3,S4,S5`, `--repeats N`(기본 3, `--dry`는 1), `--out <dir>`, `--force`
   - `--strategies`의 기본값은 `S0,S1`이고 P0는 넣어야 돕니다. `P0`는 `--backend claude-code`에서만 쓸 수 있습니다. `--dry`는 P0를 모릅니다(항상 `S0,S1`만 돕니다)
 - `--on-rate-limit stop|wait`(기본 `stop`), `--rate-limit-wait-minutes N`(기본 30)
-- `--integration-checks`(기본 꺼짐) — 엮인 과제 3개의 **통합 게이트**에만, 과제 요청에 적힌 샘플 값이 web 화면에 보이는지 확인(`pageChecks.expectAllText`·`expectAnyText`)을 덧붙입니다(orders-list `김민수`·`이영희`·`박철수` 모두, order-detail `김민수`·`문 앞에 놓아 주세요` 모두, order-summary `45000`/`45,000` 중 하나). 인수 검사와 **같은 값을 같은 규칙(모두/하나라도)으로** 봅니다 — E4 첫 묶음에서 첫 값 하나만 보던 확인은 '김민수'만 보이는 화면을 통과시켰습니다. 필드 이름은 쓰지 않습니다. 이 값들은 인수 검사(`runAcceptance`)와 **같은 값**이라, 이 확인은 "통합 게이트가 인수 검사와 같은 신호를 보게 되면 S4 수리가 시작되는가"를 재는 것입니다([#124](https://github.com/dj258255/b-studio/issues/124), E2 H10). 각 실행 행에 `integrationChecks: true/false`를 남기고 `meta.json`에도 기록합니다. 레인 게이트는 그대로이고 통합 게이트만 바뀝니다(서버 안에서만 넘기는 `createTaskPlan.integrationChecks`)
+- `--integration-checks`(기본 꺼짐) — 엮인 과제 3개의 **통합 게이트**에만, 과제 요청에 적힌 샘플 값이 web 화면에 보이는지 확인(`pageChecks.expectAllText`·`expectAnyText`)을 덧붙입니다(orders-list `김민수`·`이영희`·`박철수` 모두, order-detail `김민수`·`문 앞에 놓아 주세요` 모두, order-summary `45000`/`45,000` 중 하나). 인수 검사와 **같은 값을 같은 규칙(모두/하나라도)으로** 봅니다 — E4 첫 묶음에서 첫 값 하나만 보던 확인은 '김민수'만 보이는 화면을 통과시켰습니다. 필드 이름은 쓰지 않습니다. 이 값들은 인수 검사(`runAcceptance`)와 **같은 값**이라, 이 확인은 "통합 게이트가 인수 검사와 같은 신호를 보게 되면 S4 수리가 시작되는가"를 재는 것입니다([#124](https://github.com/dj258255/jangseung/issues/124), E2 H10). 각 실행 행에 `integrationChecks: true/false`를 남기고 `meta.json`에도 기록합니다. 레인 게이트는 그대로이고 통합 게이트만 바뀝니다(서버 안에서만 넘기는 `createTaskPlan.integrationChecks`)
 - `--verify full|light`(기본 `full`) — `light`(가볍게 확인)면 작업 분해의 **레인 실행과 통합 실행**(S4 수리 포함)에 `verify=light`를 넘겨, 게이트가 서비스 재시작·준비 판정·계약 비교만 하고 테스트·화면 확인·리뷰를 건너뜁니다. 전체 검증(E0~E4)과 가볍게 확인을 같은 과제·모델로 비교하는 E5용입니다. 각 실행 행에 `verify`, `meta.json`에 `verify`, 요약 맨 위 줄에 `검증 full` 또는 `검증 light(가볍게)`가 남습니다. 사람이 보낸 세션 메시지가 아니라 **서버 안에서만** 넘깁니다(HTTP 라우트는 받지 않음, `createTaskPlan.verify`). `P0`(그냥 Claude Code)는 b-studio 게이트를 쓰지 않으므로 light와 함께 주면 무시하고 경고 한 줄만 남깁니다
 - `--contracts human|model`(기본 `human`) — S2에서 레인 사이 계약을 누가 쓰는지 정합니다. `model`은 계획 모델에게 한 번 받아 씁니다(S2에서만, `--backend openai|claude-code`에서만). 위의 "레인 사이 계약" 절을 보세요
 - `--lane-backend <레인 그룹>=<백엔드>[:<모델>]` — 반복할 수 있습니다. 레인 그룹은 `api`·`web`(레인의 첫 쓰기 경로)입니다. 모르는 그룹·백엔드면 시작 전에 오류를 냅니다. 쓰는 CLI는 시작 전에 각각 로그인을 확인합니다. 요약표 "레인 백엔드" 열(예 `api:claude-code web:commandcode`)과 행의 레인별 `backend`·`model`로 남습니다. `--backend`는 계획 기본(통합 세션)으로 남습니다
-  - 조율 전략(`S2`·`S3`·`S5`)에서 레인 조율 게시판(`post_note`·`read_notes`)은 `claude-code`·`codex`·`commandcode`·`opencode`·`gemini`·`openai` 모두 지원합니다. 이슈 [#428](https://github.com/dj258255/b-studio/issues/428)(E12) 전에는 `commandcode`·`opencode`·`gemini` 러너가 게시판을 실행기에 넘기지 않아 혼합 레인에서 도구 목록에 아예 오르지 않았습니다(모델이 `post_note`·`read_notes`를 0/9회 호출). 지금은 세 러너도 다른 러너와 같은 규칙으로 게시판을 받고, 지원 여부 판정은 `@jangseung/agent`의 `backendSupportsBoard` 한 곳에서만 합니다 — 지원하지 않는 백엔드로 `S2`·`S3`·`S5`를 돌리면 `assertCoordinationBackend`가 Docker·모델을 건드리기 전에 막습니다
+  - 조율 전략(`S2`·`S3`·`S5`)에서 레인 조율 게시판(`post_note`·`read_notes`)은 `claude-code`·`codex`·`commandcode`·`opencode`·`gemini`·`openai` 모두 지원합니다. 이슈 [#428](https://github.com/dj258255/jangseung/issues/428)(E12) 전에는 `commandcode`·`opencode`·`gemini` 러너가 게시판을 실행기에 넘기지 않아 혼합 레인에서 도구 목록에 아예 오르지 않았습니다(모델이 `post_note`·`read_notes`를 0/9회 호출). 지금은 세 러너도 다른 러너와 같은 규칙으로 게시판을 받고, 지원 여부 판정은 `@jangseung/agent`의 `backendSupportsBoard` 한 곳에서만 합니다 — 지원하지 않는 백엔드로 `S2`·`S3`·`S5`를 돌리면 `assertCoordinationBackend`가 Docker·모델을 건드리기 전에 막습니다
 - `--prices <json 파일>` — 모델 이름 일부 → 단가 표(아래 형식). 있으면 행의 모델별 사용량(`metrics.usageByModel`)으로 `costUsd`(모델별 합)를 계산하고, 요약표의 "API 환산 비용($)" 열에 합계/중앙값(달러)을 냅니다. 단가가 없는 모델이 하나라도 있으면 비용 대신 `costNote: "단가 없음: <모델>"`을 남깁니다. **단가 값은 코드에 적지 않고 파일로만 받습니다**
   - CLI 레인(`codex`·`commandcode`·`opencode`·`gemini`)도 `metrics.usageByModel`을 채웁니다(이슈 #428). 모델을 명시했으면(`opencode`·`gemini`는 항상, `codex`·`commandcode`는 `--model`을 줬을 때) 그 모델 이름을 키로, 계정 기본 모델이면 `<백엔드>:default`(예 `commandcode:default`)를 키로 씁니다. 이 수정 전에는 `claude-code`만 채워 혼합 레인(`--lane-backend`)의 전체 비용을 셀 수 없었습니다
 - `--concurrency N`(기본 1) — 여러 실행을 동시에 돌립니다. 아래 "동시 실행" 절을 보세요

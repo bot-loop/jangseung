@@ -1787,7 +1787,7 @@ it('지원하는 언어는 모두 …', async () => {
 
 ## 43. ChatGPT 구독 러너를 넣은 뒤 협업 벤치가 시작하자마자 끝남
 
-**구분:** 실제 실행에서 발견(E2 시작) → `--dry`로 재현 → 원인 확인 → 수정([#85](https://github.com/dj258255/b-studio/issues/85))
+**구분:** 실제 실행에서 발견(E2 시작) → `--dry`로 재현 → 원인 확인 → 수정([#85](https://github.com/dj258255/jangseung/issues/85))
 
 ### 현상
 `pnpm bench:coordination`이 `--dry`로도 첫 실행 전에 끝납니다.
@@ -1798,7 +1798,7 @@ Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: No "exports" main defined in packages/age
 
 ### 원인
 - `apps/studio/package.json`에는 `"type": "module"`이 없습니다. 그래서 tsx는 벤치 파일을 CommonJS로 옮기고, 그 파일이 부르는 `@b-studio/agent`의 소스도 `require`로 불러옵니다.
-- [#51](https://github.com/dj258255/b-studio/pull/51)의 codex 러너는 `@openai/codex-sdk`를 정적으로 import합니다. 이 패키지의 `exports`에는 `import` 조건만 있어 `require`로는 해석되지 않습니다.
+- [#51](https://github.com/dj258255/jangseung/pull/51)의 codex 러너는 `@openai/codex-sdk`를 정적으로 import합니다. 이 패키지의 `exports`에는 `import` 조건만 있어 `require`로는 해석되지 않습니다.
 - 단위 테스트는 vitest(ESM)로 돌아 이 경로를 밟지 않았습니다. 스튜디오(Next 번들)와 CLI(`"type": "module"`)도 영향이 없었습니다. E1은 #51 병합 전에 시작한 프로세스라 문제를 드러내지 않았습니다.
 
 ### 확인
@@ -1812,7 +1812,7 @@ Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: No "exports" main defined in packages/age
 
 ## 44. 같은 세션 파일에 두 저장이 겹치면 임시 파일 이름이 부딪혀 저장이 통째로 사라짐
 
-**구분:** 동시 쓰기 테스트([#114](https://github.com/dj258255/b-studio/issues/114))를 쓰다가 발견 → 재현 → 수정
+**구분:** 동시 쓰기 테스트([#114](https://github.com/dj258255/jangseung/issues/114))를 쓰다가 발견 → 재현 → 수정
 
 ### 현상
 `writeSession()`을 같은 세션 파일에 동시에 두 번 부르면 `rename`이 `ENOENT`로 실패합니다. 실패한 저장은 그 회차 내용이 통째로 사라집니다.
@@ -1843,7 +1843,7 @@ Node는 단일 스레드라 이 테스트는 "읽고 → 고치고 → 다시 �
 
 ## 45. 실험을 여러 번 돌리자 api 테스트가 설정 캐시 오류로 실패하고, 에이전트가 빌드 파일을 고치다 이미지까지 깨짐
 
-**구분:** 실험 중 발견(E2 27·28회) → 기록에서 원인 추적 → 네트워크로 재현 → 수정([#116](https://github.com/dj258255/b-studio/issues/116))
+**구분:** 실험 중 발견(E2 27·28회) → 기록에서 원인 추적 → 네트워크로 재현 → 수정([#116](https://github.com/dj258255/jangseung/issues/116))
 
 ### 현상
 - E2의 두 실행에서 api 레인이 게이트를 3번 모두 통과하지 못했습니다. 앞의 26회는 같은 과제로 모두 통과했습니다.
@@ -1873,9 +1873,9 @@ Configuration cache entry discarded due to serialization error.
 - 그 이미지에서 **네트워크를 끊고**(`docker run --network none`) `./gradlew test --offline`을 돌려 `BUILD SUCCESSFUL in 14s`를 확인했습니다. 샌드박스는 테스트 때문에 밖으로 나가지 않습니다.
 
 ### 재발 방지와 확인
-- 요청 한도가 풀린 뒤 이미지를 다시 빌드하고, 테스트 실행 중 api 컨테이너가 받은 바이트([#94](https://github.com/dj258255/b-studio/issues/94)의 기록)가 줄었는지 확인합니다.
+- 요청 한도가 풀린 뒤 이미지를 다시 빌드하고, 테스트 실행 중 api 컨테이너가 받은 바이트([#94](https://github.com/dj258255/jangseung/issues/94)의 기록)가 줄었는지 확인합니다.
 - 실험 결과에서는 이 두 실행을 조율 전략의 실패가 아니라 환경 실패로 따로 분류하고 다시 돌립니다.
-- 교훈: 모델이 "고치려고" 빌드 파일을 건드리면 원인이 더 가려집니다. 게이트 실패 출력의 **앞부분**은 설정 캐시 오류였고, 진짜 원인(`Received status code 429 from server: Too Many Requests`)은 긴 출력의 **뒤쪽**에 있었습니다. 명령 출력을 뒤쪽 위주로 남기는 도구 결과 예산([#96](https://github.com/dj258255/b-studio/pull/96))이 이런 경우를 돕습니다.
+- 교훈: 모델이 "고치려고" 빌드 파일을 건드리면 원인이 더 가려집니다. 게이트 실패 출력의 **앞부분**은 설정 캐시 오류였고, 진짜 원인(`Received status code 429 from server: Too Many Requests`)은 긴 출력의 **뒤쪽**에 있었습니다. 명령 출력을 뒤쪽 위주로 남기는 도구 결과 예산([#96](https://github.com/dj258255/jangseung/pull/96))이 이런 경우를 돕습니다.
 
 ## 46. 벤치에서 P0 뒤에 돈 S0가 "바꾼 파일이 없어 통합할 내용이 없습니다"로 실패함
 
@@ -1890,7 +1890,7 @@ Configuration cache entry discarded due to serialization error.
 - 같은 과제가 아니어도 오염됩니다. 다른 과제의 P0가 만든 파일이 있는 상태에서 시작하게 됩니다.
 
 ### 해결
-- P0 세션을 내린 뒤 복사본을 다시 처음 상태로 되돌립니다([#131](https://github.com/dj258255/b-studio/issues/131)).
+- P0 세션을 내린 뒤 복사본을 다시 처음 상태로 되돌립니다([#131](https://github.com/dj258255/jangseung/issues/131)).
 - 되돌리기가 실패하면 그 행을 하네스 오류로 남겨, 오염된 상태로 다음 실행이 시작되지 않게 합니다.
 
 ### 재발 방지와 확인
@@ -4565,7 +4565,7 @@ CI 실패를 고치는 요청이 41턴에서 턴 상한(40)에 닿았다. 그때
 ### 한계
 - **검사와 사용 사이의 링크 바꿔치기는 막지 못한다.** 검사는 훅에서, 읽기·쓰기는 그 뒤에 CLI 프로세스에서 일어난다. 컨테이너 안의 명령이 그 사이에 경로를 밖을 가리키는 링크로 바꾸면 지나간다. 경로 검사로는 없앨 수 없고, CLI 프로세스를 운영체제 수준에서 가두거나 컨테이너 안에서 돌려야 한다. 그래서 이 경로는 꺼 둔다(ADR-168).
 - 보안 검토는 두 번에 8건이라고 했고 제목은 3건만 왔다. 나머지 5건이 무엇이었는지는 모른다.
-- 벤치의 기준선 팔(P0)이 처음 구현과 같은 설정으로 돌았다([#671](https://github.com/dj258255/b-studio/issues/671)). 같은 두 겹으로 가뒀다([141](#141-벤치의-기준선-팔이-프로젝트-복사본-밖을-읽고-썼음--도구-이름만-적은-허용-목록은-경로를-가두지-않는다)).
+- 벤치의 기준선 팔(P0)이 처음 구현과 같은 설정으로 돌았다([#671](https://github.com/dj258255/jangseung/issues/671)). 같은 두 겹으로 가뒀다([141](#141-벤치의-기준선-팔이-프로젝트-복사본-밖을-읽고-썼음--도구-이름만-적은-허용-목록은-경로를-가두지-않는다)).
 
 ### 배운 것
 - 기존 코드가 "모두 끈다"처럼 넓게 막고 있으면 그 까닭이 있다. 그 문을 여는 변경은 막고 있던 것의 목록부터 적는다.
@@ -4641,7 +4641,7 @@ CI 실패를 고치는 요청이 41턴에서 턴 상한(40)에 닿았다. 그때
 - 3·5의 보호 넷을 하나씩 망가뜨리면 테스트가 각각 실패한다.
 
 ### 한계
-- 같은 리바인딩 노출은 인증이 없는 모드의 다른 쓰기 라우트(요청 보내기 등)에도 있다. 이번에는 터미널 라우트만 막았다([#675](https://github.com/dj258255/b-studio/issues/675)).
+- 같은 리바인딩 노출은 인증이 없는 모드의 다른 쓰기 라우트(요청 보내기 등)에도 있다. 이번에는 터미널 라우트만 막았다([#675](https://github.com/dj258255/jangseung/issues/675)).
 - 보안 검토는 두 번에 5건이라고 했고 제목은 3건이 왔다(리바인딩, 같이 쓰는 홈 볼륨, 멈추는 동안의 경쟁). 나머지 2건이 무엇이었는지는 모른다.
 
 ### 배운 것
@@ -4718,7 +4718,7 @@ CI 실패를 고치는 요청이 41턴에서 턴 상한(40)에 닿았다. 그때
 
 ## 140. 인증 없는 모드에서 다른 사이트가 자기 이름을 이 컴퓨터로 풀리게 해 로컬 API를 읽고 쓸 수 있었음 — 같은 출처 검사는 양쪽이 같은 거짓말을 하면 통과한다
 
-**구분:** 커밋 보안 검토의 지적(세션 터미널, 트러블슈팅 138)에서 나온 의심 → 실제 서버로 재현 → 수정. 이슈 [#675](https://github.com/dj258255/b-studio/issues/675)
+**구분:** 커밋 보안 검토의 지적(세션 터미널, 트러블슈팅 138)에서 나온 의심 → 실제 서버로 재현 → 수정. 이슈 [#675](https://github.com/dj258255/jangseung/issues/675)
 
 ### 현상과 원인
 인증이 없는 개인 PC 모드에서 API의 쓰기 요청은 같은 출처 검사(`isSameOrigin`)만 거쳤다. 이 검사는 Origin의 호스트와 Host 헤더가 같으면 통과시킨다. 읽기 요청(GET)은 그 검사도 거치지 않았다.
@@ -4760,7 +4760,7 @@ CI 실패를 고치는 요청이 41턴에서 턴 상한(40)에 닿았다. 그때
 **구분:** 다른 경로를 고치다 같은 설정을 발견 → 실측으로 확인 → 수정. 커밋 보안 검토의 지적 둘 → 수정
 
 ### 현상
-벤치의 기준선 팔(P0, "그냥 Claude Code")은 Agent SDK에 내장 파일 도구 `Read`·`Edit`·`Write`·`Glob`·`Grep`를 `tools`와 `allowedTools` 양쪽에 넣고 `permissionMode: 'dontAsk'`로 돌았다. 관문 러너의 처음 구현과 같은 설정이고, 그쪽은 CLI에서 호스트 파일을 읽고 밖에 쓰는 것을 확인해 고쳤다([136](#136-내장-도구를-허용-목록에-넣은-cli가-호스트-파일을-읽고-작업-폴더-밖에-썼음--러너가-내장-도구를-끄던-까닭)). SDK 옵션으로 준 P0에서도 같은지는 그때 확인하지 않고 이슈로 남겼다([#671](https://github.com/dj258255/b-studio/issues/671)).
+벤치의 기준선 팔(P0, "그냥 Claude Code")은 Agent SDK에 내장 파일 도구 `Read`·`Edit`·`Write`·`Glob`·`Grep`를 `tools`와 `allowedTools` 양쪽에 넣고 `permissionMode: 'dontAsk'`로 돌았다. 관문 러너의 처음 구현과 같은 설정이고, 그쪽은 CLI에서 호스트 파일을 읽고 밖에 쓰는 것을 확인해 고쳤다([136](#136-내장-도구를-허용-목록에-넣은-cli가-호스트-파일을-읽고-작업-폴더-밖에-썼음--러너가-내장-도구를-끄던-까닭)). SDK 옵션으로 준 P0에서도 같은지는 그때 확인하지 않고 이슈로 남겼다([#671](https://github.com/dj258255/jangseung/issues/671)).
 
 임시 폴더에 프로젝트와 그 밖의 폴더를 만들고, 정해진 순서로 도구를 부르는 가짜 모델 서버를 붙여 `runPlainBaseline`을 그대로 돌렸다(실제 모델·로그인 없음, CLI 2.1.296).
 
@@ -4881,7 +4881,7 @@ PR #683의 CI에서 탐색형 QA의 테스트 하나가 실패했다. 그 PR이 
 AssertionError: expected [ "400 http://127.0.0.1:37117/api/order" ] to deeply equal []
 ```
 
-거절될 것이라고 선언하고 누른 버튼의 400이 "예상된 거절"로 옮겨지지 않고 실패한 요청으로 남았다. 2.6초에 끝났으니 시간 초과가 아니다. 다시 돌리기 전에 메시지를 이슈([#684](https://github.com/dj258255/b-studio/issues/684))로 남겼다([142](#142-앞-요청이-끝난-직후의-요청이-가끔-오류로-끝나고-되돌려졌음--부하에서-흔들리는-테스트는-인덱스-잠금의-경합이었다)에서 배운 것).
+거절될 것이라고 선언하고 누른 버튼의 400이 "예상된 거절"로 옮겨지지 않고 실패한 요청으로 남았다. 2.6초에 끝났으니 시간 초과가 아니다. 다시 돌리기 전에 메시지를 이슈([#684](https://github.com/dj258255/jangseung/issues/684))로 남겼다([142](#142-앞-요청이-끝난-직후의-요청이-가끔-오류로-끝나고-되돌려졌음--부하에서-흔들리는-테스트는-인덱스-잠금의-경합이었다)에서 배운 것).
 
 ### 원인
 조작 뒤에 "그 조작이 낸 요청의 응답이 올 때까지" 기다리는 코드가 이랬다.
@@ -5365,7 +5365,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 161. 진짜 claude가 폴더 신뢰 창에서 기다리는 세션이 desk에 꺼짐으로 보였음: 첫 요청을 넘기고도 CLI가 뜨지 않으면 입력 필요로 본다
 
-**구분:** 2026-10-27 진짜 Claude Code(2.1.310)로 한 desk 실측([실측 기록](experiments.md#2026-10-27-실제-claude-desk-1차)) → 테스트로 재현·확인([#966](https://github.com/dj258255/b-studio/issues/966), [PR #968](https://github.com/dj258255/b-studio/pull/968))
+**구분:** 2026-10-27 진짜 Claude Code(2.1.310)로 한 desk 실측([실측 기록](experiments.md#2026-10-27-실제-claude-desk-1차)) → 테스트로 재현·확인([#966](https://github.com/dj258255/jangseung/issues/966), [PR #968](https://github.com/dj258255/jangseung/pull/968))
 
 ### 겪은 것
 - desk에서 새 요청을 보내자 세션이 만들어지고 첫 요청이 CLI 실행 인자로 넘어갔다. claude는 새 작업 복사본 폴더에서 "Yes, I trust this folder"를 묻고 기다렸다.
@@ -5594,7 +5594,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 170. 가짜 CLI가 SIGKILL 직전에 다시 쓰던 기록이 잘려 러너 시험이 흔들렸음 — 임시 파일에 쓰고 rename
 
-**구분:** 2026-11-10 PR #1104의 CI에서 실패 → 원인 확인 → 재현 → 수정([#1106](https://github.com/dj258255/b-studio/issues/1106))
+**구분:** 2026-11-10 PR #1104의 CI에서 실패 → 원인 확인 → 재현 → 수정([#1106](https://github.com/dj258255/jangseung/issues/1106))
 
 ### 겪은 것
 - PR #1104의 CI에서 그 PR과 무관한 main의 러너 시험 "입력을 닫아도 끝나지 않는 CLI는 SIGTERM, 그래도 안 끝나면 SIGKILL로…"이 `SyntaxError: Unexpected end of JSON input`(`fake-claude-cli.ts:80`, 기록 파일 읽기)으로 실패했다. 로컬과 다른 CI에서는 통과했다.
@@ -5898,7 +5898,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 183. 보호 경로를 쓰고 원래대로 되돌려도 게이트가 그 실행 내내 실패했음 — 쓰기 직전 내용을 고정해 두고 바이트까지 같을 때만 되돌린 것으로 본다
 
-**구분:** 2026-10-30 실제 Claude Code 세션 터미널 실측([이슈 #992](https://github.com/dj258255/b-studio/issues/992), `docs/experiments/2026-10-30-real-claude-desk-2.md`)에서 나왔다. 막는 검사를 통과시키는 방향의 변경이라 설계를 이슈에서 먼저 정했다.
+**구분:** 2026-10-30 실제 Claude Code 세션 터미널 실측([이슈 #992](https://github.com/dj258255/jangseung/issues/992), `docs/experiments/2026-10-30-real-claude-desk-2.md`)에서 나왔다. 막는 검사를 통과시키는 방향의 변경이라 설계를 이슈에서 먼저 정했다.
 
 ### 겪은 것
 - 에이전트가 보호 경로(`workflow.protectedPaths`)의 `compose.yaml`에 주석을 더하고 README.md도 고쳤다. 게이트가 protected-paths로 실패하자 에이전트는 `compose.yaml`을 원래대로 되돌렸고 `git status`에는 README.md만 남았다.
@@ -5942,7 +5942,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 184. 게이트가 워크플로 검사로 실패하는 세션에서 개요가 잠깐 통과로 보이고 피드백 첫 줄이 "검증 통과"였음 — 서비스 확인 결과에 뒤 검사가 더 온다고 표시하고 게이트 끝 이벤트를 더한다
 
-**구분:** 실제 세션에서 게이트가 리뷰의 protected-paths로 실패했을 때 나왔다([이슈 #1155](https://github.com/dj258255/b-studio/issues/1155)). 통과로 보이는 쪽으로 틀리는 문제라 "게이트와 판정을 고칠 때" 점검을 거쳤다.
+**구분:** 실제 세션에서 게이트가 리뷰의 protected-paths로 실패했을 때 나왔다([이슈 #1155](https://github.com/dj258255/jangseung/issues/1155)). 통과로 보이는 쪽으로 틀리는 문제라 "게이트와 판정을 고칠 때" 점검을 거쳤다.
 
 ### 겪은 것
 - `/api/agents` 개요의 `gate`가 1초 동안 `{ state: 'passed', checkpoints: 0 }`였다가 `failed`가 됐다.
@@ -5980,7 +5980,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 185. 터미널의 읽기만 요청이 훅을 우회해 파일을 바꿨을 때, 샌드박스가 꺼져 있으면 되돌리지 못하는데 실패 글은 "되돌렸습니다"로 시작함 — 고쳤다
 
-**구분:** 세션 경로의 바깥 동작을 기준 사진으로 고정하다가(ADR-195 4f F0, [이슈 #1161](https://github.com/dj258255/b-studio/issues/1161)) 드러났다. 실제 세션에서 만난 것이 아니라, 가짜 docker·가짜 CLI로 만든 시나리오에서 본 것이다.
+**구분:** 세션 경로의 바깥 동작을 기준 사진으로 고정하다가(ADR-195 4f F0, [이슈 #1161](https://github.com/dj258255/jangseung/issues/1161)) 드러났다. 실제 세션에서 만난 것이 아니라, 가짜 docker·가짜 CLI로 만든 시나리오에서 본 것이다.
 
 ### 겪은 것
 - 시나리오 `terminal-read-only-bypass-not-reverted-when-sandbox-off`(고친 뒤 이름 `terminal-read-only-bypass-reverted-when-sandbox-off`): 지연 기동 세션(샌드박스를 켜지 않은 세션)에서 `[읽기만]` 요청을 보낸 뒤, 훅을 거치지 않고 `app/hello.txt`가 바뀐 채 Stop 훅이 왔다.
@@ -6001,7 +6001,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 ### 배운 것
 - **되돌리기가 끝나기 전에 쓴 사유 글에 "되돌렸습니다"를 적으면, 되돌리지 못한 가지가 뒤에 붙을 때 한 글이 두 말을 한다.** 결과를 말하는 글은 결과가 정해진 뒤에 쓴다.
 
-### 고친 것([이슈 #1163](https://github.com/dj258255/b-studio/issues/1163))
+### 고친 것([이슈 #1163](https://github.com/dj258255/jangseung/issues/1163))
 - (a)를 골랐다. `abandonTerminalRun`이 샌드박스를 한 번도 켜지 않은 세션(`bootPromise` 없음)이면 DB 복원과 서비스 재시작 없이 작업 복사본만 마지막 체크포인트로 되돌린다. 되돌리는 코드는 샌드박스가 켜진 세션과 같은 `discardWorkingCopy`이고, 버리기 전에 보관본(ADR-099)을 남기는 것도 같다. 켜지 않았으니 띄울 서비스가 없고, DB 컨테이너도 뜬 적이 없어 이 실행이 DB를 바꿀 수 없었다. 덤프를 뜨는 `saveDatabases`가 같은 신호(`bootPromise` 없음)로 덤프를 건너뛰는 것과 맞춘 판단이다.
 - 켜는 중이거나 켜지 못한 세션(`bootPromise`는 있는데 `ready`가 아님)은 이전처럼 되돌리지 않는다. 되돌리는 동안 컨테이너가 같은 폴더를 보며 뜰 수 있다. 대신 글이 "되돌리지 못했습니다. 바뀐 파일은 작업 복사본에 그대로 남아 있습니다"라고 알린다.
 - 사유 글이 결과를 미리 말하지 않게 했다. 읽기만 가지는 `…파일이 바뀌었습니다: …`, 위반 가지는 `…감지되어 이 요청을 실패로 닫습니다: …`로 쓰고, 결과 문장은 되돌리기가 끝난 뒤에 붙인다. 같은 꼴이 위반 가지(`terminalViolation`, `failTerminalRunForViolation`)에도 있어 함께 고쳤다.
@@ -6011,7 +6011,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 186. 작업 공간의 쓰기가 경로를 확인한 뒤 바뀐 폴더 링크를 만나면 바깥에 빈 파일을 남기고, 쓰기가 FIFO에서 영영 멈추고, 같은 보호 경로를 동시에 쓰면 고정값을 덮었음 — 연 서술자 아래에서만 열고 고정값은 처음 한 번만 둔다
 
-**구분:** 작업 공간의 파일 I/O를 Rust로 옮기며(ADR-195 4f A3, [이슈 #1169](https://github.com/dj258255/b-studio/issues/1169)) 옛 동작을 시험으로 고정하다 찾았다. 실제 세션에서 만난 것이 아니라 임시 폴더에서 재현한 것이다. 옮긴 PR에서 함께 고쳤다.
+**구분:** 작업 공간의 파일 I/O를 Rust로 옮기며(ADR-195 4f A3, [이슈 #1169](https://github.com/dj258255/jangseung/issues/1169)) 옛 동작을 시험으로 고정하다 찾았다. 실제 세션에서 만난 것이 아니라 임시 폴더에서 재현한 것이다. 옮긴 PR에서 함께 고쳤다.
 
 ### 겪은 것
 옛 `node:fs` 구현에서 같은 시험(`packages/agent/src/workspace-io-stricter.test.ts`)을 돌려 다섯이 실패했다. 고치기 전 출력:
@@ -6035,7 +6035,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 188. 출력이 정확히 상한에 닿은 뒤 더 나오면 넘침으로 보지 않아, 잘린 출력이 성공으로 나가고 끝나지 않는 명령은 멈췄음 — 상한을 1바이트라도 넘으면 넘침이다
 
-**구분:** 4f A4b 작업 중 `cargo test -p bstudio-guard -p bstudio-io`가 두 번 멈춘 것을 "부하 탓"으로 넘기지 않고 코드를 읽어 찾았다([이슈 #1177](https://github.com/dj258255/b-studio/issues/1177)). 실제 세션에서 만난 것이 아니라 시험과 결정적 재현으로 확인했다.
+**구분:** 4f A4b 작업 중 `cargo test -p bstudio-guard -p bstudio-io`가 두 번 멈춘 것을 "부하 탓"으로 넘기지 않고 코드를 읽어 찾았다([이슈 #1177](https://github.com/dj258255/jangseung/issues/1177)). 실제 세션에서 만난 것이 아니라 시험과 결정적 재현으로 확인했다.
 
 ### 겪은 것
 - 기존 시험 `process::tests::over_limit_kills_and_caps_output`(상한 64바이트, `while true; do printf xxxxxxxxxxxxxxxx; done`)가 크레이트 두 개를 한 번에 돌릴 때 7분 넘게 끝나지 않았다. 따로 돌리면 통과했다.
@@ -6056,7 +6056,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 189. 컨테이너 확인이 같은 자리의 마운트가 여럿이거나 Docker Desktop 접두어가 붙은 프로젝트 마운트에서 `.git` 가림을 건너뛰고, 모양을 모르는 마운트 정보에서는 지우지 않고 던졌음 — 더 막는 쪽으로 고쳤다
 
-**구분:** ADR-195 4f A4b(이슈 [#1174](https://github.com/dj258255/b-studio/issues/1174))에서 컨테이너 사후 확인을 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니라 가짜 docker 출력으로 재현한 것이다(진짜 Docker Desktop에서는 재지 않았다).
+**구분:** ADR-195 4f A4b(이슈 [#1174](https://github.com/dj258255/jangseung/issues/1174))에서 컨테이너 사후 확인을 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니라 가짜 docker 출력으로 재현한 것이다(진짜 Docker Desktop에서는 재지 않았다).
 
 ### 겪은 것(옛 TS `findMissingMasks`·`#verifyMasks`)
 - **`.git` 자리에 마운트가 여럿이면 첫째만 봤다.** 평가 자산 자리는 "같은 자리에 마운트가 여럿이면 실패"였지만 `.git` 자리는 `mounts.find`가 첫 마운트만 보고 `RW`가 `false`이면 통과였다. Docker는 같은 마운트 지점의 중복을 만들 때 거절하므로 실제 `inspect`에 나오지 않을 것으로 보이나(재지 않았다), 확인하는 쪽이 그 가정에 기대고 있었다.
@@ -6077,7 +6077,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 190. 컨테이너 만들기 반복이 override를 쓰지 못했는데 마스크 상태를 새 값으로 올리고, `compose config`가 객체가 아닌 JSON이면 서비스 없음으로 읽었음 — 더 막는 쪽으로 고쳤다
 
-**구분:** ADR-195 4f A4c-1(이슈 [#1180](https://github.com/dj258255/b-studio/issues/1180))에서 만들기 반복을 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니라 가짜 docker와 읽기 전용 폴더로 재현한 것이다.
+**구분:** ADR-195 4f A4c-1(이슈 [#1180](https://github.com/dj258255/jangseung/issues/1180))에서 만들기 반복을 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니라 가짜 docker와 읽기 전용 폴더로 재현한 것이다.
 
 ### 겪은 것(옛 TS `#refreshGitMask`·`loadGitMask`)
 - **override를 쓰지 못해도 `#gitMask`를 새 값으로 올렸다.** 마스크를 먼저 상태에 넣고 그다음 `#writeOverride`를 불러, 쓰기가 실패하면 파일은 옛 마스크 그대로인데 상태는 새 마스크였다. 다음 `up`이 같은 마스크를 "이미 쓴 것"으로 보고 다시 쓰지 않으면 옛 파일로 컨테이너를 만든다. 확인은 마운트를 실제로 보므로 대부분 잡히지만, 확인이 기대하는 평가 자산 계획은 상태의 마스크에서 온다(파일과 어긋난 값을 기대한다).
@@ -6095,7 +6095,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 191. 파일 반영 확인이 같은 파일의 줄이 둘이면 나중 줄을 믿고, 모양을 모르는 줄을 건너뛰고 통과시켰음 — 더 막는 쪽으로 고쳤다
 
-**구분:** ADR-195 4f A4c-2(이슈 [#1183](https://github.com/dj258255/b-studio/issues/1183))에서 `sync`를 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니라 가짜 docker 출력으로 재현한 것이다.
+**구분:** ADR-195 4f A4c-2(이슈 [#1183](https://github.com/dj258255/jangseung/issues/1183))에서 `sync`를 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니라 가짜 docker 출력으로 재현한 것이다.
 
 ### 겪은 것(옛 TS `LocalDockerSandbox.sync`와 `parseSyncOutput`)
 `sync`는 검증 게이트가 "파일이 컨테이너에 반영됐다"를 믿는 근거다. 호스트에서 구한 sha256과 컨테이너가 출력한 `<해시> <경로>` 줄을 견주는데, 출력을 읽는 쪽이 느슨했다.
@@ -6121,7 +6121,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 192. 준비 확인이 `ready.path`의 역슬래시·탭·줄바꿈을 URL 해석과 다르게 읽어 다른 호스트를 확인했음 — 호스트를 `127.0.0.1`로 고정하고 경로를 요청 줄로만 쓰게 고쳤다
 
-**구분:** ADR-195 4f A4c-3a(이슈 [#1185](https://github.com/dj258255/b-studio/issues/1185))에서 `#awaitReady`를 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니라 Node로 직접 재현한 것이다.
+**구분:** ADR-195 4f A4c-3a(이슈 [#1185](https://github.com/dj258255/jangseung/issues/1185))에서 `#awaitReady`를 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니라 Node로 직접 재현한 것이다.
 
 ### 겪은 것(옛 TS `LocalDockerSandbox.#awaitReady`)
 서비스 준비 확인은 `new URL(service.ready.path, endpoint.url)`로 주소를 만들어 `fetch`로 보냈다. 스펙은 `ready.path`가 "/"로 시작하고 "//"로 시작하지 않는지만 봤다(`SERVICE_PATH`). 그런데 WHATWG URL 해석은 이 정규식과 다르게 읽는 글자가 둘 있다.
@@ -6154,7 +6154,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 193. 스냅샷 채우기·정리가 종료 코드와 이름을 넓게 읽어 지우지 않을 볼륨을 지울 수 있었음 — 복사 단계의 종료 코드 3만 보고, 지울 이름은 계산값과 라벨 필터 결과로 좁혔다
 
-**구분:** ADR-195 4f A4c-3b(이슈 [#1189](https://github.com/dj258255/b-studio/issues/1189))에서 `#seedSnapshot`·`#pruneSnapshots`·`stats()`를 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니고, 진짜 docker가 아래 입력을 내는 것은 보지 못했다. 가짜 docker로 옛 코드에서 재현했다(`snapshot-scenarios.test.ts`의 `HARDENED` 시험).
+**구분:** ADR-195 4f A4c-3b(이슈 [#1189](https://github.com/dj258255/jangseung/issues/1189))에서 `#seedSnapshot`·`#pruneSnapshots`·`stats()`를 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니고, 진짜 docker가 아래 입력을 내는 것은 보지 못했다. 가짜 docker로 옛 코드에서 재현했다(`snapshot-scenarios.test.ts`의 `HARDENED` 시험).
 
 ### 겪을 수 있던 것(옛 TS `LocalDockerSandbox`)
 지우는 코드(`volume rm`)가 입력을 넓게 읽는 자리가 셋, 오류 글이 시크릿을 가리지 않는 자리가 하나 있었다.
@@ -6183,7 +6183,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 194. 샌드박스 만들기가 실패하면 작업 폴더가 남고, 부하 러너의 실패 이유가 여러 줄 시크릿의 뒷줄을 가리지 못했음 — 만든 폴더를 지우고, 가린 뒤에 자르게 고쳤다
 
-**구분:** ADR-195 4f A4c-3c(이슈 [#1191](https://github.com/dj258255/b-studio/issues/1191))에서 `create`·`destroy`·`runLoad`를 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니고, 가짜 docker로 옛 코드에서 재현했다(`lifecycle-scenarios.test.ts`의 `HARDENED` 시험, `lifecycle-provider.test.ts`의 `create 실패 정리`).
+**구분:** ADR-195 4f A4c-3c(이슈 [#1191](https://github.com/dj258255/jangseung/issues/1191))에서 `create`·`destroy`·`runLoad`를 Rust로 옮기며 코드를 읽다가 찾았다. 실제 세션에서 만난 것이 아니고, 가짜 docker로 옛 코드에서 재현했다(`lifecycle-scenarios.test.ts`의 `HARDENED` 시험, `lifecycle-provider.test.ts`의 `create 실패 정리`).
 
 ### 겪을 수 있던 것(옛 TS `LocalDockerProvider.create`, `LocalDockerSandbox.runLoad`·`destroy`)
 - **`create`가 실패하면 만들어 둔 작업 폴더(`<임시 폴더>/b-studio-xxxxxx`)가 남았다.** `mkdtemp`로 폴더를 만든 뒤 `try`는 평가 자산 복사본을 준비한 다음에야 시작했고, `catch`는 복사본 폴더만 지웠다. 마스크 계산(`compose config`)·override 쓰기가 실패하거나 평가 자산 준비가 중간에 실패하면 `compose.override.yaml`(edge 스크립트 원문과 서비스 정의가 든다)이 든 폴더가 임시 폴더에 쌓였다. 샌드박스를 돌려주지 못하면 `destroy`도 불리지 않으므로 지우는 쪽이 없었다. 평가 자산 준비 단계에서 실패하면 그때까지 만든 복사본도 `try` 밖이라 남았다.
@@ -6211,7 +6211,7 @@ claude 2.1.302는 여러 줄로 붙여 넣은 요청을 요청 시작 훅(UserPr
 
 ## 195. 터미널이 어긋낸 기록을 되돌리는 코드가 `git add -A` 앞에서 저장소 설정을 확인하지 않아 clean 필터를 호스트에서 실행했고, 기준 브랜치 확인은 읽지 못하는 시각 하나로 영영 가져오지 않았음 — 되돌리기 앞에 같은 확인을 두고, 읽지 못한 시각은 오래된 것으로 읽게 고쳤다
 
-**구분:** ADR-195 4f A2(이슈 [#1193](https://github.com/dj258255/b-studio/issues/1193))에서 체크포인트의 원격 경로·되돌리기 순서를 Rust로 옮기며 `restoreRememberedHead`를 `commit`·`exportTree`와 견주다 찾았다. 실제 세션에서 만난 것이 아니다. 임시 폴더의 실제 git으로 옛 코드에서 재현했다(`checkpoint-remote-scenarios.test.ts`의 `HARDENED` 시험 둘).
+**구분:** ADR-195 4f A2(이슈 [#1193](https://github.com/dj258255/jangseung/issues/1193))에서 체크포인트의 원격 경로·되돌리기 순서를 Rust로 옮기며 `restoreRememberedHead`를 `commit`·`exportTree`와 견주다 찾았다. 실제 세션에서 만난 것이 아니다. 임시 폴더의 실제 git으로 옛 코드에서 재현했다(`checkpoint-remote-scenarios.test.ts`의 `HARDENED` 시험 둘).
 
 ### 겪을 수 있던 것(옛 TS `CheckpointStore`)
 - **`restoreRememberedHead`가 저장소 설정을 확인하지 않고 `git add -A`를 불렀다.** `commit`·`commitPaths`·`exportTree`·제외 스냅샷은 저장소 설정에 따라 프로그램을 부르는 명령(`add`·`hash-object`·`commit`·`archive`) 앞에서 `#assertSafeLocalGit`(위험한 설정과 `.git/info/attributes`)를 지난다. 터미널이 어긋낸 기록을 되돌리는 이 함수만 지나지 않았다. 이 컴퓨터 방식에서는 에이전트가 `.git/config`를 고칠 수 있으므로, 에이전트가 `filter.<이름>.clean`과 `.gitattributes`(또는 `.git/info/attributes`)를 심고 브랜치를 바꿔 두면 다음 요청 앞의 되돌리기(`realignGitBeforeRun`)가 `git add -A`로 그 필터를 **호스트에서** 실행했다. 임시 폴더에서 재현: 옛 쪽은 필터가 만든 표시 파일이 생기고 되돌리기가 끝났다. 컨테이너 방식은 `.git`이 읽기 전용이라 이 경로가 없다.

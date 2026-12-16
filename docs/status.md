@@ -77,18 +77,18 @@ jangseung이 **지원한다고 말하는 범위**는 좁습니다: 한 세션에
 
 | 단계 | 기간 | 산출물 |
 |---|---|---|
-| 런타임 코어·샌드박스 | 09-10 | pnpm 워크스페이스, `studio.yaml` 스키마, 로컬 Docker 샌드박스, Next.js·Spring Boot·FastAPI 템플릿, `studio up` 명령 (PR 없이 커밋, [c733cc8](https://github.com/dj258255/b-studio/commit/c733cc8) ~ [4499334](https://github.com/dj258255/b-studio/commit/4499334)) |
-| 에이전트 루프·검증 게이트 | 09-10 ~ 09-11 | 샌드박스 파일 반영 확인, 로컬 로그인 계정으로 에이전트 실행, 세션 브랜치로 PR을 올리는 흐름 (PR [#3](https://github.com/dj258255/b-studio/pull/3), [#4](https://github.com/dj258255/b-studio/pull/4)) |
-| 체크포인트 | 09-10 ~ 09-11 | 검증을 통과한 변경만 Git 커밋으로 남기고 실패·취소는 되돌리는 체크포인트, 같은 시점의 PostgreSQL 덤프를 함께 남기는 DB 브랜치 (PR [#2](https://github.com/dj258255/b-studio/pull/2), [#6](https://github.com/dj258255/b-studio/pull/6)) |
-| 정책·격리 | 09-11 ~ 09-12 | 자원 한도, 네트워크 격리와 edge 프록시, 시크릿 주입·가림, 사내 API 정책 프록시, gVisor·Kubernetes 제공자, 자유 텍스트 속 개인정보 마스킹, egress 경로·메서드 규칙 (PR [#7](https://github.com/dj258255/b-studio/pull/7)~[#12](https://github.com/dj258255/b-studio/pull/12), [#35](https://github.com/dj258255/b-studio/pull/35), [#36](https://github.com/dj258255/b-studio/pull/36), [#38](https://github.com/dj258255/b-studio/pull/38)) |
-| 배포 | 09-11 ~ 09-12 | 운영 이미지 빌드와 무중단 배포, 체크포인트를 운영에 올리는 배포 탭, PR CI와 스튜디오 컨테이너 이미지 (PR [#27](https://github.com/dj258255/b-studio/pull/27), [#28](https://github.com/dj258255/b-studio/pull/28), [#29](https://github.com/dj258255/b-studio/pull/29)) — 운영 배포는 지금은 지움(ADR-221) |
+| 런타임 코어·샌드박스 | 09-10 | pnpm 워크스페이스, `studio.yaml` 스키마, 로컬 Docker 샌드박스, Next.js·Spring Boot·FastAPI 템플릿, `studio up` 명령 (PR 없이 커밋, [c733cc8](https://github.com/dj258255/jangseung/commit/c733cc8) ~ [4499334](https://github.com/dj258255/jangseung/commit/4499334)) |
+| 에이전트 루프·검증 게이트 | 09-10 ~ 09-11 | 샌드박스 파일 반영 확인, 로컬 로그인 계정으로 에이전트 실행, 세션 브랜치로 PR을 올리는 흐름 (PR [#3](https://github.com/dj258255/jangseung/pull/3), [#4](https://github.com/dj258255/jangseung/pull/4)) |
+| 체크포인트 | 09-10 ~ 09-11 | 검증을 통과한 변경만 Git 커밋으로 남기고 실패·취소는 되돌리는 체크포인트, 같은 시점의 PostgreSQL 덤프를 함께 남기는 DB 브랜치 (PR [#2](https://github.com/dj258255/jangseung/pull/2), [#6](https://github.com/dj258255/jangseung/pull/6)) |
+| 정책·격리 | 09-11 ~ 09-12 | 자원 한도, 네트워크 격리와 edge 프록시, 시크릿 주입·가림, 사내 API 정책 프록시, gVisor·Kubernetes 제공자, 자유 텍스트 속 개인정보 마스킹, egress 경로·메서드 규칙 (PR [#7](https://github.com/dj258255/jangseung/pull/7)~[#12](https://github.com/dj258255/jangseung/pull/12), [#35](https://github.com/dj258255/jangseung/pull/35), [#36](https://github.com/dj258255/jangseung/pull/36), [#38](https://github.com/dj258255/jangseung/pull/38)) |
+| 배포 | 09-11 ~ 09-12 | 운영 이미지 빌드와 무중단 배포, 체크포인트를 운영에 올리는 배포 탭, PR CI와 스튜디오 컨테이너 이미지 (PR [#27](https://github.com/dj258255/jangseung/pull/27), [#28](https://github.com/dj258255/jangseung/pull/28), [#29](https://github.com/dj258255/jangseung/pull/29)) — 운영 배포는 지금은 지움(ADR-221) |
 | 멀티 모델·Fleet | 09-13 | 여러 모델을 같은 도구 계약으로 묶는 라우터, 같은 요청을 독립 브랜치와 샌드박스에서 병렬로 돌리는 Agent Fleet |
 | 작업 분해·워크플로 강제 | 09-15 ~ 09-16 | 도구 호출 전 실행 정책 적용, 검증 게이트의 워크플로 단계 강제와 배포 차단, 헤드리스 브라우저 화면 확인, 작업을 레인으로 나눠 병렬 실행하고 사람이 계획을 승인한 뒤 통합 결과를 같은 게이트로 재검증 |
 
 - 이슈와 PR로 남긴 정도는 시기마다 달랐습니다.
   - → 09-10부터 09-12까지는 PR 38개가 병합돼 커밋과 PR이 거의 1대1로 붙었습니다.
   - → 09-13 이후 멀티 모델 라우터, Agent Fleet, 워크플로 강제, 작업 분해 같은 기능은 PR 없이 main에 바로 커밋했습니다.
-  - → 화면 문법 정리 작업은 이슈 [#39](https://github.com/dj258255/b-studio/issues/39)와 PR [#40](https://github.com/dj258255/b-studio/pull/40)으로 2026-09-24에 병합됐습니다.
+  - → 화면 문법 정리 작업은 이슈 [#39](https://github.com/dj258255/jangseung/issues/39)와 PR [#40](https://github.com/dj258255/jangseung/pull/40)으로 2026-09-24에 병합됐습니다.
 
 설계 판단은 [ADR](decisions.md)에 적었습니다. 이 절을 처음 쓸 때 77개였고 2026-11-15 기준 201개입니다(`grep -c "^## ADR-" docs/decisions.md`).
 
