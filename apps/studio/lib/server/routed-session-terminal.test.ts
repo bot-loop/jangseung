@@ -14,6 +14,8 @@ const fake = vi.hoisted(() => ({
   designError: undefined as string | undefined,
   /** 확인 선언 변경 허용을 켠 세션(#916) */
   armed: [] as string[],
+  /** 세션마다 지금 켜져 있는 확인 선언 변경 허용 표시(#1848). 끄기도 적는다 */
+  flags: {} as Record<string, boolean>,
 }));
 
 vi.mock('./sessions', async () => {
@@ -28,9 +30,10 @@ vi.mock('./sessions', async () => {
       fake.created.push({ projectId, options });
       return { id: `s${fake.created.length}`, projectId, backend: options.backend };
     },
-    setTerminalCheckChanges: (id: string) => {
-      fake.armed.push(id);
-      return true;
+    setTerminalCheckChanges: (id: string, allow: boolean) => {
+      if (allow) fake.armed.push(id);
+      fake.flags[id] = allow;
+      return allow;
     },
   };
 });
@@ -49,7 +52,7 @@ import { startRoutedSession, type RoutedTerminalDeps } from './routed-session';
  * 가짜 터미널. open이 받은 첫 요청을 기록하고, 받는다고 한 백엔드면 쓴 것으로 돌려준다. 실행 시작(run_started)은 startAfter ms 뒤에 보낸다
  * (주지 않으면 보내지 않는다). driver에 키 입력 자리가 없다: 첫 요청은 CLI 실행 인자로만 간다
  */
-function terminal(options: { startAfter?: number; mode?: 'host' | 'container'; allowed?: boolean; accepts?: boolean } = {}) {
+function terminal(options: { startAfter?: number; mode?: 'host' | 'container'; allowed?: boolean; accepts?: boolean; openFails?: string } = {}) {
   const opened: Array<{ id: string; initialPrompt?: string }> = [];
   const listeners = new Map<string, (event: StudioEvent) => void>();
   const deps: Partial<RoutedTerminalDeps> = {
@@ -58,6 +61,7 @@ function terminal(options: { startAfter?: number; mode?: 'host' | 'container'; a
     driver: {
       open: async (id, initialPrompt) => {
         opened.push({ id, ...(initialPrompt !== undefined ? { initialPrompt } : {}) });
+        if (options.openFails) throw new Error(options.openFails);
         if (options.startAfter !== undefined) setTimeout(() => listeners.get(id)?.({ type: 'run_started', runId: 'run-t', via: 'terminal', request: 'x' } as unknown as StudioEvent), options.startAfter);
         return { initialPromptUsed: options.accepts ?? true };
       },
@@ -85,6 +89,7 @@ beforeEach(async () => {
   fake.created = [];
   fake.designError = undefined;
   fake.armed = [];
+  fake.flags = {};
 });
 
 afterEach(() => {
@@ -123,6 +128,42 @@ describe('startRoutedSession — 터미널로(#836)', () => {
     // 질문(읽기만)은 게이트를 돌리지 않으므로 켜지 않는다
     await startRoutedSession({ ...base, intent: 'ask', request: '선언이 뭐야?', allowCheckChanges: true }, terminal({ startAfter: 2 }).deps);
     expect(fake.armed).toEqual(['s1']);
+  });
+
+  describe('#1848: 만들기에서 세운 허용은 첫 요청을 넘겼는데 상한 안에 시작되지 않은 때만 남긴다', () => {
+    const armed = { ...base, request: '테스트 선언을 바꿔 줘', allowCheckChanges: true };
+
+    it('터미널을 열지 못하면 지운다', async () => {
+      const result = await startRoutedSession(armed, terminal({ openFails: '터미널을 띄우지 못했습니다' }).deps);
+      expect(result.sendError).toContain('터미널을 띄우지 못했습니다');
+      expect(fake.armed).toEqual(['s1']);
+      expect(fake.flags.s1).toBe(false);
+    });
+
+    it('첫 요청을 넘기지 못하면(이미 열려 있던 터미널) 지운다: 사람이 그 터미널에 직접 넣는 다른 요청이 가져가지 않게', async () => {
+      const result = await startRoutedSession(armed, terminal({ accepts: false }).deps);
+      expect(result.terminal).toMatchObject({ opened: true, pasted: false });
+      expect(fake.flags.s1).toBe(false);
+    });
+
+    it('실행이 시작되면 지운다(읽기만으로 시작해 가져가지 않은 때도)', async () => {
+      // 가짜 세션 모듈은 표시를 가져가지 않는다: 첫 요청이 읽기만으로 판정돼 시작된 실행과 같다
+      const result = await startRoutedSession(armed, terminal({ startAfter: 2 }).deps);
+      expect(result.terminal).toMatchObject({ opened: true, pasted: true });
+      expect(result.terminal?.pasteError).toBeUndefined();
+      expect(fake.flags.s1).toBe(false);
+    });
+
+    it('넘겼는데 상한 안에 시작되지 않으면 남긴다: CLI가 묻는 창에 답한 뒤 이어지는 첫 요청이 가져간다', async () => {
+      const result = await startRoutedSession(armed, terminal().deps);
+      expect(result.terminal).toMatchObject({ opened: true, pasted: true, pasteError: expect.stringContaining('시작되지 않았습니다') });
+      expect(fake.flags.s1).toBe(true);
+    });
+
+    it('허용을 싣지 않은 만들기는 표시를 건드리지 않는다', async () => {
+      await startRoutedSession({ ...base, request: '주문 화면을 고쳐 줘' }, terminal({ accepts: false }).deps);
+      expect(fake.flags).toEqual({});
+    });
   });
 
   it('질문은 읽기만 표시를 붙인 글을 넘긴다', async () => {

@@ -7040,12 +7040,12 @@ async function beginTerminalRun(
     const stallMs = terminalStallMs();
     const stallNudgeMax = terminalStallNudgeMax();
     // 켜 둔 확인 선언 변경 허용은 사람의 요청이 연 만들기 실행 하나가 가져간다. 읽기만은 게이트를 돌리지 않으므로 남겨 두고, 도구 호출이 연 실행은 가져가지 않는다(ADR-164, ADR-211)
-    // 허용은 여기서 가져가기만 하고 지우지 않는다: 실행이 열린 뒤에 지운다(N2, ADR-215). 열기 전에 지우면 세션이 멈춰 열지 못할 때 허용이 쓰이지 않은 채 사라진다
-    const allowCheckChanges = takesCheckChanges(fromPrompt, readOnly, session.snapshot.allowCheckChangesNext === true);
+    // 여기서 읽은 값은 "가져갈 실행인가"에만 쓴다. 가져가는 값은 기다림(지문·감시 위반)이 끝난 뒤 실행을 붙이는 동기 구간에서 다시 읽는다(#1848):
+    // 기다리는 사이 사람이 끈 허용은 가져가지 않고, 기다리는 사이 새로 켠 허용은 다음 요청에 남긴다
+    const takesAllow = takesCheckChanges(fromPrompt, readOnly, session.snapshot.allowCheckChangesNext === true);
     const terminal: TerminalRunState = {
       request,
       readOnly,
-      ...(allowCheckChanges ? { allowCheckChanges: true } : {}),
       // 읽기만 실행이 열리는 순간의 작업 복사본 지문을 지금 잡아 둔다. 끝날 때 다시 잡아 이 실행이 파일을 바꿨는지 가린다
       // (사람이 미리 고쳐 둔 파일은 양쪽 지문에 모두 들어가 오탐하지 않는다)
       ...(readOnly ? { readOnlyFingerprint: await session.checkpoints.pendingFingerprint() } : {}),
@@ -7072,6 +7072,12 @@ async function beginTerminalRun(
     const live = await liveWatchViolation(session.snapshot.id);
     // 지문을 기다리는 사이 세션이 멈췄으면(멈추기가 점유를 비웠다) 열지 않는다
     if (!session.life.claims.holds(ticket)) return { busy: '[jangseung] 세션이 중지되어 요청을 시작하지 않았습니다.' };
+    // 여기부터 실행을 붙이기까지 기다림이 없다. 켜 둔 허용을 지금 다시 읽어 가져가고 지운다(#1848). 지우는 것은 실행이 열리는 이 구간이다(N2, ADR-215):
+    // 열기 전에(위의 기다림 앞에서) 지우면 세션이 멈춰 열지 못할 때 허용이 쓰이지 않은 채 사라진다
+    if (takesAllow) {
+      if (session.snapshot.allowCheckChangesNext === true) terminal.allowCheckChanges = true;
+      session.snapshot.allowCheckChangesNext = undefined;
+    }
     const run: ActiveRun & { terminal: TerminalRunState } = {
       id,
       ticket,
@@ -7088,8 +7094,6 @@ async function beginTerminalRun(
       terminal.violation = live;
       emit(session, { type: 'agent', runId: run.id, event: { type: 'warning', message: `[jangseung] 검증을 우회할 수 있는 일이 계속되고 있습니다: ${live}` } });
     }
-    // 실행이 열렸다. 켜 둔 허용은 이 실행이 가져갔다(다음 요청 하나)
-    if (allowCheckChanges) session.snapshot.allowCheckChangesNext = undefined;
     session.runsStarted = (session.runsStarted ?? 0) + 1;
     mirrorBusy(session);
     // 터미널에서 도는 CLI로 남긴다(#821, #825). 세션의 백엔드가 아니라 실제로 띄운 CLI다

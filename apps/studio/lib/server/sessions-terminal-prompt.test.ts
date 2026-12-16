@@ -96,6 +96,7 @@ vi.mock('./session-terminal', () => ({
   terminalPause: () => undefined,
 }));
 
+import { registerWatch, unregisterWatch } from './session-terminal-watch';
 import { createSession, getSnapshot, openTerminalRunId, sessionTerminalTarget, setTerminalCheckChanges, stopSession, subscribe, terminalGatewayHandlersForTest } from './sessions';
 
 const saved = { mode: process.env.JANGSEUNG_MODE, auth: process.env.JANGSEUNG_AUTH, sessions: process.env.JANGSEUNG_SESSIONS_DIR, experimental: process.env.JANGSEUNG_EXPERIMENTAL, usage: process.env.JANGSEUNG_USAGE_DIR };
@@ -393,5 +394,79 @@ describe('P3: 확인 선언 변경 허용은 사람의 요청이 연 실행만 �
     setTerminalCheckChanges(session.id, true);
     await session.gateway.prompt({ prompt: '[읽기만] 설명해줘' });
     expect(getSnapshot(session.id)!.allowCheckChangesNext).toBe(true);
+  }, 30_000);
+});
+
+describe('#1848: 허용은 실행을 붙이는 순간 다시 읽는다(실행을 여는 중의 기다림 사이에 바뀐 값)', () => {
+  /** 실행을 여는 중의 기다림(감시 위반 다시 검사)을 붙잡는 감시. 살아 있는 위반이 있다고 답한 뒤 다시 검사가 풀리면 없어진다(실행에 위반을 적지 않는다) */
+  function heldWatch(sessionId: string) {
+    let release: () => void = () => {};
+    const hold = new Promise<void>((resolve) => (release = resolve));
+    let live = ['훅 없이 뜬 CLI'];
+    const state = { rechecking: false };
+    const control = {
+      view: () => ({ live, problems: [] }),
+      recheck: async () => {
+        state.rechecking = true;
+        await hold;
+        live = [];
+      },
+    };
+    registerWatch(sessionId, control);
+    return { state, release: () => release(), done: () => unregisterWatch(control) };
+  }
+
+  it('기다리는 사이 사람이 끈 허용은 그 실행이 가져가지 않는다', async () => {
+    const session = await open();
+    expect(setTerminalCheckChanges(session.id, true)).toBe(true);
+    const watch = heldWatch(session.id);
+    try {
+      const waiting = session.gateway.prompt({ prompt: '확인 선언을 고쳐줘' });
+      await until('감시 다시 검사', () => watch.state.rechecking);
+      // 실행이 허용을 읽은 뒤, 붙이기 전이다. 사람이 허용을 끈다
+      expect(setTerminalCheckChanges(session.id, false)).toBe(false);
+      watch.release();
+      const answer = await waiting;
+      expect(answer.blocked).toBeUndefined();
+      expect(openTerminalRunId(session.id)).toBeDefined();
+      // 끈 허용을 가져가지 않았다: CLI에 허용을 알리지 않고, 표시도 꺼진 채다
+      expect(answer.note ?? '').not.toContain('확인 선언 변경 허용');
+      expect(getSnapshot(session.id)!.allowCheckChangesNext).toBeUndefined();
+    } finally {
+      watch.done();
+    }
+  }, 30_000);
+
+  it('기다리는 사이 새로 켠 허용은 이 실행이 가져가지 않고 다음 요청에 남긴다', async () => {
+    const session = await open();
+    const watch = heldWatch(session.id);
+    try {
+      const waiting = session.gateway.prompt({ prompt: '확인 선언을 고쳐줘' });
+      await until('감시 다시 검사', () => watch.state.rechecking);
+      expect(setTerminalCheckChanges(session.id, true)).toBe(true);
+      watch.release();
+      const answer = await waiting;
+      expect(answer.blocked).toBeUndefined();
+      expect(answer.note ?? '').not.toContain('확인 선언 변경 허용');
+      expect(getSnapshot(session.id)!.allowCheckChangesNext).toBe(true);
+    } finally {
+      watch.done();
+    }
+  }, 30_000);
+
+  it('켜 둔 채로 기다림을 지나면 그 실행이 가져가고 지운다', async () => {
+    const session = await open();
+    setTerminalCheckChanges(session.id, true);
+    const watch = heldWatch(session.id);
+    try {
+      const waiting = session.gateway.prompt({ prompt: '확인 선언을 고쳐줘' });
+      await until('감시 다시 검사', () => watch.state.rechecking);
+      watch.release();
+      const answer = await waiting;
+      expect(answer.note).toContain('확인 선언 변경 허용');
+      expect(getSnapshot(session.id)!.allowCheckChangesNext).toBeUndefined();
+    } finally {
+      watch.done();
+    }
   }, 30_000);
 });
