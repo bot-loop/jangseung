@@ -6,7 +6,7 @@ import { cp, lstat, open, readdir, readFile, realpath, rm, stat, writeFile } fro
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { experimentalEnabled, AssumptionSchema, attachResults, buildAddTestPrefill, buildAllMustHavesPrefill, buildFixTestPrefill, buildPrReviewExternalContext, buildPrReviewResolvedContext, buildPullRequest, buildRequirementsAddendum, buildRequirementWorkPrefill, buildReviewRequirementsContext, buildReviewResolutionComment, buildTestRunPlan, reportRootsForIncludes, canCreatePullRequest, captureBaselines, alignScenarioIds, carryForwardRequirementRevision, CheckpointError, CheckpointStore, compareUrl, computeRequirementStatus, countByStatus, createPullRequest, generateCommitSubject, DatabaseBranches, describeDatabaseState, detectRunner, diffFilePaths, discardRevisionIfNeverSaved, discoverTestsInFile, extractDiffReferencedNames, extractImplementsTrailers, extractRequirementIdsWithSuites, extractRequirementMentions, findMentionedIds, fetchIssue, fetchPullRequestDetail, findCheckpointMentions, findGateCheckMentions, findUnexecutedTests, findUnverifiedScenarioIds, flattenDiscoveredFile, formatVerifyTrailer, isBlockingFinding, isDocCheckpointPath, isInScope, isLikelyTestFile, listIssues, ManualStepItemSchema, MAX_ASSUMPTIONS, MAX_MANUAL_STEPS, MAX_REQUIREMENTS, mergeManagedPullRequestBody, parseJestLikeJson, parseJUnitXml, parsePullRequestNumber, parseRemote, parseRequirementsMarkdown, partitionManualSteps, planAskFromClient, postComment, PR_REVIEW_EXTERNAL_CONTEXT_MAX_FILES, REQUIREMENTS_FILE, describeVerificationTamper, diffVerificationRecords, hasVerificationTamper, restoreVerificationRecords, RequirementSchema, requirementConfidence, requirementVerificationSource, reviseRequirementIfChanged, runnerLabel, updatePullRequestBody, scanTestFilesForRequirementId, serializeRequirementsMarkdown, splitCollectedReports, summarizeCoverage, preflightClaudeCode, preflightCodex, preflightCommandCode, preflightOpenCode, preflightGemini, pullRequestImpactFor, RemoteConflictError, reviewIndependence, scopedExecutionPolicy, maxTurnsFor, restartServicesFor, classifyTask, verifyChanges, workflowStages, WORKFLOW_TRAILER, readProjectFileSync, Workspace, baselineFromCheckpoints, ChangeTracker, createToolResultCache, executeTool, fetchContract, gatewayToolSpecs, runBoardMcpTool, rejectedChangeFeedback, serialQueue, StagedMismatchError, HeadMovedError, terminalGatewayNote, VerificationGate, type GateOutcome, type HookInput, type ToolContext, type ToolOutcome, buildDocSummary, buildProjectStatus, DOCS_README_PATH, ROADMAP_PATH, type ProjectStatusInput, type ProjectStatusView, type AgentEvent, type AgentResult, type AgentUsage, type BaseStatus, type BoardAccess, type BoardMcpToolSpec, type CheckpointRef, type Checkpoint, type DatabaseState, type DiscardBackup, type DocEvidence, type Effort, type GateCheckResult, type GitAuthor, type ImplementedRequirementRef, type ManualVerification, type MatrixTestRunRow, type ModelAsk, type ModelClient, type PullRequestDraft, type PullRequestTarget, type ReferencedFile, type Recommendation, type RemoteLocation, type Requirement, type RequirementCoverage, type RequirementDiffEntry, type RequirementEvidence, type RequirementStatus, type RepositoryInfo, type RunMetrics, type ParsedTestCase, type ParsedTestRun, type RemoteSyncResult, type Runner, type ScannedFile, type ServiceCheck, type SessionCommit, type VerificationReport, type SelfCheckMode, type TestFramework, type TestRow, type TestRunEvidence, type WorkflowCheck, lintRequirement, requirementIsReady, requirementsReadyBadge, type RequirementLintWarning, apiKeyEnvName, keylessLocal, type ModelProfile, isProtectedPath } from '@jangseung/agent';
+import { experimentalEnabled, AssumptionSchema, attachResults, buildAddTestPrefill, buildAllMustHavesPrefill, buildFixTestPrefill, buildPrReviewExternalContext, buildPrReviewResolvedContext, buildPullRequest, buildRequirementsAddendum, buildRequirementWorkPrefill, buildReviewRequirementsContext, buildReviewResolutionComment, buildTestRunPlan, reportRootsForIncludes, canCreatePullRequest, captureBaselines, alignScenarioIds, carryForwardRequirementRevision, CheckpointError, CheckpointStore, compareUrl, computeRequirementStatus, countByStatus, createPullRequest, generateCommitSubject, DatabaseBranches, describeDatabaseState, detectRunner, diffFilePaths, discardRevisionIfNeverSaved, discoverTestsInFile, extractDiffReferencedNames, extractImplementsTrailers, extractRequirementIdsWithSuites, extractRequirementMentions, findMentionedIds, fetchIssue, fetchPullRequestDetail, findCheckpointMentions, findGateCheckMentions, findUnexecutedTests, findUnverifiedScenarioIds, flattenDiscoveredFile, formatVerifyTrailer, isBlockingFinding, isDocCheckpointPath, isInScope, isLikelyTestFile, listIssues, ManualStepItemSchema, MAX_ASSUMPTIONS, MAX_MANUAL_STEPS, MAX_REQUIREMENTS, mergeManagedPullRequestBody, parseJestLikeJson, parseJUnitXml, parsePullRequestNumber, parseRemote, parseRequirementsMarkdown, partitionManualSteps, planAskFromClient, postComment, PR_REVIEW_EXTERNAL_CONTEXT_MAX_FILES, REQUIREMENTS_FILE, describeVerificationTamper, diffVerificationRecords, hasVerificationTamper, restoreVerificationRecords, RequirementSchema, requirementConfidence, requirementVerificationSource, reviseRequirementIfChanged, runnerLabel, updatePullRequestBody, scanTestFilesForRequirementId, serializeRequirementsMarkdown, splitCollectedReports, summarizeCoverage, preflightClaudeCode, preflightCodex, preflightCommandCode, preflightOpenCode, preflightGemini, pullRequestImpactFor, RemoteConflictError, reviewIndependence, scopedExecutionPolicy, maxTurnsFor, restartServicesFor, classifyTask, verifyChanges, workflowStages, WORKFLOW_TRAILER, readProjectFileSync, Workspace, baselineFromCheckpoints, ChangeTracker, createToolResultCache, executeTool, fetchContract, gatewayToolSpecs, runBoardMcpTool, rejectedChangeFeedback, serialQueue, StagedMismatchError, HeadMovedError, terminalGatewayNote, VerificationGate, type GateOutcome, type HookInput, type ToolContext, type ToolOutcome, buildDocSummary, buildProjectStatus, DOCS_README_PATH, ROADMAP_PATH, type ProjectStatusInput, type ProjectStatusView, type AgentEvent, type AgentResult, type AgentUsage, type BaseStatus, type BoardAccess, type BoardMcpToolSpec, type CheckpointRef, type Checkpoint, type DatabaseState, type DiscardBackup, type DocEvidence, type Effort, type GateCheckResult, type GitAuthor, type ImplementedRequirementRef, type ManualVerification, type MatrixTestRunRow, type ModelAsk, type ModelClient, type PullRequestDraft, type PullRequestTarget, type ReferencedFile, type Recommendation, type RemoteLocation, type Requirement, type RequirementCoverage, type RequirementDiffEntry, type RequirementEvidence, type RequirementStatus, type RepositoryInfo, type RunMetrics, type ParsedTestCase, type ParsedTestRun, type RemoteSyncResult, type Runner, type ScannedFile, type ServiceCheck, type SessionCommit, type VerificationReport, type SelfCheckMode, type TestFramework, type TestRow, type TestRunEvidence, type WorkflowCheck, lintRequirement, requirementIsReady, requirementsReadyBadge, type RequirementLintWarning, apiKeyEnvName, keylessLocal, type ModelProfile, isProtectedPath, type AutoTier } from '@jangseung/agent';
 import {
   commandCodeConfigPathBlocked,
   geminiConfigPathBlocked,
@@ -74,6 +74,8 @@ import { settleDraftStops } from './session-terminal-draft';
 import { removeScrollbackFile, settleScrollbackStops, terminalScrollbackFile } from './session-terminal-scrollback';
 import { disposeSessionTerminal, interruptSessionTerminal, noteSessionTerminalCli, removeTerminalLeftovers, reviewFixBlockReason, sessionTerminalCliAlive, sessionTerminalInputState, sessionTerminalMode, startupCheckAnswer, terminalPause, warnSessionTerminal, writeSessionTerminal, type TerminalPause } from './session-terminal';
 import { terminalPasteText } from '../terminal';
+import { chooseTerminalAutoModel, isAutoModel, restoreAutoTier } from './terminal-auto-model';
+import { routingQuota, usageLimits } from './usage-limits';
 import { closeSessionGateway, ensureSessionGateway, type TerminalGatewayHandlers } from './terminal-gateway';
 import type { TokenPricing } from './token-report';
 import { createCodexRolloutReader } from './codex-rollout-context';
@@ -360,6 +362,13 @@ interface Session {
   terminalActivity?: TerminalActivity;
   /** 세션 터미널의 CLI가 훅으로 알려 온 마지막 대화 id와 그 CLI(#872). 스튜디오를 다시 띄운 뒤 터미널을 열 때 이어 붙인다 */
   terminalConversation?: TerminalConversation;
+  /**
+   * 모델 "자동" 세션에서 앞서 터미널 CLI를 띄울 때 고른 단계(#1842). 다음에 띄울 때 stickiness 입력이 된다(한도 압박일 때만 그 아래로 내린다).
+   * 세션 기록에 남겨 스튜디오를 다시 띄워도 이어 쓴다
+   */
+  terminalAutoTier?: AutoTier;
+  /** 지금 떠 있는 터미널 CLI를 "자동"으로 고른 단계로 띄웠으면 그 단계. 터미널 실행의 시작 기록(run_started)의 모델 칸에 싣는다. 기억에만 둔다 */
+  terminalAutoLaunch?: AutoTier;
   /**
    * 폴더 신뢰 기록의 결과(ADR-222). 이 컴퓨터 방식 터미널의 claude가 쓰는 복사 모드 세션만 적는다. 기억에만 둔다
    * (스튜디오를 다시 띄우면 비고, 그러면 안내를 보이지 않는다)
@@ -901,7 +910,7 @@ type NewSession = Pick<
   | 'lazy'
   | 'serviceSelection'
 > &
-  Partial<Pick<Session, 'agentLedger' | 'terminalConversation'>> & {
+  Partial<Pick<Session, 'agentLedger' | 'terminalConversation' | 'terminalAutoTier'>> & {
     /** 저장해 둔 기록(이어받기). 새 세션이면 빈 목록 */
     history: readonly StudioEvent[];
   };
@@ -1293,6 +1302,7 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     const head = list[0]!;
     const restoredLedger = restoreAgentLedger(data.agentLedger);
     const restoredConversation = restoreTerminalConversation(data.terminalConversation);
+    const restoredAutoTier = restoreAutoTier(data.terminalAutoTier);
     // 이어서 작업해도 프로젝트에서 저장한 서비스 선택(ADR-083)을 다시 따른다(세션이 멈춰 있는 동안 화면에서 바꿨을 수 있다)
     const { selected: serviceSelection, addedServices } = await resolveServiceSelection(project, data.snapshot.projectId);
     const provider = providerFromEnv();
@@ -1337,6 +1347,7 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
       ...(restoredLedger ? { agentLedger: restoredLedger } : {}),
       // 이어 붙일 CLI 대화(#872). 모양이 틀리거나 이 필드가 생기기 전 기록이면 없다
       ...(restoredConversation ? { terminalConversation: restoredConversation } : {}),
+      ...(restoredAutoTier ? { terminalAutoTier: restoredAutoTier } : {}),
       // 이어서 작업하기는 샌드박스를 바로 켠다(지연 기동이 아니다)
       lazy: false,
       serviceSelection,
@@ -1640,7 +1651,9 @@ export function exploreQaBackendFor(id: string): { projectRoot: string; backend:
     return { projectRoot, backend: { kind: 'api', client: clientForModel(model, session.snapshot.effort) } };
   }
   if (backend === 'claude-code') {
-    const model = cliModelOverride(session.snapshot.modelId);
+    const chosen = cliModelOverride(session.snapshot.modelId);
+    // "자동"은 CLI에 넘기지 않는다(#1842): 앞서 터미널을 띄울 때 고른 단계, 없으면 보통 만들기의 기본 단계
+    const model = isAutoModel(chosen) ? chooseTerminalAutoModel({ ...(session.terminalAutoTier ? { stickyTier: session.terminalAutoTier } : {}), nowMs: Date.now() }).tier : chosen;
     return { projectRoot, backend: { kind: 'claude-code', cwd: projectRoot, ...(model ? { model } : {}) } };
   }
   return { projectRoot, backend: { kind: 'unsupported', backend } };
@@ -5704,6 +5717,7 @@ function persistedBody(session: Session): PersistedBody {
     sourceDirtyFiles: session.sourceDirtyFiles,
     ...(session.agentLedger ? { agentLedger: serializeAgentLedger(session.agentLedger) } : {}),
     ...(session.terminalConversation ? { terminalConversation: session.terminalConversation } : {}),
+    ...(session.terminalAutoTier ? { terminalAutoTier: session.terminalAutoTier } : {}),
     sandbox: { id: session.sandbox.id, provider: session.provider },
     previewToken: session.previewToken,
     git: session.git,
@@ -5861,6 +5875,8 @@ export function sessionTerminalTarget(id: string): {
   resumeConversation: () => string | undefined;
   accountDir: () => Promise<string | undefined>;
   model?: string;
+  /** 모델 "자동" 세션이면 있다(#1842): 띄울 때 첫 요청·캐시된 한도·앞서 고른 단계로 실제 단계를 고른다 */
+  resolveModel?: (initialPrompt: string | undefined) => Promise<{ model?: string; opened?: () => void }>;
   draftFile?: string;
   /** 화면 꼬리를 가려 저장·재생할 설정(ADR-303) */
   scrollback: { file: string; redact: (text: string) => string };
@@ -5996,11 +6012,52 @@ function selfAgentProxyChoice(session: Session): { config: ModelProxyConfig; pro
  * 터미널 CLI에 넘길 모델(#988). 라우팅이나 사람이 고른 모델이 세션에 있으면 CLI를 처음 띄울 때 넘긴다.
  * CLI 백엔드(claude-code·codex) 세션만 넘긴다. API 세션의 모델 id는 API 레지스트리 이름이라 CLI가 모른다
  */
-function terminalModel(session: Session): { model?: string } {
+function terminalModel(session: Session): { model?: string; resolveModel?: (initialPrompt: string | undefined) => Promise<{ model?: string; opened?: () => void }> } {
   const backend = sessionBackend(session.snapshot);
   if (backend !== 'claude-code' && backend !== 'codex') return {};
   const model = cliModelOverride(session.snapshot.modelId);
+  // "자동"은 CLI가 모르는 이름이다(`claude --model auto`는 unrecognized_model로 끝난다, 트러블슈팅 880). 그대로 넘기지 않고 띄울 때 고른다(#1842)
+  if (isAutoModel(model)) {
+    // 자동 고르기는 Claude의 단계다. 다른 CLI는 모델 없이(로그인 계정의 기본 모델로) 띄운다
+    if (backend !== 'claude-code') return {};
+    return { resolveModel: (initialPrompt) => chooseAutoTerminalModel(session, initialPrompt) };
+  }
   return model ? { model } : {};
+}
+
+/**
+ * "자동" 세션의 터미널을 띄울 때 넘길 단계(#1842). 한도는 세션 계정의 캐시된 값만 본다(사용량 카드가 읽어 둔 값, 사용량 API를 새로 부르지 않는다).
+ * 계정을 찾지 못하거나 캐시가 없으면 모름이다. 고르지 못하면 모델 없이(로그인 계정의 기본 모델로) 띄우고 까닭을 알린다 — "자동"을 넘기지는 않는다
+ */
+async function chooseAutoTerminalModel(session: Session, initialPrompt: string | undefined): Promise<{ model?: string; opened?: () => void }> {
+  let quota;
+  try {
+    const { configDir } = await sessionAccount(session.snapshot);
+    quota = routingQuota(usageLimits().cached({ id: session.snapshot.accountId ?? 'claude-code', backend: 'claude-code', ...(configDir ? { configDir } : {}) }));
+  } catch {
+    quota = undefined;
+  }
+  let choice;
+  try {
+    choice = chooseTerminalAutoModel({ ...(initialPrompt !== undefined ? { initialPrompt } : {}), ...(session.terminalAutoTier ? { stickyTier: session.terminalAutoTier } : {}), ...(quota ? { quota } : {}), nowMs: Date.now() });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      opened: () => {
+        session.terminalAutoLaunch = undefined;
+        emit(session, { type: 'notice', text: `모델 자동 고르기에 실패해 로그인 계정의 기본 모델로 터미널을 띄웁니다: ${reason}`, at: new Date().toISOString() });
+      },
+    };
+  }
+  return {
+    model: choice.tier,
+    opened: () => {
+      session.terminalAutoTier = choice.tier;
+      session.terminalAutoLaunch = choice.tier;
+      emit(session, { type: 'notice', text: choice.notice, at: new Date().toISOString() });
+      schedulePersist(session);
+    },
+  };
 }
 
 /**
@@ -7106,6 +7163,8 @@ async function beginTerminalRun(
       via,
       at: run.startedAt,
       backend: via === 'server' ? sessionBackend(session.snapshot) : terminalRunBackend(session),
+      // "자동"으로 띄운 터미널이면 실제로 띄운 단계를 싣는다(#1842). "자동"이라는 값은 싣지 않는다
+      ...(via === 'terminal' && session.terminalAutoLaunch && isAutoModel(session.snapshot.modelId) ? { model: session.terminalAutoLaunch } : {}),
       taskKind: classifyTask(request),
     });
     // 정체 감시를 켠다(#B5). 실행이 닫히거나 세션이 멈추면 타이머도 멈춘다

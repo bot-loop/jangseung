@@ -3651,7 +3651,7 @@ E4가 남긴 두 원인을 규칙으로 겨냥합니다. **둘 다 선택이고 
 
 ## ADR-091 CLI 백엔드 자동 모델 선택
 
-> **지금 상태(2026-12-02): 일부 바뀜.** 자동 모델 선택의 승격 대상(`claudeCodeAutoEscalation`)과 단계 기억 갱신(`nextAutoTier`)이 지워짐(#1555). 단계 이름·다음 단계·더 높은 단계 도우미(`tierLabel`·`nextCliTier`·`higherCliTier`)의 TS·napi 노출도 지워짐. 단계 고르기(`routeCliTier`)는 남음. [ADR 지도](adr-map.md#바뀌었거나-지나간-adr)
+> **지금 상태(2026-12-02): 일부 바뀜.** 자동 모델 선택의 승격 대상(`claudeCodeAutoEscalation`)과 단계 기억 갱신(`nextAutoTier`)이 지워짐(#1555). 단계 이름·다음 단계·더 높은 단계 도우미(`tierLabel`·`nextCliTier`·`higherCliTier`)의 TS·napi 노출도 지워짐. 단계 고르기(`routeCliTier`)는 남음. 구독 한도를 보고 fable까지 고르는 판정(`routeCliTierWithQuota`)은 [ADR-343](#adr-343-자동-모델-고르기가-구독-한도5시간·주간와-초기화까지-남은-시간을-보고-opus·fable-단계를-정한다). [ADR 지도](adr-map.md#바뀌었거나-지나간-adr)
 
 상태: 채택(1단계, 같은 세션 안에서만)
 관련: ADR-047, ADR-075, [E8](experiments.md#2026-09-30-e8-계획-실행-분리), [E9](experiments.md#2026-10-01-e9-좁힌-계획의-분리-실행), [E10](experiments.md#2026-10-07-e10-자동-모델-선택)
@@ -18522,6 +18522,34 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
   - 진짜 claude로 열어 보지는 않았다.
 - **덧붙임(2026-12-11, #1836)**: 위 "옮기지 않은 것"의 감시 복구 실패 사유도 옮겼다. 사유 글에는 첫 줄(제목)만 싣고 경로가 든 전체 글은 서버 로그로 보낸다(`restore_failure_text`, 트러블슈팅 871). 제목은 사유마다 달라(링크·만들기·기억한 자리와 다름·이미 지움·OS 오류·잘못된 id) "같은 글이면 한 번만 알림"이 서로 다른 사유를 묶지 않는다. 같은 사유인데 경로만 다른 경우(기억한 자리와 다른 폴더가 B에서 C로)는 같은 글이 되어 다시 알리지 않는다. 위반 상태와 막기는 그대로다.
 
+## ADR-343 자동 모델 고르기가 구독 한도(5시간·주간)와 초기화까지 남은 시간을 보고 Opus·Fable 단계를 정한다
+- 날짜: 2026-12-11 · 상태: 유효 · 이슈 #1842
+- **왜**: ADR-091의 자동 고르기는 haiku·sonnet·opus만 쓰고 한도를 보지 않았다. Fable은 단가를 몰라 자동 후보에서 빠져 있었다. 구독이 Claude 하나뿐이면 남은 양과 남은 시간을 모르고 비싼 모델을 쓰다 한도에 걸려 일이 멈춘다(2026-12-11 서브에이전트가 주간 한도로 멈췄다).
+- **결정**(판정은 Rust `crates/jangseung-guard/src/cli_router.rs`의 `route_cli_tier_with_quota`, TS 껍데기는 `packages/agent/src/cli-router.ts`의 `routeCliTierWithQuota`):
+  - 창마다 **여유 = 남은 사용률 − 남은 시간 비율**(초기화까지 남은 시간 / 창 길이, 5시간·7일). 양수면 페이스보다 덜 쓴 것이다. 소수 넷째 자리로 반올림해 견준다(0.65 − 0.5가 0.15000000000000002가 되어 경계가 갈리지 않게).
+  - 기본 단계는 ADR-091 규칙표 그대로(질문 haiku, 보통 만들기 sonnet, 복잡·위험 opus).
+  - **올리기**: 복잡·위험 요청(규칙표가 opus)이고 5시간·주간 두 창의 여유가 모두 +0.15 이상(경계 포함)이면 fable.
+  - **내리기**: 어느 창이든 여유가 −0.10 미만(경계 제외)이거나 사용률 85% 이상이면 한 단계(opus→sonnet, fable→opus). 95% 이상이면 만들기도 sonnet까지. 만들기는 sonnet 아래로 가지 않고(E9), 질문은 언제나 haiku.
+  - **stickiness**는 압박(내리기 조건)일 때만 깬다. 압박이 아니면 세션에서 성공한 단계(fable 포함)를 내리지 않는다. 압박이면 "stickiness를 넣은 단계"에서 한 단계 내린다.
+  - **모름이면 지금 동작**: 한도 값이 없음(읽기 실패·꺼 둠·429)·읽은 시각이 없음·읽은 지 30분 넘음·쓸 수 있는 창이 없음이면 단계·이유·stuckTo가 `routeCliTier`와 같다(fable 없음, fable 기억도 지금처럼 보지 않음).
+  - **초기화 시각이 지난 창**은 옛 창의 값이라 쓰지 않는다(올리기·내리기 모두). 초기화 시각이 없거나 창 길이보다 먼 창은 여유를 모르는 창으로 두고 사용률 경계(85%·95%)만 본다. 그래서 한 창만 알면 내리기는 하지만 올리기는 하지 않는다.
+  - **고른 이유**: `reason`에 창별 사용률·여유를 붙인다(예: "… Fable로 올립니다 — 한도: 5시간 사용 20%·여유 +0.30, 주간 사용 20%·여유 +0.30"). 결과에는 `base`(규칙표 단계)·`adjustment`(up·down·none)·`quota`(known·unknownReason·pressure·severe·창별 usedPercent·margin·state)가 함께 있다.
+  - **한도는 새로 묻지 않는다**: `usage-limits.ts`의 `cached(account)`가 사용량 카드가 읽어 둔 값만 꺼낸다(ADR-187의 10분 간격·429 물러남을 더 부르지 않는다). 마지막 읽기가 실패했으면(429 포함) 지난 값을 쓰지 않는다. `routingQuota(limits)`가 그 값을 고르기 입력(5시간·주간 창과 읽은 시각)으로 바꾸고, 모름·지난 값·오류·Claude가 아닌 값은 없음으로 둔다.
+  - fable은 Claude Code의 `--model` 별칭 그대로 넘긴다(Claude Code 2.1.345의 `claude --help`가 `fable`·`opus`·`sonnet`을 별칭으로 적는다. 터미널 모델 인자 검사 `cli_model_arg`도 받는다).
+- **실행 경로 연결**: 채팅식 경로를 지운 뒤(ADR-251, #1501·#1555) "요청마다 고르기"의 자리가 없어, 모델 "자동"(`auto`)이 터미널 CLI에 `--model=auto`로 그대로 나갔다. CLI는 이 이름을 모른다(트러블슈팅 880). 그래서 **CLI를 띄우는 것을 실행 경계로 삼아** 띄울 때마다 고른다.
+  - Node: 세션 모델이 `auto`이고 백엔드가 claude-code면 터미널 대상에 `model`을 싣지 않고 `resolveModel`을 싣는다(`sessions.ts`의 `terminalModel`). `openSessionTerminal`이 새로 띄울 때만(이미 열렸으면 묻지 않음) 첫 요청 글로 한 번 묻고 돌려받은 단계로 띄운다. 재시작·다시 띄우기·레인·Fleet도 같은 대상을 쓴다. codex 세션의 `auto`는 모델 없이 띄운다.
+  - 첫 요청이 있으면 그 글로, 없거나 읽기만 표시(`[읽기만]`)가 붙은 질문이면 보통 만들기로 본다(빈 요청은 오류가 아니라 sonnet). 한 번 띄운 CLI가 뒤이은 만들기 요청도 받으므로 질문 글의 낱말로 CLI 전체의 단계를 정하지 않고, 만들기로 보므로 haiku도 고르지 않는다.
+  - 한도는 세션 계정(`accountId`, 없으면 기본 claude 계정과 세션의 설정 폴더)의 `usageLimits().cached(…)` → `routingQuota`다. 띄울 때 사용량 API를 새로 부르지 않는다.
+  - stickiness: 띄운 뒤에만 고른 단계를 세션의 새 칸 `terminalAutoTier`에 기억하고 세션 기록에 남긴다(복원 때 네 단계 이름만 받는다). 다음에 띄울 때 그 값이 stickiness 입력이다. 한도를 모르면 위 규칙대로 fable 기억은 보지 않는다.
+  - 이유: 띄운 뒤 세션 알림 하나("모델 자동 고르기: Fable로 터미널을 띄웁니다 — … — 한도: 5시간 사용 20%·여유 +0.30, …", 모르면 그 까닭)를 남긴다. 그 CLI의 터미널 실행 기록(`run_started`)의 `model` 칸에 실제 단계를 싣는다. 열기에 실패하면 기억도 알림도 하지 않는다.
+  - 같은 세션의 다른 CLI 호출도 `auto`를 넘기지 않는다: 한 번 묻는 호출(`claude-code-ask.ts`, 계획·리뷰)은 묻는 글로, 탐색 QA는 앞서 고른 단계로 고른다(둘 다 한도는 보지 않음).
+  - Rust 엔진(`--engine rust`): 한도를 읽지 않는다. `terminal_open.rs`의 `terminal_launch_model`이 `auto`를 한도 모름으로 고른 단계(첫 요청 기준, fable 없음)로 바꾼다. stickiness·알림은 없다.
+  - 마지막 방어선: 두 엔진이 함께 쓰는 모델 인자 검사(`cli_model_arg`)가 `auto`(대소문자 무시)를 거절한다. 바꾸지 못한 길이 남아 있으면 CLI를 띄우지 않는다.
+- **확인**:
+  - 시험: `cli-router-quota.test.ts` 30개(올리기 경계 +0.15·+0.1499, 한 창만 여유, 내리기 경계 −0.10·−0.1001, 85%·84.9%, 95%·94.9%, 모름 네 가지와 30분 경계, 초기화 지난 창 다섯, stickiness 셋, 이유 글 셋), `usage-limits.test.ts`에 `cached` 4개·`routingQuota` 2개, `cli_router.rs` 단위 시험 1개. 고치기 전 코드에서 새 시험 36개가 모두 실패했다(함수가 없음).
+  - 변이 11개가 모두 잡혔다. Rust 8개(올리기 경계를 `>`로, 내리기 경계를 `<=`로, 85% 경계를 `>`로, 95% 상한 빼기, 초기화 지난 창 검사 빼기, 30분 검사 빼기, 압박 때 stickiness 깨기 빼기, "두 창 모두"를 "한 창이라도"로), TS 3개(실패한 읽기의 표시 빼기, `routingQuota`의 지난 값·오류 검사 빼기, `cached`의 꺼 둠 검사 빼기).
+  - 연결 시험(두 번째 커밋): `terminal-auto-model.test.ts`·`sessions-terminal.test.ts`(auto 대상에 `auto` 없음, 넉넉+위험 → fable, 압박 → 한 단계 내림, 모름 → 규칙표, 첫 요청 없음 → sonnet, 다시 띄울 때 stickiness, 알림 이유)·`session-terminal.test.ts`(새로 열 때만 묻고 연 뒤에만 기억)·`sessions-terminal-gateway.test.ts`(실행 기록의 모델 칸, 저장·복원)·`claude-code-ask.test.ts`·`host-terminal.test.ts`, Rust `engine_terminal_auto_model.rs`·`cli_model_arg_refuses_the_auto_placeholder`·`empty_prompt_is_a_normal_build`. 변이 18개가 모두 잡혔다(auto 바꾸기·한도 넘기기·stickiness 기억과 입력·저장·복원·실행 기록 모델·알림·열 때 고르기·열기 전에 알림·한 번 묻기·탐색 QA·읽기만 거르기·저장 값 검증, Rust 엔진 바꾸기·인자 거절·빈 요청·읽기만 거르기).
+  - 진짜 사용량 API·진짜 모델로는 돌려 보지 않았다. `claude --model auto`가 실패하는 것은 진짜 CLI(2.1.345)로 한 번 쟀다(트러블슈팅 880).
 ## ADR-344 Rust 엔진이 실행 취소 라우트를 Node와 같게 답하고 serial 뒤에서 취소로 닫아 되돌리며 취소 단계가 선 실행은 통과로 닫지 않는다
 - 날짜: 2026-12-11 · 상태: 유효 · 이슈 #1843(추적 #1806)
 - **무엇을**: `--engine rust`의 `POST /api/sessions/:id/runs/:runId/cancel`이 501이었다. 화면에서 취소해도 실행이 닫히지 않고 `run_finished`가 오지 않았다(트러블슈팅 890). Node(`app/api/sessions/[id]/runs/[runId]/cancel/route.ts`, `sessions.ts`의 `cancelRun`과 실행 열기가 취소 신호에 붙인 닫기)를 `engine/cancel_run.rs`로 옮겼다.

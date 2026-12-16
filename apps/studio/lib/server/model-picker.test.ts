@@ -76,7 +76,7 @@ describe('listSelectableModels', () => {
       expect(picker.options.map((option) => option.label)).toEqual(['기본 (Opus 5 · 1M)', '자동', 'Opus 5 · 1M', 'Fable 5.1', 'Sonnet 5', 'Haiku 4.5']);
       // 자동(ADR-091)은 기본 행 바로 뒤에 붙는다
       const auto = picker.options.find((option) => option.id === 'auto')!;
-      expect(auto.hint).toContain('검증에 실패하면 한 단계 올립니다');
+      expect(auto.hint).toBe('터미널을 띄울 때 첫 요청과 구독 한도를 보고 모델을 고릅니다');
 
       const def = picker.options.find((option) => option.id === '')!;
       expect(def.hint).toContain('Opus 5 · 1M');

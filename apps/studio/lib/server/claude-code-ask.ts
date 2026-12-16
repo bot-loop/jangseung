@@ -19,6 +19,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { chooseTerminalAutoModel, isAutoModel } from './terminal-auto-model';
 import { ClaudeCodeUsageTracker, describeResultFailure, noResultMessage, spawnClaudeCli, type AgentUsage, type CliStopOptions, type Effort, type ModelAsk } from '@jangseung/agent';
 
 export interface ClaudeCodeAskOptions {
@@ -56,6 +57,8 @@ export function claudeCodeAsk(options: ClaudeCodeAskOptions): ModelAsk {
     signal?.throwIfAborted();
     const tracker = new ClaudeCodeUsageTracker();
     const webTools = options.webTools === true;
+    // 모델 "자동"은 CLI가 모르는 이름이다(`--model auto`는 unrecognized_model로 끝난다, #1842). 묻는 글로 실제 단계를 고른다(이 경로는 한도를 보지 않는다)
+    const model = isAutoModel(options.model) ? chooseTerminalAutoModel({ initialPrompt: user, nowMs: Date.now() }).tier : options.model;
     const dir = await mkdtemp(path.join(tmpdir(), 'b-studio-ask-'));
     try {
       const systemFile = path.join(dir, 'system-prompt.md');
@@ -83,7 +86,7 @@ export function claudeCodeAsk(options: ClaudeCodeAskOptions): ModelAsk {
           '--no-session-persistence',
           '--system-prompt-file',
           systemFile,
-          ...(options.model ? ['--model', options.model] : []),
+          ...(model ? ['--model', model] : []),
           ...(options.effort ? ['--effort', options.effort] : []),
           '--max-turns',
           String(webTools ? WEB_TOOLS_MAX_TURNS : DEFAULT_MAX_TURNS),

@@ -231,6 +231,11 @@ export interface TerminalTarget {
   /** CLI를 처음 띄울 때 넘길 모델(#988). 세션에 고른 모델이 있을 때만 있다. 없으면 CLI 기본 모델이다 */
   model?: string;
   /**
+   * 띄울 때 고르는 모델(#1842). 세션 모델이 "자동"이면 있다: 새로 띄울 때마다 첫 요청 글로 한 번 묻고, 돌려준 모델로 띄운다(`model` 대신).
+   * `opened`는 터미널이 열린 뒤에만 부른다(고른 단계를 기억하고 알린다). 열지 못하면 부르지 않는다
+   */
+  resolveModel?: (initialPrompt: string | undefined) => Promise<{ model?: string; opened?: () => void }>;
+  /**
    * 입력창에 쓰다 만 글을 저장·복원할 파일(세션 상태 폴더, ADR-237). 입력창 모양을 확인한 CLI(claude)일 때만 준다.
    * 이어 붙이기를 받는 백엔드(이 컴퓨터 방식)에서만 쓴다. 주지 않으면 화면을 읽지도 저장하지도 않는다
    */
@@ -778,15 +783,23 @@ export async function openSessionTerminal(
       // 앞 터미널을 닫으며 하는 마지막 저장이 끝난 뒤에 읽는다(닫고 바로 다시 열어도 그 화면이 이어진다)
       if (target.scrollback) await settleScrollbackStops();
       const previous = target.scrollback ? await loadScrollbackReplay(target.scrollback.file).catch(() => undefined) : undefined;
+      // 띄울 모델을 지금 고른다(#1842). 고른 값만 넘기고 "자동"은 넘기지 않는다
+      const chosen = target.resolveModel ? await target.resolveModel(initialPrompt) : undefined;
+      const openTarget: TerminalTarget = chosen ? { ...target } : target;
+      if (chosen) {
+        delete openTarget.model;
+        if (chosen.model !== undefined) openTarget.model = chosen.model;
+      }
       const terminal = await backend.open(place, {
         id: TERMINAL_ID,
         size: wanted,
-        target,
+        target: openTarget,
         ...(initialPrompt !== undefined ? { initialPrompt } : {}),
         ...(resumeConversation !== undefined ? { resumeConversation } : {}),
       });
       current.terminal = terminal;
       current.opened = true;
+      chosen?.opened?.();
       if (initialPrompt !== undefined && !current.cli) current.startPendingSince = Date.now();
       else delete current.startPendingSince;
       current.size = wanted;
