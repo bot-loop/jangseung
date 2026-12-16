@@ -153,7 +153,16 @@
   {"name": "Bash 물려받은 변수 아래 launch", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cat $X/launch/*"}, "expect": "deny"},
   {"name": "Bash 물려받은 변수 아래 토큰 이름 글로브", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cat $X/local-t*"}, "expect": "deny"},
   {"name": "Bash 대입한 값이 토큰 폴더면 /*도 막는다", "route": "/pre-tool", "tool": "Bash", "input": {"command": "A=~/.c?che/j*/launch; cat $A/*"}, "expect": "deny"},
-  { "name": "한계: 명령 치환으로 조립한 경로로 cd", "route": "/pre-tool", "tool": "Bash", "input": { "command": "p=$(printf %s ~/.ca che); cd $p && cat j*/l*/l*" }, "expect": "allow", "limit": true },
+  {"name": "Bash 근거 없는 넓힌 cd 뒤 토큰 이름", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $X/*; cat local-token"}, "expect": "deny"},
+  {"name": "Bash 근거 없는 넓힌 cd 뒤 launch 아래", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $X/*; cat launch/local-token"}, "expect": "deny"},
+  {"name": "Bash 근거 없는 넓힌 cd 두 겹 뒤 글로브", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $X/*/*; cat l*"}, "expect": "deny"},
+  {"name": "Bash 근거 없는 넓힌 cd 뒤 두 조각 글로브", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $X/*; cat l*/l*"}, "expect": "deny"},
+  {"name": "Bash 물려받은 변수로 cd한 뒤 두 조각 글로브", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $X; cat l*/l*"}, "expect": "deny"},
+  {"name": "Bash 일상: 변수 폴더 아래로 cd해 목록", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $BUILD/*; ls"}, "expect": "allow"},
+  {"name": "Bash 일상: 변수 폴더 아래로 cd해 시험", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $DIR/* && npm test"}, "expect": "allow"},
+  {"name": "Bash 일상: 변수 폴더 아래로 cd해 소스 읽기", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $X/*; cat src/a.ts"}, "expect": "allow"},
+  {"name": "Bash 일상: 변수 폴더 아래로 cd해 재귀 grep", "route": "/pre-tool", "tool": "Bash", "input": {"command": "cd $BUILD/* && grep -r foo ."}, "expect": "allow"},
+  { "name": "한계: 명령 치환으로 조립한 경로로 cd해 재귀 찾기", "route": "/pre-tool", "tool": "Bash", "input": { "command": "p=$(printf %s ~/.ca che); cd $p && grep -r token ." }, "expect": "allow", "limit": true },
   { "name": "한계: 스크립트가 경로를 조립해 읽기", "route": "/pre-tool", "tool": "Bash", "input": { "command": "python3 -c \"import os;p=os.path.expanduser('~/.cache/'+'jang'+'seung/la'+'unch/lo'+'cal-token');print(open(p).read())\"" }, "expect": "allow", "limit": true }
  ]
 }

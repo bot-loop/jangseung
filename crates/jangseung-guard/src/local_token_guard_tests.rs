@@ -284,6 +284,7 @@ fn 후보는_만들기_전에_치르고_곱이_넘으면_만들지_않는다() {
         vars: vars.iter().map(|(name, values)| ((*name).to_owned(), values.iter().map(|value| (*value).to_owned()).collect())).collect(),
         assignments: 0,
         zsh: false,
+        unknown_base: false,
     };
     let full = Budget::new(WORK_BUDGET);
     let view = TargetView::new(&targets, &no_links, &full);
@@ -329,4 +330,17 @@ fn 넓힌_후보는_꼬리에_근거가_있을_때만_쓴다() {
     assert!(!hit("DIR=src; ls $DIR/*"));
     assert!(hit("cat $X/launch/*"));
     assert!(hit("A=~/.c?che/j*/launch; cat $A/*"));
+}
+
+/// `cd`가 아는 자리로 풀리지 않으면 그 뒤 작업 폴더를 모른다: 상대 낱말은 넓힌 후보로도 보고, 근거가 있을 때만 막는다
+#[test]
+fn 모르는_자리로_cd한_뒤의_상대_낱말은_넓힌_후보로도_본다() {
+    let targets = local_token_targets(Some(HOME), None);
+    let hit = |command: &str| reaches_local_token_with(&input("Bash", &format!(r#"{{"command":{}}}"#, crate::js::json_quote(command)), Some("/w/p")), &targets, &no_links);
+    for command in ["cd $X/*/*; cat l*", "cd $X/*; cat l*/l*", "cd $X; cat l*/l*", "cd $X/*; cd launch", "cd $X; cat ~+/l*/l*"] {
+        assert!(hit(command), "{command}");
+    }
+    for command in ["cd $BUILD/*; ls", "cd $DIR/* && npm test", "cd $X/*; cat src/a.ts", "cd $BUILD/* && grep -r foo .", "cd $X; ls *", "cd -; cat l*/l*", "cat l*/l*"] {
+        assert!(!hit(command), "{command}");
+    }
 }

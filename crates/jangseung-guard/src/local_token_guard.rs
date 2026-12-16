@@ -411,6 +411,8 @@ struct Shell<'a> {
     vars: std::collections::HashMap<String, Vec<String>>,
     assignments: usize,
     zsh: bool,
+    /// 앞서 `cd`가 어디로 갔는지 모른다(물려받은 변수만, 또는 근거 없이 넓힌 후보로만 풀린 대상). 그 뒤의 상대 낱말은 넓힌 후보(`/**/낱말`)도 본다
+    unknown_base: bool,
 }
 
 impl Shell<'_> {
@@ -598,7 +600,7 @@ fn split_pieces(word: &str) -> Vec<&str> {
 /// 후보는 만들기 전에 일의 양에서 치르고, 상한(`MAX_BASES`·`MAX_VALUES`)을 넘으면 만들지 않고 걸린 것으로 본다
 fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, view: &TargetView, zsh: bool) -> bool {
     let bases: Vec<String> = cwd.map(str::to_owned).into_iter().collect();
-    let mut shell = Shell { home: targets.home.as_deref(), base_set: bases.iter().cloned().collect(), bases, vars: std::collections::HashMap::new(), assignments: 0, zsh };
+    let mut shell = Shell { home: targets.home.as_deref(), base_set: bases.iter().cloned().collect(), bases, vars: std::collections::HashMap::new(), assignments: 0, zsh, unknown_base: false };
     // 같은 낱말을 같은 셸 상태에서 두 번 보지 않는다(긴 heredoc의 같은 낱말)
     let mut seen: std::collections::HashSet<(&str, bool)> = std::collections::HashSet::new();
     let segment_split = |c: char| if zsh { matches!(c, ';' | '&' | '\n' | '\r') } else { matches!(c, ';' | '|' | '&' | '(' | ')' | '\n' | '\r') };
@@ -644,6 +646,7 @@ fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, 
                 continue;
             }
             let target = words[at + 1..].iter().find(|next| !next.starts_with('-') || **next == "-");
+            let moved = target.is_some_and(|target| *target != "-");
             let next: Vec<(String, bool)> = match target {
                 // `cd`만 쓰면 `$HOME`으로 간다(명령 안에서 바꾼 `HOME`도)
                 None => match resolve_word("~", &shell, view) {
@@ -656,6 +659,11 @@ fn command_reaches(plain: &str, cwd: Option<&str>, targets: &LocalTokenTargets, 
                     None => return true,
                 },
             };
+            // 대상이 아는 자리로 하나도 풀리지 않으면(변수만, 근거 없는 넓힌 후보만) 그 뒤 작업 폴더를 모른다
+            if moved && (next.is_empty() || next.iter().any(|(base, widened)| *widened && !view.tail_evidence(base, zsh))) && !shell.unknown_base {
+                shell.unknown_base = true;
+                seen.clear();
+            }
             for (base, widened) in next {
                 if !view.budget.spend(cost(&base) + 64) {
                     return true;
@@ -801,12 +809,24 @@ fn resolve_form(word: &str, shell: &Shell, depth: usize, out: &mut Vec<(String, 
         return None;
     }
     let home = shell.home;
-    let on_bases = |rest: &str, out: &mut Vec<(String, bool)>| out.extend(shell.bases.iter().map(|base| (node_path::normalize(&format!("{base}{rest}")), false)));
+    // 작업 폴더를 모르면 어느 폴더 아래든 그 낱말(넓힌 후보, 꼬리에 근거가 있을 때만 쓴다)
+    let unknown = |rest: &str, out: &mut Vec<(String, bool)>| {
+        if shell.unknown_base {
+            out.extend(anywhere(&node_path::normalize(&format!("/{rest}"))).into_iter().map(|wide| (wide, true)));
+        }
+    };
+    let on_bases = |rest: &str, out: &mut Vec<(String, bool)>| {
+        out.extend(shell.bases.iter().map(|base| (node_path::normalize(&format!("{base}{rest}")), false)));
+        unknown(rest, out);
+    };
     let wide = |rest: &str| anywhere(rest).into_iter().map(|wide| (wide, true));
     match leading(word) {
         Lead::Plain => match absolute(word, None, home) {
             Some(full) => out.push((full, false)),
-            None => out.extend(shell.bases.iter().filter_map(|base| absolute(word, Some(base), home)).map(|full| (full, false))),
+            None => {
+                out.extend(shell.bases.iter().filter_map(|base| absolute(word, Some(base), home)).map(|full| (full, false)));
+                unknown(word, out);
+            }
         },
         Lead::Pwd(rest) => on_bases(rest, out),
         Lead::Named(rest) => {
