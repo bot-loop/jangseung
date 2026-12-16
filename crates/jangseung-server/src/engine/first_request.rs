@@ -6,7 +6,10 @@
 //!   확인하는 값과 CLI로 가는 값이 같은 글자다: 이 함수가 돌려준 글을 `open_terminal_with`가 그대로 코어에 넘기고, 코어가 PTY 인자 조립(`pty_launch`)까지 같은 글을 넘긴다.
 //!   `pty_launch`는 마지막으로 `first_prompt_arg`(`-`로 시작하거나 빈칸 없는 한 낱말이면 앞말, NUL·빈 글·길이 상한은 거절)를 다시 건다(이 모듈이 지운 글자가 다시 생기지 않는다).
 //! - 첫 요청은 이 길(만들기)로만 들어온다. 열기 라우트(`POST /api/sessions/:id/terminal`)는 본문에서 첫 요청을 읽지 않고 `None`을 넘긴다.
-//! - 모르는 것은 만들기 전에 501이다(`create.rs`): 설계 승인 판정(요구사항 id)·확인 선언 변경 허용·규칙으로 고르기·계정·내 폴더·컨테이너 방식.
+//! - 모르는 것은 만들기 전에 501이다(`create.rs`): 설계 승인 판정(요구사항 id)·규칙으로 고르기·계정·내 폴더·컨테이너 방식.
+//! - 확인 선언 변경 허용(`allowCheckChanges: true` + 만들기 의도, ADR-345)은 터미널을 열기 전에 표시를 세운다(Node와 같다). 첫 요청의 실행이 그 표시를 가져간다.
+//!   **Node보다 닫는다**: 첫 요청을 CLI에 넘기지 못했거나(열기 실패·이미 열린 터미널) 첫 요청의 실행이 시작됐는데 가져가지 않았으면(읽기만으로 갈림) 세운 표시를 지운다.
+//!   사람이 이 요청에 켠 허용이라 그 뒤 사람이 터미널에 직접 넣는 다른 요청이 가져가면 안 된다. 넘겼는데 상한 안에 시작되지 않은 때만(폴더 신뢰 창 등) 늦게 시작될 그 요청을 위해 남긴다.
 //! - 만든 뒤의 실패는 Node와 같다. 세션은 지우지 않고 상태도 바꾸지 않는다: 열기가 실패하면 201 + `sendError`, 시작을 기다리다 상한이 지나면 201 + `terminal.pasteError`.
 //!   (열기 실패가 만든 관문·폴더는 `open_terminal`이 되돌린다.)
 use std::sync::Arc;
@@ -95,11 +98,13 @@ pub(super) struct Routed {
     routing: JsValue,
     /// 직접 고른 모델(앞뒤 공백을 걷은 것, 비면 없다)
     model: Option<String>,
+    /// 첫 요청의 검증에서 확인 선언의 변경을 받아들인다(`allowCheckChanges === true && intent === 'build'`)
+    allow_check_changes: bool,
 }
 
 impl Routed {
     /// `request`는 앞뒤 공백을 걷은 요청, `model`은 본문의 `model`(글자)
-    pub(super) fn new(request: &str, ask: bool, model: Option<&str>) -> Self {
+    pub(super) fn new(request: &str, ask: bool, model: Option<&str>, allow_check_changes: bool) -> Self {
         let model = model.map(js::trim).filter(|value| !value.is_empty()).map(str::to_owned);
         // `classifyTask`는 JSON 글을 돌려준다(Node도 `JSON.parse`한다). 같은 입력에서는 늘 읽힌다
         let kind = js_json::parse(&classify_task(request)).ok();
@@ -111,7 +116,7 @@ impl Routed {
             ("kind", kind),
             ("skipped", Some(JsValue::Arr(Vec::new()))),
         ]);
-        Routed { paste: terminal_paste_text(request, ask), routing, model }
+        Routed { paste: terminal_paste_text(request, ask), routing, model, allow_check_changes: allow_check_changes && !ask }
     }
 
     pub(super) fn model(&self) -> Option<&str> {
@@ -178,13 +183,34 @@ async fn open_with_first_request(app: &Arc<EngineApp>, shared: &Shared, id: &str
     }
 }
 
+/// 확인 선언 변경 허용 표시를 세우거나 지우고 저장한다. 세웠거나 지웠으면 참(세션이 그 사이 사라졌거나 만드는 중이면 거짓, 바꾸지 않는다)
+async fn set_check_changes(shared: &Shared, id: &str, allow: bool) -> bool {
+    let set = super::check_changes::set_flag(&mut locked(shared), id, allow);
+    match set {
+        Ok((boot, _)) => {
+            super::check_changes::persist(shared, id, boot).await;
+            true
+        }
+        Err(_) => {
+            eprintln!("[b-studio] 첫 요청과 함께 만든 세션 {id}의 확인 선언 변경 허용을 {}지 못했습니다", if allow { "켜" } else { "지우" });
+            false
+        }
+    }
+}
+
 /// 세션을 만든 뒤의 길: 열고 → 기다리고 → 답한다. `created`는 만든 직후의 스냅샷이다(표에서 읽지 못할 때만 쓴다)
 pub(super) async fn finish(app: &Arc<EngineApp>, shared: &Shared, id: &str, routed: &Routed, created: JsValue) -> Response {
+    // 터미널의 첫 요청은 CLI가 훅으로 알려 온다. 그 실행이 가져가게 터미널을 열기 전에 켜 둔다(`setTerminalCheckChanges(session.id, true)`)
+    let armed = routed.allow_check_changes && set_check_changes(shared, id, true).await;
     // 세션은 이미 만들어졌다. 열기·기다림에서 패닉해도 세션을 실은 201로 답한다(화면이 그 세션을 찾게: 패닉을 501로 답하면 id가 없어 고아가 된다, 독립 검토 지적)
     let outcome = match super::create_run::CatchPanic::new(open_with_first_request(app, shared, id, routed)).await {
         Ok(outcome) => outcome,
         Err(()) => Err("터미널을 여는 중 내부 오류가 났습니다".to_owned()),
     };
+    // 넘겼고 아직 시작되지 않은 때(상한이 지남)만 남긴다. 그 밖(열기 실패·패닉·넘기지 못함·시작됨)은 지운다: 시작된 실행이 가져갔으면 이미 지워져 있다(ADR-345)
+    if armed && !matches!(&outcome, Ok(opened) if opened.pasted && opened.paste_error.is_some()) {
+        set_check_changes(shared, id, false).await;
+    }
     // Node의 `session`은 살아 있는 스냅샷이라 응답에는 기다림이 끝난 뒤의 값(실행이 시작됐으면 `running`)이 실린다
     let session = locked(shared).snapshot(id).cloned().unwrap_or(created);
     let tail = match outcome {

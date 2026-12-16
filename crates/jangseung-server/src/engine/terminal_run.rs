@@ -367,6 +367,15 @@ pub trait RunHost: Send + Sync {
     fn run_backend(&self) -> String;
     fn allow_check_changes_next(&self) -> bool;
     fn clear_allow_check_changes_next(&self);
+    /// 켜 둔 확인 선언 변경 허용을 가져가고 지운다. 켜져 있었으면 참. 읽기와 지우기는 한 잠금 아래여야 한다(사이에 사람이 끄거나 켜는 요청이 끼지 않게, ADR-345).
+    /// 기본 구현은 둘을 잇는다(시험용 호스트). 세션 표를 쓰는 호스트는 표 잠금 하나로 한다
+    fn take_allow_check_changes_next(&self) -> bool {
+        let armed = self.allow_check_changes_next();
+        if armed {
+            self.clear_allow_check_changes_next();
+        }
+        armed
+    }
     /// `emit(session, event)`: 기록에 쌓고 듣는 쪽에 보낸다
     fn emit(&self, event: &JsValue);
     /// `mirrorBusy`: 점유를 `snapshot.running`에 거울로 옮긴다
@@ -515,7 +524,7 @@ pub async fn begin_terminal_run(host: &dyn RunHost, effects: &dyn RunEffects, re
     let get = |name: &str| host.env_var(name);
     let stall_ms = terminal_stall_ms(&get).map_err(RunError::Failed)?;
     let stall_nudge_max = terminal_stall_nudge_max(&get).map_err(RunError::Failed)?;
-    // 4) 켜 둔 확인 선언 변경 허용을 가져갈지. 지우는 것은 열린 뒤(N2)
+    // 4) 켜 둔 확인 선언 변경 허용을 가져갈 실행인지(사람의 요청이 연 만들기 실행). 실제로 가져가고 지우는 것은 붙인 뒤(N2, 9단계)
     let allow_check_changes = takes_check_changes(options.from_prompt, read_only, host.allow_check_changes_next());
     // 5) 실행 상태. 읽기만이면 지문을 한 번 기다린다
     let read_only_fingerprint = if read_only { Some(effects.pending_fingerprint().await.map_err(RunError::Failed)?) } else { None };
@@ -585,10 +594,13 @@ pub async fn begin_terminal_run(host: &dyn RunHost, effects: &dyn RunEffects, re
             run.terminal().violation = Some(message.clone());
             host.emit(&agent_warning(&run.id, &format!("[jangseung] 검증을 우회할 수 있는 일이 계속되고 있습니다: {message}")));
         }
-        // 9) 켜 둔 허용은 이 실행이 가져갔다. 열기 횟수, 점유 거울
+        // 9) 켜 둔 허용은 이 실행이 가져간다. 4단계에서 읽은 값은 "가져갈 실행인가"에만 쓰고, 가져가는 값은 여기서 한 잠금 아래 다시 읽은 값이다:
+        //    기다리는 사이(5·6단계) 사람이 끈 허용은 가져가지 않는다(Node는 4단계의 값을 쓴다, ADR-345). 기다리는 사이 켠 허용은 다음 요청에 남긴다(Node와 같다)
         if allow_check_changes {
-            host.clear_allow_check_changes_next();
+            let taken = host.take_allow_check_changes_next();
+            run.terminal().allow_check_changes = taken;
         }
+        // 열기 횟수, 점유 거울
         host.runs().started.fetch_add(1, Ordering::SeqCst);
         host.mirror_busy();
         // 10) run_started
@@ -738,6 +750,15 @@ impl RunHost for EngineRunHost {
         if let Some(JsValue::Obj(snapshot)) = table.entry_mut(&self.id).map(|entry| entry.snapshot_mut()) {
             snapshot.remove("allowCheckChangesNext");
         }
+    }
+
+    fn take_allow_check_changes_next(&self) -> bool {
+        // 읽기와 지우기를 표 잠금 하나로 한다: 확인 선언 변경 허용 라우트(`check_changes::set_flag`)도 같은 잠금 아래서 바꾼다
+        let mut table = locked(&self.shared);
+        let Some(JsValue::Obj(snapshot)) = table.entry_mut(&self.id).map(|entry| entry.snapshot_mut()) else { return false };
+        let armed = matches!(snapshot.get("allowCheckChangesNext"), Some(JsValue::Bool(true)));
+        snapshot.remove("allowCheckChangesNext");
+        armed
     }
 
     fn emit(&self, event: &JsValue) {
