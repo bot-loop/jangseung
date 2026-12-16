@@ -13,7 +13,6 @@ import {
   openCodeConfigPathBlocked,
   describeSnapshotEvent,
   providerFromEnv,
-  Redactor,
   resolveSecrets,
   SandboxError,
   type EvaluationAssetContent,
@@ -64,6 +63,7 @@ import {
 import { advanceSandboxLink, newSandboxLinkTracker, sameSandboxLink, type SandboxProbe } from '@/lib/sandbox-link';
 import { cleanSessionLabel, sessionLabelProblem } from '@/lib/session-label';
 import { authConfig, PREVIEW_COOKIE, signPreviewGrant, verifyPreviewGrant } from './auth';
+import { CHECKPOINT_SECRETS_UNKNOWN, resumeSecretFinder } from './checkpoint-secrets';
 import { readRevocations } from './auth-state';
 import { resolveArtifact, saveArtifact } from './artifacts';
 import { servicesWithPassedGateTests, type DeclaredGateTest } from './gate-test-evidence';
@@ -1274,6 +1274,7 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     // 만들 때 쓰는 값. 내 폴더 방식은 폴더의 변경을 체크포인트로 남길 뿐 파일을 바꾸지 않아 이 값을 그대로 쓴다. 복사 모드는 버린 뒤 다시 읽은 값으로 바꾼다
     let project = earlyProject;
     let secrets = earlySecrets;
+    // 체크포인트를 남기기 전의 마지막 체크포인트. DB 복원 기준점이자, 게이트 없는 체크포인트가 지킬 시크릿 선언을 읽는 자리다(#1859)
     const previous = (await checkpoints.list())[0]!;
     let discarded: string[] = [];
     let discardBackup: DiscardBackup | undefined;
@@ -1282,11 +1283,14 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     /** 이어서 작업하는 내 폴더 세션이 여전히 검증 안 된 에이전트 변경으로 기억하는 파일 */
     let resumedKept: string[] = [];
     let resumeDocsCheckpoint: Checkpoint | undefined;
+    // 게이트 없이 남기는 체크포인트(직접 수정·문서 지키기)의 시크릿 찾기는 작업 복사본의 선언 ∪ 마지막 체크포인트의 선언으로 한다(#1859).
+    // 작업 복사본에서만 선언을 지워도 체크포인트가 선언한 시크릿의 값을 찾는다. 체크포인트의 선언을 확인하지 못하면 찾기가 던진다(남길 파일이 있을 때만 막는다)
+    const finder = await resumeSecretFinder(checkpoints, previous.sha, earlyProject, earlySecrets);
+    if (!finder.known) console.error(`[b-studio] 세션 ${id}의 마지막 체크포인트 시크릿 선언을 확인하지 못했습니다:`, finder.reason);
     if (local) {
       // 샌드박스를 멈춘 동안 IDE에서 고친 파일일 수 있어 버리지 않고 체크포인트로 남긴다
-      const redactor = new Redactor(earlySecrets);
       // 멈추기 전에 에이전트가 바꿔 검증 없이 남은 파일은 직접 수정이 아니라 변경으로 남긴다(ADR-218, N12). 저장 파일의 기억은 옛 파일이면 없고 모양이 틀리면 모든 파일로 읽는다
-      const committed = await commitLocalEdits(checkpoints, (text) => redactor.find(text), undefined, restoreKept(data.keptAgentChanges) ?? []).catch((error: unknown) => {
+      const committed = await commitLocalEdits(checkpoints, finder.find, undefined, restoreKept(data.keptAgentChanges) ?? []).catch((error: unknown) => {
         throw new StudioError(409, `폴더에서 바뀐 파일을 체크포인트로 남기지 못해 이어서 작업하지 않았습니다: ${describe(error)}`);
       });
       localEdits = committed.checkpoint;
@@ -1295,8 +1299,11 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     } else {
       // 끝내지 못한 요청이 남긴 변경은 검증 게이트를 통과하지 않았으므로 버리지만, 문서는 먼저 지키고(ADR-099)
       // 남은 변경은 되살릴 수 있게 백업한 뒤에야 마지막 체크포인트에서 시작한다
-      const redactor = new Redactor(earlySecrets);
-      const { docsCheckpoint: docs, files, backup, restoredRecords: restored } = await discardWorkingCopy(checkpoints, projectRoot, (text) => redactor.find(text));
+      // 체크포인트의 시크릿 선언을 확인하지 못했는데 지킬 문서가 있으면 아무것도 바꾸기 전에 거절한다(#1859). 찾기 자신도 던지므로 그 사이 생긴 문서도 검사 없이 남지 않는다
+      if (!finder.known && (await checkpoints.pendingFiles()).some(isDocPath)) {
+        throw new StudioError(409, `${CHECKPOINT_SECRETS_UNKNOWN}. 바뀐 문서가 있어 이어서 작업하지 않았습니다(아무것도 바꾸지 않았습니다)`);
+      }
+      const { docsCheckpoint: docs, files, backup, restoredRecords: restored } = await discardWorkingCopy(checkpoints, projectRoot, finder.find);
       discarded = files;
       discardBackup = backup;
       restoredRecords = restored;
