@@ -234,7 +234,7 @@ async fn 좁은_대상이_아닌_요청은_501이고_디스크와_docker와_clau
         ("Command Code는 모델 목록을 읽어야 해서(CLI 실행) 판정하지 않는다", r#"{"projectId":"no-such","backend":"commandcode"}"#, "모델 목록"),
         ("OpenCode도 같다", r#"{"projectId":"no-such","backend":"opencode"}"#, "모델 목록"),
         ("직접 고름: 터미널을 열 node가 없으면 만들기 전에 501(성공 길은 engine_create_first_request.rs)", r#"{"projectId":"demo","route":"direct","backend":"claude-code","request":"x","terminal":true}"#, "node를 찾지 못했습니다"),
-        ("규칙: 규칙 파일을 읽고 로그인을 확인해야 한다", r#"{"projectId":"demo","route":"rules","request":"x","terminal":true,"intent":"ask","allowCheckChanges":true}"#, "규칙 파일"),
+        ("규칙: 터미널을 열 node가 없으면 로그인 확인 전에 501(성공 길은 engine_create_rules.rs)", r#"{"projectId":"demo","route":"rules","request":"x","terminal":true,"intent":"ask","allowCheckChanges":true}"#, "node를 찾지 못했습니다"),
         ("직접 고름 + codex(허용 목록 안)", r#"{"projectId":"demo","route":"direct","backend":"codex","model":"gpt","request":"x","terminal":true,"workspace":"local"}"#, "claude-code만"),
         ("codex 백엔드의 복사 방식", r#"{"projectId":"demo","backend":"codex"}"#, "세션을 만드는 단계"),
     ];

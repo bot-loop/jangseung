@@ -129,6 +129,8 @@ pub struct EngineApp {
     agent_streams: AtomicUsize,
     /// 세션마다 기억하는 바뀐 파일 수(`pendingFilesCache`, ADR-341). 서버마다 하나다
     pending_files: Arc<super::agents_pending::PendingFiles>,
+    /// 규칙으로 고르기의 규칙 파일 캐시(Node `readBackendRules`의 `cache`, ADR-349). 서버마다 하나다
+    backend_rules: Arc<super::backend_rules::RulesCache>,
 }
 
 /// 세션 저장 폴더(`sessionsRoot()`): `path.resolve(JANGSEUNG_SESSIONS_DIR ?? pickCachePath(homedir(), 'sessions'))`.
@@ -316,7 +318,12 @@ impl EngineApp {
             first_request_wait: (Duration::from_millis(10_000), Duration::from_millis(250)),
             agent_streams: AtomicUsize::new(0),
             pending_files: Arc::default(),
+            backend_rules: Arc::default(),
         }
+    }
+
+    pub(super) fn backend_rules(&self) -> &Arc<super::backend_rules::RulesCache> {
+        &self.backend_rules
     }
 
     pub(super) fn agent_streams(&self) -> &AtomicUsize {

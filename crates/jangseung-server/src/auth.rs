@@ -31,7 +31,7 @@ pub const LOCAL_USER: &str = "local";
 const REVOCATIONS_FILE: &str = "revocations.json";
 
 /// 인증 판단이 읽는 환경 변수. 앞단이 시작할 때 한 번 읽는다(Node 자식은 같은 환경을 물려받는다)
-const ENV_KEYS: [&str; 55] = [
+const ENV_KEYS: [&str; 56] = [
     // 에이전트 목록(ADR-341)이 "같게 만들 수 없음"을 알아보려고 읽는다: 작업 분해·플릿 기록 폴더, 단가 설정
     "JANGSEUNG_TASK_PLANS_DIR",
     "JANGSEUNG_FLEETS_DIR",
@@ -84,6 +84,8 @@ const ENV_KEYS: [&str; 55] = [
     "JANGSEUNG_SESSION_TOKEN_LIMIT",
     // 세션 만들기의 읽기 단계(ADR-261)가 읽는다: 모델·노력 기본값 파일, 서비스 선택을 두는 상태 폴더, 저장소 호스트 토큰과 호스트 종류
     "JANGSEUNG_MODEL_DEFAULTS_FILE",
+    // 규칙으로 고르기(`route: rules`, ADR-349)가 읽는다: 내가 정한 규칙 파일. **이 목록에 없으면 값이 늘 없는 것으로 읽혀 홈의 기본 자리를 읽는다**
+    "JANGSEUNG_BACKEND_RULES_FILE",
     "JANGSEUNG_PROJECTS_STATE_DIR",
     "JANGSEUNG_GITHUB_TOKEN",
     "JANGSEUNG_GITEA_TOKEN",
