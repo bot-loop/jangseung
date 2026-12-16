@@ -1262,13 +1262,18 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
       ...(local ? { gitDir: path.join(stateDirOf(data.snapshot), '.git') } : { excludedFiles: generatedFilePaths }),
     });
     const projectRoot = await checkpoints.projectRoot();
+    // 이른 거절: 아무것도 바꾸기 전에 작업 복사본의 프로젝트·시크릿을 읽어 상태 코드를 정한다. 복사 모드는 이 값으로 샌드박스·세션을 만들지 않는다:
+    // 아래에서 남은 변경(게이트를 거치지 않았다)을 버리므로 여기서 읽은 값에는 버릴 변경의 설정이 들어 있을 수 있다(#1856). 버린 뒤 다시 읽는다
     // studio.yaml 형식이 틀리면(도그푸딩 마찰 131) 사람이 직접 고쳐야 이어서 작업할 수 있다. 어느 필드가 틀렸는지는
     // SpecError.message에 이미 있으니, 고칠 수 있는 길(작업 복사본의 파일 경로, 되면 마지막 체크포인트 스냅샷 경로)만 덧붙인다
-    const project = await loadProject(projectRoot).catch(async (error: unknown) => {
+    const earlyProject = await loadProject(projectRoot).catch(async (error: unknown) => {
       if (!(error instanceof SpecError)) throw error;
       throw new StudioError(400, `${error.message}\n\n${await describeSpecRecoveryHint(checkpoints, projectRoot)}`);
     });
-    const secrets = await resolveSecrets(project);
+    const earlySecrets = await resolveSecrets(earlyProject);
+    // 만들 때 쓰는 값. 내 폴더 방식은 폴더의 변경을 체크포인트로 남길 뿐 파일을 바꾸지 않아 이 값을 그대로 쓴다. 복사 모드는 버린 뒤 다시 읽은 값으로 바꾼다
+    let project = earlyProject;
+    let secrets = earlySecrets;
     const previous = (await checkpoints.list())[0]!;
     let discarded: string[] = [];
     let discardBackup: DiscardBackup | undefined;
@@ -1279,7 +1284,7 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     let resumeDocsCheckpoint: Checkpoint | undefined;
     if (local) {
       // 샌드박스를 멈춘 동안 IDE에서 고친 파일일 수 있어 버리지 않고 체크포인트로 남긴다
-      const redactor = new Redactor(secrets);
+      const redactor = new Redactor(earlySecrets);
       // 멈추기 전에 에이전트가 바꿔 검증 없이 남은 파일은 직접 수정이 아니라 변경으로 남긴다(ADR-218, N12). 저장 파일의 기억은 옛 파일이면 없고 모양이 틀리면 모든 파일로 읽는다
       const committed = await commitLocalEdits(checkpoints, (text) => redactor.find(text), undefined, restoreKept(data.keptAgentChanges) ?? []).catch((error: unknown) => {
         throw new StudioError(409, `폴더에서 바뀐 파일을 체크포인트로 남기지 못해 이어서 작업하지 않았습니다: ${describe(error)}`);
@@ -1290,13 +1295,16 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     } else {
       // 끝내지 못한 요청이 남긴 변경은 검증 게이트를 통과하지 않았으므로 버리지만, 문서는 먼저 지키고(ADR-099)
       // 남은 변경은 되살릴 수 있게 백업한 뒤에야 마지막 체크포인트에서 시작한다
-      const redactor = new Redactor(secrets);
+      const redactor = new Redactor(earlySecrets);
       const { docsCheckpoint: docs, files, backup, restoredRecords: restored } = await discardWorkingCopy(checkpoints, projectRoot, (text) => redactor.find(text));
       discarded = files;
       discardBackup = backup;
       restoredRecords = restored;
       resumeDocsCheckpoint = docs;
       if (docs) history = [...history, { type: 'docs_checkpoint', checkpoint: docs }];
+      // 서비스 선택·새 샌드박스·세션은 버린 뒤의 작업 복사본(마지막 체크포인트)에서 **다시** 읽고 같은 확인(형식·시크릿)을 다시 돈 값으로만 만든다(#1856, Rust는 ADR-347).
+      // 여기서 걸리면 세션은 멈춘 채이고 버린 변경은 보관본에 있으며 새 샌드박스는 만들지 않는다
+      ({ project, secrets } = await reloadProjectAfterDiscard(id, projectRoot));
     }
     const list = await checkpoints.list();
     const head = list[0]!;
@@ -1384,6 +1392,23 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
   } finally {
     registry.endResume(id);
     release?.();
+  }
+}
+
+/**
+ * 다시 켜기에서 남은 변경을 버린 뒤의 작업 복사본으로 프로젝트와 시크릿을 다시 읽는다(#1856). 버리기 전의 읽기와 같은 확인(형식·시크릿)을 다시 돈다.
+ * 걸리면 409로 거절한다: 세션은 멈춘 채이고 버린 변경은 보관본에 있다. 까닭(파일 경로가 들 수 있다)은 서버 로그에만 남기고 응답 글에는 서버 경로를 싣지 않는다
+ */
+async function reloadProjectAfterDiscard(id: string, projectRoot: string): Promise<{ project: LoadedProject; secrets: Record<string, string> }> {
+  try {
+    const project = await loadProject(projectRoot);
+    return { project, secrets: await resolveSecrets(project) };
+  } catch (error) {
+    console.error(`[b-studio] 세션 ${id}는 남은 변경을 버린 뒤의 프로젝트가 확인에 걸려 이어서 작업하지 않았습니다:`, describe(error));
+    throw new StudioError(
+      409,
+      '남은 변경을 버린 뒤의 마지막 체크포인트 프로젝트(studio.yaml·compose·시크릿)가 확인에 걸려 이어서 작업하지 않았습니다. 세션은 멈춘 채이고 버린 변경은 보관본에 있습니다(까닭은 서버 로그에 있습니다)',
+    );
   }
 }
 
