@@ -1210,6 +1210,9 @@ describe('라우팅이 고른 모델을 CLI에 넘긴다(#988)', () => {
     for (const bad of ['', ' ', '--dangerously-skip-permissions', '-x', 'a b', 'a;rm -rf ~', '$(id)', '`id`', 'a\nb', 'x'.repeat(129)]) {
       expect(() => cliModelArg(bad), bad).toThrow(SandboxError);
     }
+    // 모델 고르기의 "자동"은 CLI가 모르는 이름이다(#1842). 띄우는 쪽이 실제 단계로 바꾸지 못했으면 여기서 막는다
+    for (const auto of ['auto', 'Auto', 'AUTO']) expect(() => cliModelArg(auto), auto).toThrow('CLI에 넘길 모델이 정해지지 않았습니다');
+    expect(cliModelArg('autopilot-1')).toBe('autopilot-1');
   });
 
   it('openHostTerminal: 모델은 PTY 환경 변수로만 넘기고 셸 인자에 잇지 않는다. 주지 않으면 그 변수가 없다', async () => {

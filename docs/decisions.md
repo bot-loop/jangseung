@@ -18534,8 +18534,17 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
   - **고른 이유**: `reason`에 창별 사용률·여유를 붙인다(예: "… Fable로 올립니다 — 한도: 5시간 사용 20%·여유 +0.30, 주간 사용 20%·여유 +0.30"). 결과에는 `base`(규칙표 단계)·`adjustment`(up·down·none)·`quota`(known·unknownReason·pressure·severe·창별 usedPercent·margin·state)가 함께 있다.
   - **한도는 새로 묻지 않는다**: `usage-limits.ts`의 `cached(account)`가 사용량 카드가 읽어 둔 값만 꺼낸다(ADR-187의 10분 간격·429 물러남을 더 부르지 않는다). 마지막 읽기가 실패했으면(429 포함) 지난 값을 쓰지 않는다. `routingQuota(limits)`가 그 값을 고르기 입력(5시간·주간 창과 읽은 시각)으로 바꾸고, 모름·지난 값·오류·Claude가 아닌 값은 없음으로 둔다.
   - fable은 Claude Code의 `--model` 별칭 그대로 넘긴다(Claude Code 2.1.345의 `claude --help`가 `fable`·`opus`·`sonnet`을 별칭으로 적는다. 터미널 모델 인자 검사 `cli_model_arg`도 받는다).
-- **연결하지 않은 것**: 채팅식 경로를 지운 뒤(ADR-251, #1501·#1555) `routeCliTier`를 부르는 실행 경로가 없다. 세션의 단계 기억(`autoTier`)도, 자동 선택의 `route` 이벤트를 내는 자리도 없다. 터미널은 CLI를 처음 띄울 때 세션의 모델을 `--model`로 한 번 넘길 뿐이라 "실행마다 다시 고르기"의 경계가 없다. 그래서 이 판정은 아직 어느 실행에도 쓰이지 않는다. 터미널을 띄울 때 고를지(첫 요청이 없으면 무엇으로 고를지), 고른 이유를 어디에 남길지는 따로 정한다. Rust 엔진(`--engine rust`)도 다루지 않았다.
+- **실행 경로 연결**: 채팅식 경로를 지운 뒤(ADR-251, #1501·#1555) "요청마다 고르기"의 자리가 없어, 모델 "자동"(`auto`)이 터미널 CLI에 `--model=auto`로 그대로 나갔다. CLI는 이 이름을 모른다(트러블슈팅 880). 그래서 **CLI를 띄우는 것을 실행 경계로 삼아** 띄울 때마다 고른다.
+  - Node: 세션 모델이 `auto`이고 백엔드가 claude-code면 터미널 대상에 `model`을 싣지 않고 `resolveModel`을 싣는다(`sessions.ts`의 `terminalModel`). `openSessionTerminal`이 새로 띄울 때만(이미 열렸으면 묻지 않음) 첫 요청 글로 한 번 묻고 돌려받은 단계로 띄운다. 재시작·다시 띄우기·레인·Fleet도 같은 대상을 쓴다. codex 세션의 `auto`는 모델 없이 띄운다.
+  - 첫 요청이 있으면 그 글로, 없거나 읽기만 표시(`[읽기만]`)가 붙은 질문이면 보통 만들기로 본다(빈 요청은 오류가 아니라 sonnet). 한 번 띄운 CLI가 뒤이은 만들기 요청도 받으므로 질문 글의 낱말로 CLI 전체의 단계를 정하지 않고, 만들기로 보므로 haiku도 고르지 않는다.
+  - 한도는 세션 계정(`accountId`, 없으면 기본 claude 계정과 세션의 설정 폴더)의 `usageLimits().cached(…)` → `routingQuota`다. 띄울 때 사용량 API를 새로 부르지 않는다.
+  - stickiness: 띄운 뒤에만 고른 단계를 세션의 새 칸 `terminalAutoTier`에 기억하고 세션 기록에 남긴다(복원 때 네 단계 이름만 받는다). 다음에 띄울 때 그 값이 stickiness 입력이다. 한도를 모르면 위 규칙대로 fable 기억은 보지 않는다.
+  - 이유: 띄운 뒤 세션 알림 하나("모델 자동 고르기: Fable로 터미널을 띄웁니다 — … — 한도: 5시간 사용 20%·여유 +0.30, …", 모르면 그 까닭)를 남긴다. 그 CLI의 터미널 실행 기록(`run_started`)의 `model` 칸에 실제 단계를 싣는다. 열기에 실패하면 기억도 알림도 하지 않는다.
+  - 같은 세션의 다른 CLI 호출도 `auto`를 넘기지 않는다: 한 번 묻는 호출(`claude-code-ask.ts`, 계획·리뷰)은 묻는 글로, 탐색 QA는 앞서 고른 단계로 고른다(둘 다 한도는 보지 않음).
+  - Rust 엔진(`--engine rust`): 한도를 읽지 않는다. `terminal_open.rs`의 `terminal_launch_model`이 `auto`를 한도 모름으로 고른 단계(첫 요청 기준, fable 없음)로 바꾼다. stickiness·알림은 없다.
+  - 마지막 방어선: 두 엔진이 함께 쓰는 모델 인자 검사(`cli_model_arg`)가 `auto`(대소문자 무시)를 거절한다. 바꾸지 못한 길이 남아 있으면 CLI를 띄우지 않는다.
 - **확인**:
   - 시험: `cli-router-quota.test.ts` 30개(올리기 경계 +0.15·+0.1499, 한 창만 여유, 내리기 경계 −0.10·−0.1001, 85%·84.9%, 95%·94.9%, 모름 네 가지와 30분 경계, 초기화 지난 창 다섯, stickiness 셋, 이유 글 셋), `usage-limits.test.ts`에 `cached` 4개·`routingQuota` 2개, `cli_router.rs` 단위 시험 1개. 고치기 전 코드에서 새 시험 36개가 모두 실패했다(함수가 없음).
   - 변이 11개가 모두 잡혔다. Rust 8개(올리기 경계를 `>`로, 내리기 경계를 `<=`로, 85% 경계를 `>`로, 95% 상한 빼기, 초기화 지난 창 검사 빼기, 30분 검사 빼기, 압박 때 stickiness 깨기 빼기, "두 창 모두"를 "한 창이라도"로), TS 3개(실패한 읽기의 표시 빼기, `routingQuota`의 지난 값·오류 검사 빼기, `cached`의 꺼 둠 검사 빼기).
-  - 진짜 사용량 API·진짜 모델로는 돌려 보지 않았다.
+  - 연결 시험(두 번째 커밋): `terminal-auto-model.test.ts`·`sessions-terminal.test.ts`(auto 대상에 `auto` 없음, 넉넉+위험 → fable, 압박 → 한 단계 내림, 모름 → 규칙표, 첫 요청 없음 → sonnet, 다시 띄울 때 stickiness, 알림 이유)·`session-terminal.test.ts`(새로 열 때만 묻고 연 뒤에만 기억)·`sessions-terminal-gateway.test.ts`(실행 기록의 모델 칸, 저장·복원)·`claude-code-ask.test.ts`·`host-terminal.test.ts`, Rust `engine_terminal_auto_model.rs`·`cli_model_arg_refuses_the_auto_placeholder`·`empty_prompt_is_a_normal_build`. 변이 18개가 모두 잡혔다(auto 바꾸기·한도 넘기기·stickiness 기억과 입력·저장·복원·실행 기록 모델·알림·열 때 고르기·열기 전에 알림·한 번 묻기·탐색 QA·읽기만 거르기·저장 값 검증, Rust 엔진 바꾸기·인자 거절·빈 요청·읽기만 거르기).
+  - 진짜 사용량 API·진짜 모델로는 돌려 보지 않았다. `claude --model auto`가 실패하는 것은 진짜 CLI(2.1.345)로 한 번 쟀다(트러블슈팅 880).

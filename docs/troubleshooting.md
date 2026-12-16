@@ -11458,3 +11458,9 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 - 원인: 감시가 복구 오류를 `GatewayIoError::message()` 그대로 사유로 넘겼다. 이 글은 Node의 `SandboxError` 꼴(제목\n상세)이고 상세가 경로다. 열기 거절 글의 경로를 뺀 #1813은 감시 쪽을 범위 밖으로 남겼다.
 - 고침: 감시(`engine/terminal_watch.rs`의 `restore_failure_text`)가 첫 줄(제목)만 사유로 싣고, 줄을 뺐으면 전체 글을 서버 로그로 보낸다. 제목은 사유마다 다르다(링크, 만들기, 기억한 자리와 다름, 이미 지움, OS 오류). 그래서 경로를 빼도 서로 다른 위반이 같은 글이 되지 않는다. 위반 상태, 살아 있는 위반, 막기는 그대로다. 코어 판정과 Node는 건드리지 않았다(Node 감시는 자기 사유 글을 그대로 낸다).
 - 교훈: 한 출구의 경로를 뺐으면 같은 오류 글이 나가는 다른 출구(감시·이벤트·로그)도 찾아본다(AGENTS.md "지적받은 결함은 같은 시험을 기존 코드에 돌려 본다").
+
+## 880. 모델 "자동" 세션의 터미널이 `--model=auto`로 CLI를 띄워 시작하지 못했다(#1842)
+- 증상: 모델 고르기에서 "자동"을 고른 claude-code 세션의 터미널이 `claude --model=auto`로 CLI를 띄웠다. 진짜 Claude Code 2.1.345에서 `claude -p --model auto --output-format json "…"`는 exit 1, `is_error: true`, "There's an issue with the selected model (auto)…"로 끝나고 표준 오류에 `[claude-code:unrecognized_model] {"model":"auto"}`를 남겼다(2026-12-11 한 번 잼). 같은 세션의 계획·리뷰 한 번 묻기(`claude-code-ask.ts`)와 탐색 QA도 `--model auto`를 넘겼다. Rust 엔진도 같았다.
+- 원인: `auto`는 b-studio가 "요청마다 고른다"는 뜻으로 둔 값이고 CLI의 모델 이름이 아니다. 채팅식 경로를 지우면서(#1501·#1555) 요청마다 고르던 자리가 사라졌는데, 터미널은 세션 모델을 `cliModelOverride`로 걸러 그대로 넘겼다. 모델 인자 검사(`cli_model_arg`)는 꼴만 보아 `auto`를 받았다.
+- 고침: CLI를 띄울 때마다 실제 단계를 고른다(ADR-343 "실행 경로 연결"). Node는 터미널 대상의 `resolveModel`이 첫 요청·캐시된 구독 한도·앞서 고른 단계(`terminalAutoTier`)로 고르고, 한 번 묻기는 묻는 글로, 탐색 QA는 앞서 고른 단계로 고른다. Rust 엔진은 `terminal_launch_model`이 한도 모름으로 고른다. 두 엔진의 `cli_model_arg`가 `auto`(대소문자 무시)를 거절해 놓친 길이 있으면 띄우지 않는다. 고치기 전 시험은 대상의 모델이 `auto`였고(`expected 'auto' not to be 'auto'`), 한 번 묻기는 `--model auto`를 넘겼고(`expected 'auto' to be 'opus'`), 인자 검사 시험이 실패했다.
+- 교훈: 화면의 선택지 값이 바깥 프로그램의 인자로 나가면 그 값이 바깥 프로그램이 아는 이름인지 본다. 값을 뜻으로 바꾸던 자리를 지우면 그 값이 나가는 길을 모두 찾는다(`cliModelOverride`를 부르는 곳, `--model`을 붙이는 곳).

@@ -118,6 +118,26 @@ pub const QUOTA_MAX_AGE_MS: f64 = 30.0 * 60_000.0;
 const FIVE_HOUR_MS: f64 = 5.0 * 60.0 * 60_000.0;
 const WEEK_MS: f64 = 7.0 * 24.0 * 60.0 * 60_000.0;
 
+/// 한도를 보는 고르기의 규칙표 단계. 요청 글이 비었으면(터미널을 첫 요청 없이 띄움) 오류 대신 보통 만들기로 본다: sonnet(stickiness는 그대로)
+fn decide_or_empty(prompt: &str, intent: &str, sticky_tier: Option<&str>) -> Result<BaseRoute, String> {
+    if !js::trim(prompt).is_empty() {
+        return decide(prompt, intent, sticky_tier);
+    }
+    if let Some(sticky) = sticky_tier.filter(|s| !s.is_empty()) {
+        if tier_index(sticky) > tier_index("sonnet") {
+            let tier = CLI_TIERS[tier_index(sticky) as usize];
+            return Ok(BaseRoute {
+                tier,
+                reason: format!("이 세션에서 이미 {}로 성공했어 그대로 유지합니다(모델을 바꾸면 캐시가 새로 생겨 비용이 늘어납니다)", tier_label(tier).unwrap_or("")),
+                complexity: "normal",
+                risk: "normal",
+                stuck: true,
+            });
+        }
+    }
+    Ok(BaseRoute { tier: "sonnet", reason: "첫 요청이 없어 보통 만들기로 보고 Sonnet 5을 선택합니다".into(), complexity: "normal", risk: "normal", stuck: false })
+}
+
 fn auto_index(tier: &str) -> Option<usize> {
     AUTO_TIERS.iter().position(|t| *t == tier)
 }
@@ -213,7 +233,10 @@ pub fn route_cli_tier_with_quota(
     quota_json: Option<&str>,
     now_ms: f64,
 ) -> Result<String, String> {
-    let current = decide(prompt, intent, sticky_tier)?;
+    let empty = js::trim(prompt).is_empty();
+    // 빈 요청은 만들기로 본다(질문 표시가 없는 첫 요청 없음)
+    let intent = if empty { "build" } else { intent };
+    let current = decide_or_empty(prompt, intent, sticky_tier)?;
     let quota: Option<QuotaInput> = match quota_json.filter(|text| !text.is_empty() && *text != "null") {
         Some(text) => Some(serde_json::from_str(text).map_err(|error| format!("한도 값을 읽지 못했습니다: {error}"))?),
         None => None,
@@ -263,7 +286,7 @@ pub fn route_cli_tier_with_quota(
     let mut adjustment = "none";
 
     if known && intent != "ask" {
-        let natural = decide(prompt, intent, None)?.tier;
+        let natural = decide_or_empty(prompt, intent, None)?.tier;
         // 이 실행이 한도를 보지 않았다면 쓸 단계: ADR-091 규칙표 + stickiness(fable 기억 포함)
         let sticky_fable = sticky_tier == Some("fable");
         let would: &'static str = if sticky_fable { "fable" } else { current.tier };
@@ -365,6 +388,16 @@ mod tests {
         let out = route_cli_tier_with_quota(prompt, "build", sticky, quota_json, NOW).unwrap();
         let start = out.find(r#""tier":""#).unwrap() + 8;
         out[start..start + out[start..].find('"').unwrap()].to_string()
+    }
+
+    /// 터미널을 첫 요청 없이 띄우면 빈 요청이다(#1842). 오류가 아니라 보통 만들기(sonnet)이고, stickiness와 한도 압박은 그대로 쓴다. 규칙표만 쓰는 고르기는 지금처럼 거절한다
+    #[test]
+    fn empty_prompt_is_a_normal_build() {
+        assert_eq!(tier("", None, None), "sonnet");
+        assert_eq!(tier(" \n", None, Some(&quota(&[("five_hour", 10.0, 0.5), ("weekly", 10.0, 0.5)]))), "sonnet");
+        assert_eq!(tier("", Some("opus"), None), "opus");
+        assert_eq!(tier("", Some("opus"), Some(&quota(&[("five_hour", 96.0, 0.5), ("weekly", 10.0, 0.5)]))), "sonnet");
+        assert!(route_cli_tier("", "build", None).is_err());
     }
 
     #[test]

@@ -221,3 +221,27 @@ describe('routeCliTierWithQuota — 고른 이유', () => {
     expect(decision.reason).toContain('5시간 초기화 지남');
   });
 });
+
+describe('routeCliTierWithQuota — 첫 요청이 없을 때(터미널을 요청 없이 띄움)', () => {
+  it('빈 요청은 오류 없이 보통 만들기로 보고 sonnet을 고른다(한도를 몰라도)', () => {
+    const decision = routeCliTierWithQuota({ prompt: '', intent: 'build' }, undefined, NOW);
+    expect(decision.tier).toBe('sonnet');
+    expect(decision.complexity).toBe('normal');
+    expect(decision.risk).toBe('normal');
+    expect(decision.reason).toContain('첫 요청');
+  });
+
+  it('여유가 넉넉해도 빈 요청은 fable로 올리지 않는다(올리기는 복잡·위험 요청만)', () => {
+    expect(routeCliTierWithQuota({ prompt: '  ', intent: 'build' }, ROOMY(), NOW).tier).toBe('sonnet');
+  });
+
+  it('빈 요청에도 stickiness와 한도 압박 규칙을 그대로 쓴다', () => {
+    expect(routeCliTierWithQuota({ prompt: '', intent: 'build', stickyTier: 'opus' }, quota(win('five_hour', 50, 0.5), win('weekly', 50, 0.5)), NOW).tier).toBe('opus');
+    expect(routeCliTierWithQuota({ prompt: '', intent: 'build', stickyTier: 'fable' }, quota(win('five_hour', 90, 0.05), win('weekly', 20, 0.5)), NOW).tier).toBe('opus');
+    expect(routeCliTierWithQuota({ prompt: '', intent: 'build', stickyTier: 'opus' }, quota(win('five_hour', 96, 0.05), win('weekly', 20, 0.5)), NOW).tier).toBe('sonnet');
+  });
+
+  it('규칙표(routeCliTier)는 지금처럼 빈 요청을 거절한다', () => {
+    expect(() => routeCliTier({ prompt: '', intent: 'build' })).toThrow();
+  });
+});
