@@ -535,6 +535,20 @@ export const deskScenarios: Scenario[] = ([
     },
   },
   {
+    name: 'desk-local-boot',
+    covers: 'desk의 지금 켜기(boot) + 내 폴더(local) 방식: 사용자 폴더의 샌드박스를 켜고 202로 답하며, 켠 뒤 사용자 폴더에서 만든 파일이 파일 변경 알림으로 온다(기준 사진의 가짜 compose에는 바인드 마운트가 없어 개발 서버에 알린 경로·log는 없다)',
+    options: terminalOptions(),
+    files: ['app/hello.txt', 'app/made-outside.txt'],
+    run: async ({ start, driver, workDir }) => {
+      const id = await start({ workspace: 'local' });
+      await driver.call('지금 켜기', 'POST', `/api/sessions/${id}/boot`);
+      await driver.waitFor('서비스 준비', (event) => event.type === 'status' && event.status === 'ready');
+      await writeFile(path.join(workDir(), 'app/made-outside.txt'), '사용자가 밖에서 만든 파일\n');
+      await driver.waitFor('파일 변경 알림', (event) => event.type === 'files_changed');
+      await driver.call('이미 켜진 세션 켜기', 'POST', `/api/sessions/${id}/boot`);
+    },
+  },
+  {
     name: 'desk-check-changes',
     covers: 'desk의 확인 선언 변경 허용(check-changes): 다음 요청 하나에서 켜고 끄며, boolean이 아니면 400',
     options: terminalOptions(),
