@@ -122,9 +122,10 @@ impl GateEffects for Fx {
     fn test_changes(&self) -> crate::gate_host::EffectFuture<Vec<jangseung_guard::test_weakening::Change>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    fn find_secrets(&self, content: &str) -> Result<Vec<String>, SandboxFailure> {
+    fn find_secrets(&self, content: &str) -> crate::gate_host::SandboxFuture<Vec<String>> {
         lock(&self.secret_calls).push(content.to_owned());
-        lock(&self.secrets).clone()
+        let result = lock(&self.secrets).clone();
+        Box::pin(async move { result })
     }
 }
 
