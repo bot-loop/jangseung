@@ -127,6 +127,8 @@ interface NativeGuard {
     token: string,
     allowedHosts: string[],
     routes: string[],
+    /** 정한 라우트에만 쓰는 토큰(#1887). 라우트 이름은 `routes`의 원문과 글자 그대로 같은 것만 센다 */
+    scopedTokens: Array<{ token: string; routes: string[] }>,
     handler: (request: NativeLoopbackRequest) => Promise<NativeLoopbackResponse>,
   ): Promise<{ id: number; port: number }>;
   /**
@@ -365,7 +367,7 @@ interface NativeGuard {
   /** 터미널에 넘길 환경(허용한 이름만). `env`는 `[[이름, 값], …]`의 나온 순서 */
   terminalHostTerminalEnv(gatewayDir: string | undefined | null, env: string[][]): string;
   /** 이 컴퓨터용 CLI 설정 JSON(`JSON.stringify(settings, null, 2)`와 같은 글자, 끝의 줄바꿈 없음) */
-  terminalHostGatewaySettingsJson(dir: string, nodePath: string, hookUrl: string, hookToken: string): string;
+  terminalHostGatewaySettingsJson(dir: string, nodePath: string, hookUrl: string, telemetryToken: string): string;
   /** claude 감싸개 글. `<cli> --mcp-config M --settings S` 순서를 지킨다(ADR-219) */
   terminalHostCliWrapper(dir: string, claudePath: string, configDir?: string | null): string;
   /** zsh 시작 파일 넷(이름, 내용)을 나온 순서대로 */
@@ -378,8 +380,8 @@ interface NativeGuard {
   terminalHostFallbackCommand(dir: string, kind: string): string;
   /** 관문의 훅 답 꼴(JSON 글자). `kind`: `none`·`message`·`block`·`session_start`·`prompt_note`·`pre_tool_deny` */
   terminalHookResponse(kind: string, text?: string | null): string;
-  /** 훅 입력(JSON 글)이 로컬 토큰 파일을 가리키면 막는 글(#1850). Rust 관문과 같은 판정이다 */
-  terminalLocalTokenDeny(hookInputJson: string, home?: string | null, configured?: string | null): string | null | undefined;
+  /** 훅 입력(JSON 글)이 로컬 토큰 파일(#1850)이나 관문 폴더(#1887)를 가리키면 막는 글. Rust 관문과 같은 판정이다. `gatewayRoot`는 설정한 관문 뿌리(절대 경로) */
+  terminalLocalTokenDeny(hookInputJson: string, home?: string | null, configured?: string | null, gatewayRoot?: string | null): string | null | undefined;
   /** 관문 폴더 자리를 준비하고 링크를 푼 진짜 경로를 돌려준다 */
   terminalPrepareHostGateway(root: string, sandboxId: string): Promise<string>;
   /** 관문 폴더에 기대하는 파일을 쓴다(내용이 같으면 그대로 두고 권한만 다시 조인다) */

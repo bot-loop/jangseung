@@ -446,7 +446,7 @@ fn target_of(world: &Gateway, id: &str) -> TerminalTarget {
     TerminalTarget { sandbox_id: id.to_owned(), root: world.work.to_string_lossy().into_owned(), ..TerminalTarget::default() }
 }
 
-const GATEWAY_TEXT: &str = r#"{"hookUrl":"http://127.0.0.1:1","hookToken":"hook-token","mcpUrl":"http://127.0.0.1:1/mcp","mcpToken":"mcp-token"}"#;
+const GATEWAY_TEXT: &str = r#"{"hookUrl":"http://127.0.0.1:1","hookToken":"hook-token","telemetryToken":"telemetry-token","mcpUrl":"http://127.0.0.1:1/mcp","mcpToken":"mcp-token"}"#;
 
 async fn prepared(world: &Gateway, id: &str) -> (HostTerminalBackend, String, Arc<SavedGateway>) {
     let backend = backend_of(world);

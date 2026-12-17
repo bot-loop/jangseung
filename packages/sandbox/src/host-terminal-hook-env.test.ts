@@ -33,7 +33,7 @@ async function tempDir(prefix: string): Promise<string> {
   return dir;
 }
 
-const address = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
+const address = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
 
 type HookEntry = { type: string; command: string };
 function commandsOf(settings: Record<string, unknown>): string[] {
@@ -183,7 +183,7 @@ describe('Codex 훅 명령(#1475)', () => {
 
 describe('컨테이너 방식 훅 명령(#1475)', () => {
   it('관리 설정의 훅·상태 줄 명령이 빈 환경에서 컨테이너의 node로 뜬다', () => {
-    const settings = agentManagedSettings({ hookUrl: address.hookUrl, hookToken: address.hookToken });
+    const settings = agentManagedSettings({ hookUrl: address.hookUrl, telemetryToken: address.telemetryToken });
     const commands = commandsOf(settings);
     expect(commands.length).toBeGreaterThan(15);
     for (const command of commands) expect(command, command).toMatch(/^\/usr\/bin\/env -i \/usr\/local\/bin\/node \/etc\/claude-code\/b-studio-hook\.mjs [a-z-]+$/u);

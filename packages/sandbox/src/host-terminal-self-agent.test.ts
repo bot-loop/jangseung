@@ -28,7 +28,7 @@ async function tempDir(prefix: string): Promise<string> {
   return dir;
 }
 
-const address = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
+const address = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
 const plain: HostCli = { kind: 'claude', cliPath: '/usr/local/bin/claude', nodePath: '/usr/local/bin/node' };
 const selfCli: HostCli = {
   ...plain,

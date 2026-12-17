@@ -37,7 +37,10 @@ pub const WRAPPER_MODE: u32 = 0o700;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatewayAddress {
     pub hook_url: String,
+    /// 훅 라우트를 부르는 토큰. 관문 폴더의 주소 파일에만 적는다(훅 스크립트가 읽는다). CLI 설정의 `env`에는 싣지 않는다(#1887)
     pub hook_token: String,
+    /// 관측 수신(`/v1/logs`)에만 쓰는 토큰(#1887). CLI 설정의 `env`(OTLP 머리글)에 싣는다
+    pub telemetry_token: String,
     pub mcp_url: String,
     pub mcp_token: String,
 }
@@ -123,7 +126,7 @@ pub fn expected_host_gateway_files(address: &GatewayAddress, dir: &str, cli: &Ho
     let mut files: Vec<(String, (String, u32))> = vec![
         (
             SETTINGS_FILE.to_owned(),
-            file(format!("{}\n", host_gateway_settings_json(dir, &cli.node_path, &address.hook_url, &address.hook_token))),
+            file(format!("{}\n", host_gateway_settings_json(dir, &cli.node_path, &address.hook_url, &address.telemetry_token))),
         ),
         (MCP_FILE.to_owned(), file(managed_mcp_json(address))),
         (HOOK_SCRIPT_NAME.to_owned(), file(AGENT_HOOK_SCRIPT.to_owned())),

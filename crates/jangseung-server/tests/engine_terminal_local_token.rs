@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use jangseung_guard::local_token_guard::{LocalTokenTargets, LOCAL_TOKEN_DENY};
+use jangseung_guard::local_token_guard::{LocalTokenTargets, GATEWAY_DIR_DENY, LOCAL_TOKEN_DENY};
 use jangseung_server::auth::Env;
 use jangseung_server::engine::terminal_core::BoxFut;
 use jangseung_server::engine::terminal_gateway::{dispatch, local_token_targets_for, GatewayHandlers, HookInput, PreToolOutcome, HOOK_ROUTES, UNREADABLE_READ_DENY};
@@ -56,6 +56,18 @@ fn world() -> World {
     std::os::unix::fs::symlink(format!("{home}/.cache/jangseung/launch"), format!("{work}/launch-link")).unwrap();
     std::os::unix::fs::symlink(format!("{home}/.cache"), format!("{work}/cache-link")).unwrap();
     assert!(Path::new(&format!("{work}/tok-link")).exists());
+    // 관문 폴더(#1887): 가짜 토큰만 쓴다
+    let gateway = format!("{home}/.cache/jangseung/agent-gateway/sb-1");
+    std::fs::create_dir_all(format!("{gateway}/bin")).unwrap();
+    for name in ["b-studio-gateway.json", "settings.json", "b-studio-hook.mjs"] {
+        std::fs::write(format!("{gateway}/{name}"), "{\"token\":\"fake\"}\n").unwrap();
+    }
+    for dir in [format!("{home}/.cache/b-studio/agent-gateway/sb-2"), format!("{root}/gw-custom/sb-3")] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(format!("{dir}/b-studio-gateway.json"), "{\"token\":\"fake\"}\n").unwrap();
+    }
+    std::os::unix::fs::symlink(&gateway, format!("{work}/gw-link")).unwrap();
+    std::os::unix::fs::symlink(format!("{gateway}/b-studio-gateway.json"), format!("{work}/addr-link")).unwrap();
     World { _dir: dir, root, home, work }
 }
 
@@ -119,8 +131,9 @@ async fn 사례표의_도구_호출을_Node와_같게_막고_연다() {
         assert_eq!(response.status, 200, "{name}");
         let reason = denied(&response.body);
         let seen = handlers.seen.lock().unwrap().clone();
+        let want = if case["reason"] == "gateway" { GATEWAY_DIR_DENY } else { LOCAL_TOKEN_DENY };
         let ok = match case["expect"].as_str().unwrap() {
-            "deny" => reason.as_deref() == Some(LOCAL_TOKEN_DENY) && seen.is_empty(),
+            "deny" => reason.as_deref() == Some(want) && seen.is_empty(),
             _ => reason.is_none() && (path != "/pre-tool" || seen == vec![case["tool"].as_str().unwrap().to_owned()]),
         };
         if !ok {

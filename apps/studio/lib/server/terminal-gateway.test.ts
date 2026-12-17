@@ -29,7 +29,7 @@ function post(url: string, token: string, body: unknown, host?: string): Promise
   const target = new URL(url);
   return new Promise((resolve, reject) => {
     const request = httpRequest(
-      { host: '127.0.0.1', port: target.port, path: target.pathname, method: 'POST', headers: { host: host ?? target.host, 'content-type': 'application/json', authorization: `Bearer ${token}` } },
+      { host: '127.0.0.1', port: target.port, path: target.pathname + target.search, method: 'POST', headers: { host: host ?? target.host, 'content-type': 'application/json', authorization: `Bearer ${token}` } },
       (response) => {
         const chunks: Buffer[] = [];
         response.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -161,7 +161,7 @@ describe('관문 서버', () => {
       }),
     );
     opened.push(gateway);
-    expect(Object.keys(gateway.address).sort()).toEqual(['hookToken', 'hookUrl', 'mcpToken', 'mcpUrl']);
+    expect(Object.keys(gateway.address).sort()).toEqual(['hookToken', 'hookUrl', 'mcpToken', 'mcpUrl', 'telemetryToken']);
     expect(gateway.address.hookUrl).toMatch(/^http:\/\/host\.docker\.internal:\d+$/);
     expect(gateway.address.mcpUrl).toMatch(/^http:\/\/host\.docker\.internal:\d+\/mcp$/);
     // 두 서버의 토큰은 다르다
@@ -192,6 +192,35 @@ describe('관문 서버', () => {
     // 루프백이 아닌 Host는 받지 않는다
     expect((await post(url, gateway.address.hookToken!, body, `host.docker.internal:${port}`)).status).toBe(403);
     expect(seen).toHaveLength(1);
+  });
+
+  it('관측 토큰(CLI 설정의 env에 싣는 값)은 /v1/logs만 부르고 훅 라우트는 401이다(#1887)', async () => {
+    const called: string[] = [];
+    const note = (name: string) => async () => {
+      called.push(name);
+      return {};
+    };
+    const gateway = await startTerminalGateway(
+      handlers({ telemetry: async () => void called.push('telemetry'), stop: note('stop') as never, prompt: note('prompt') as never, preTool: note('preTool') as never, sessionEnd: async () => void called.push('sessionEnd') }),
+      '127.0.0.1',
+    );
+    opened.push(gateway);
+    const { hookUrl, hookToken, telemetryToken, mcpToken } = gateway.address;
+    expect(telemetryToken).toMatch(/^[0-9a-f]{48}$/);
+    expect(new Set([hookToken, telemetryToken, mcpToken]).size).toBe(3);
+    const port = new URL(hookUrl).port;
+    const host = `127.0.0.1:${port}`;
+    expect(await post(`${hookUrl}/v1/logs`, telemetryToken, {}, host)).toEqual({ status: 200, body: {} });
+    for (const route of ['/stop', '/prompt', '/pre-tool', '/read-guard', '/session-start', '/session-end', '/stop-failure', '/notification', '/activity', '/statusline', '/startup-check', '/ping']) {
+      expect((await post(`${hookUrl}${route}`, telemetryToken, { tool_name: 'Write' }, host)).status, route).toBe(401);
+    }
+    for (const near of ['/v1/logs/', '/V1/logs', '/v1/logs?x=1', '/v1//logs']) {
+      expect((await post(`${hookUrl}${near}`, telemetryToken, {}, host)).status, near).toBe(401);
+    }
+    expect(called).toEqual(['telemetry']);
+    // 훅 토큰은 그대로 모든 라우트를 부른다
+    expect((await post(`${hookUrl}/stop`, hookToken, {}, host)).status).toBe(200);
+    expect((await post(`${hookUrl}/v1/logs`, hookToken, {}, host)).status).toBe(200);
   });
 
   it('이 컴퓨터 방식이면 루프백 호스트로 열고, host.docker.internal로 온 요청은 받지 않는다', async () => {

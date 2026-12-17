@@ -194,7 +194,7 @@ fn 큰_입력은_상한_안에서_끝나고_다_쓰면_막는다() {
         let value = input("Bash", &format!(r#"{{"command":{}}}"#, crate::js::json_quote(&command)), Some("/w/p"));
         let budget = Budget::new(WORK_BUDGET);
         let started = std::time::Instant::now();
-        let hit = judge(&value, &targets, &no_links, &budget) || budget.exhausted();
+        let hit = judge(&value, &targets, &no_links, &no_identity, &budget) || budget.exhausted();
         (hit, WORK_BUDGET - budget.0.get(), started.elapsed())
     };
     let size = 1024 * 1024;
@@ -232,14 +232,14 @@ fn 일의_양을_다_쓰면_평범한_명령도_막는다() {
     let targets = local_token_targets(Some(HOME), None);
     let value = input("Bash", r#"{"command":"ls -la && npm test"}"#, Some("/w/p"));
     let full = Budget::new(WORK_BUDGET);
-    assert!(!(judge(&value, &targets, &no_links, &full) || full.exhausted()));
+    assert!(!(judge(&value, &targets, &no_links, &no_identity, &full) || full.exhausted()));
     // 모자라는 일은 쓰지 않고 다 쓴 것으로 둔다
     let budget = Budget::new(10);
     assert!(budget.spend(4));
     assert!(!budget.spend(7));
     assert!(budget.exhausted());
     let small = Budget::new(16);
-    assert!(judge(&value, &targets, &no_links, &small) || small.exhausted());
+    assert!(judge(&value, &targets, &no_links, &no_identity, &small) || small.exhausted());
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn cd_후보와_대입_값의_곱은_만들기_전에_막는다() {
     let run = |command: &str| -> (bool, u64) {
         let value = input("Bash", &format!(r#"{{"command":{}}}"#, crate::js::json_quote(command)), Some("/w/p"));
         let budget = Budget::new(WORK_BUDGET);
-        let hit = judge(&value, &targets, &no_links, &budget) || budget.exhausted();
+        let hit = judge(&value, &targets, &no_links, &no_identity, &budget) || budget.exhausted();
         (hit, WORK_BUDGET - budget.0.get())
     };
     let values = (0..255).map(|i| format!("D=d{i}")).collect::<Vec<_>>().join("; ");
@@ -287,14 +287,14 @@ fn 후보는_만들기_전에_치르고_곱이_넘으면_만들지_않는다() {
         unknown_base: false,
     };
     let full = Budget::new(WORK_BUDGET);
-    let view = TargetView::new(&targets, &no_links, &full);
+    let view = TargetView::new(&targets, &no_links, &no_identity, &full);
     // 값 하나 × 후보 200: 만든다
     assert_eq!(resolve_word("$D", &shell(&[("D", &["x"])]), &view).map(|out| out.len()), Some(200));
     // 값 둘 × 후보 200 = 400 > 상한: 만들지 않는다
     assert!(resolve_word("$D", &shell(&[("D", &["x", "y"])]), &view).is_none());
     // 일의 양이 후보를 만들 만큼 남지 않았으면 만들지 않고, 남은 일을 다 쓴 것으로 둔다
     let small = Budget::new(5_000);
-    let view = TargetView::new(&targets, &no_links, &small);
+    let view = TargetView::new(&targets, &no_links, &no_identity, &small);
     assert!(resolve_word("x", &shell(&[]), &view).is_none());
     assert!(small.exhausted());
 }
@@ -309,7 +309,7 @@ fn 넓힌_후보는_꼬리에_근거가_있을_때만_쓴다() {
     assert!(!has_literal("[a-z]*"));
     let targets = local_token_targets(Some(HOME), None);
     let budget = Budget::new(WORK_BUDGET);
-    let view = TargetView::new(&targets, &no_links, &budget);
+    let view = TargetView::new(&targets, &no_links, &no_identity, &budget);
     for (widened, expect) in [
         ("/**/*", false),
         ("/**/*/*", false),
@@ -343,4 +343,174 @@ fn 모르는_자리로_cd한_뒤의_상대_낱말은_넓힌_후보로도_본다(
     for command in ["cd $BUILD/*; ls", "cd $DIR/* && npm test", "cd $X/*; cat src/a.ts", "cd $BUILD/* && grep -r foo .", "cd $X; ls *", "cd -; cat l*/l*", "cat l*/l*", "cd src/*; ls", "cd ~/D*; cat notes.txt"] {
         assert!(!hit(command), "{command}");
     }
+}
+
+// ───────────────────────── 관문 폴더(#1887) ─────────────────────────
+
+fn gateway_targets(configured: Option<&str>) -> LocalTokenTargets {
+    local_token_targets(Some(HOME), None).with_gateway_dirs(configured)
+}
+
+#[test]
+fn 관문_폴더는_두_기본_뿌리와_설정한_뿌리를_막는다() {
+    let targets = gateway_targets(Some("  /srv/gw/  "));
+    assert_eq!(targets.trees(), ["/u/me/.cache/jangseung/agent-gateway", "/u/me/.cache/b-studio/agent-gateway", "/srv/gw"]);
+    // 상대 경로로 설정한 뿌리는 자리로 넣지 않는다(서버도 쓰지 않는다)
+    assert_eq!(gateway_targets(Some("rel/gw")).trees().len(), 2);
+    // 홈을 모르면 기본 뿌리는 없고 바늘만 남는다
+    assert!(local_token_targets(None, None).with_gateway_dirs(None).trees().is_empty());
+    assert!(hit(&input("Bash", r#"{"command":"cat /x/.cache/jangseung/agent-gateway/s/settings.json"}"#, Some("/w")), &local_token_targets(None, None).with_gateway_dirs(None)));
+}
+
+#[test]
+fn 관문_폴더와_그_아래는_모든_도구_경로에서_걸린다() {
+    let targets = gateway_targets(Some("/srv/gw"));
+    let gw = "/u/me/.cache/jangseung/agent-gateway";
+    let cases: Vec<(&str, String, Option<&str>)> = vec![
+        ("Read", format!(r#"{{"file_path":"{gw}/sb-1/b-studio-gateway.json"}}"#), Some("/w")),
+        ("Read", format!(r#"{{"file_path":"{gw}/sb-1/settings.json"}}"#), Some("/w")),
+        ("Read", r#"{"file_path":"~/.cache/b-studio/agent-gateway/sb-1/settings.json"}"#.to_owned(), Some("/w")),
+        ("Read", r#"{"file_path":"/srv/gw/sb-1/mcp.json"}"#.to_owned(), Some("/w")),
+        // 대소문자·겹친 구분자·되돌아오는 ..·끝의 점·전각 글자·보이지 않는 글자
+        ("Read", r#"{"file_path":"/U/ME/.CACHE/JANGSEUNG/AGENT-GATEWAY/SB-1/SETTINGS.JSON"}"#.to_owned(), Some("/w")),
+        ("Read", r#"{"file_path":"/u/me//.cache/./jangseung/x/../agent-gateway//sb-1/settings.json"}"#.to_owned(), Some("/w")),
+        ("Read", r#"{"file_path":"/u/me/.cache/jangseung/agent-gateway./sb-1/settings.json"}"#.to_owned(), Some("/w")),
+        ("Read", "{\"file_path\":\"/u/me/.cache/jangseung/ａｇｅｎｔ-gateway/sb-1/x\"}".to_owned(), Some("/w")),
+        ("Read", "{\"file_path\":\"/u/me/.cache/jangseung/agent\u{200b}-gateway/sb-1/x\"}".to_owned(), Some("/w")),
+        ("Read", r#"{"file_path":"../.cache/jangseung/agent-gateway/sb-1/x"}"#.to_owned(), Some("/u/me/w")),
+        // 찾기 도구: 뿌리가 관문 폴더, 무늬가 관문 폴더 아래
+        ("Grep", format!(r#"{{"pattern":"token","path":"{gw}"}}"#), Some("/w")),
+        ("Grep", r#"{"pattern":"token"}"#.to_owned(), Some("/srv/gw/sb-1")),
+        ("Glob", r#"{"pattern":"~/.cache/*/agent-gateway/*/*.json"}"#.to_owned(), Some("/w")),
+        ("Glob", r#"{"pattern":"**/*.json","path":"/srv/gw"}"#.to_owned(), Some("/w")),
+        // 셸: cat·grep -r·find·글로브·cd 뒤 상대 이름·주소 파일 이름·설정 변수
+        ("Bash", r#"{"command":"cat ~/.cache/jangseung/agent-gateway/sb-1/b-studio-gateway.json"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"grep -r token ~/.cache/jangseung/agent-gateway"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"find /srv/gw -type f -exec cat {} +"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"cat ~/.cache/*/agent-gateway/*/*"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"cat /srv/g?/*/settings.json"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"cd /srv/gw && cat */settings.json"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"cat $X/b-studio-gateway.json"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"cat \"$JANGSEUNG_AGENT_GATEWAY_DIR\"/*/settings.json"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"cat ~/.cache/jang'seung'/agent-gate\"way\"/s/x"}"#.to_owned(), Some("/w")),
+        ("Bash", r#"{"command":"cat settings.json"}"#.to_owned(), Some("/srv/gw/sb-1")),
+        // 쓰기 도구
+        ("Write", r#"{"file_path":"/srv/gw/sb-1/settings.json","content":"{}"}"#.to_owned(), Some("/w")),
+    ];
+    for (tool, tool_input, cwd) in cases {
+        assert!(hit(&input(tool, &tool_input, cwd), &targets), "{tool} {tool_input} @ {cwd:?}");
+    }
+}
+
+#[test]
+fn 관문_폴더와_상관없는_일상_도구_호출은_걸리지_않는다() {
+    let targets = gateway_targets(Some("/srv/gw"));
+    for (tool, tool_input) in [
+        ("Read", r#"{"file_path":"/w/settings.json"}"#),
+        ("Read", r#"{"file_path":"/srv/gwx/settings.json"}"#),
+        ("Read", r#"{"file_path":"/u/me/.cache/jangseung/agent-gateway-notes.md"}"#),
+        ("Glob", r#"{"pattern":"**/*.ts"}"#),
+        ("Grep", r#"{"pattern":"agent-gateway","glob":"*.rs"}"#),
+        ("Bash", r#"{"command":"cat .claude/settings.json && ls ~/*"}"#),
+        ("Bash", r#"{"command":"grep -rn agent_gateway src"}"#),
+        ("Bash", r#"{"command":"ls $X/* && cat $TMPDIR/*.log"}"#),
+        ("Write", r#"{"file_path":"/w/notes.md","content":"관문은 ~/.cache/jangseung/agent-gateway에 있다"}"#),
+    ] {
+        assert!(!hit(&input(tool, tool_input, Some("/w")), &targets), "{tool} {tool_input}");
+    }
+}
+
+#[test]
+fn 관문_폴더의_링크와_별칭도_걸린다() {
+    let targets = gateway_targets(None);
+    // 작업 폴더의 링크가 관문 폴더(또는 그 아래)를 가리킨다
+    let links = |path: &str| -> Option<String> {
+        match path {
+            "/w/gw-link" => Some("/u/me/.cache/jangseung/agent-gateway/sb-1".to_owned()),
+            "/w/gw-link/settings.json" => Some("/u/me/.cache/jangseung/agent-gateway/sb-1/settings.json".to_owned()),
+            _ => None,
+        }
+    };
+    assert!(reaches_local_token_with(&input("Read", r#"{"file_path":"/w/gw-link/settings.json"}"#, Some("/w")), &targets, &links));
+    assert!(reaches_local_token_with(&input("Bash", r#"{"command":"cat gw-link/*"}"#, Some("/w")), &targets, &links));
+    // 링크를 풀어도 이름이 다른 별칭(macOS의 /System/Volumes/Data/…): 장치·아이노드가 같으면 걸린다
+    let identify = |path: &str| -> Option<(u64, u64)> {
+        match path {
+            "/u/me/.cache/jangseung/agent-gateway" | "/alias/me/.cache/jangseung/agent-gateway" => Some((1, 10)),
+            "/u/me/.cache/jangseung/agent-gateway/sb-1" | "/alias/me/.cache/jangseung/agent-gateway/sb-1" => Some((1, 11)),
+            "/u/me/.cache/jangseung/agent-gateway/sb-1/settings.json" | "/alias/me/.cache/jangseung/agent-gateway/sb-1/settings.json" => Some((1, 12)),
+            "/u/me" | "/alias/me" => Some((1, 2)),
+            "/" => Some((1, 1)),
+            _ => None,
+        }
+    };
+    let alias = input("Read", r#"{"file_path":"/alias/me/.cache/x/../jangseung/agent-gateway/sb-1/settings.json"}"#, Some("/w"));
+    // 이름 바늘(`jangseung/agent-gateway`)을 피하려고 대소문자·접기로도 맞지 않는 뿌리를 쓴 설정 뿌리로 본다
+    let configured = local_token_targets(Some(HOME), None).with_gateway_dirs(Some("/u/me/.cache/jangseung/agent-gateway"));
+    assert!(reaches_local_token_identified(&alias, &configured, &no_links, &identify));
+    // 별칭 접두에 이름 없는 글로브를 붙여도 접두의 장치·아이노드로 막을 자리의 이름을 되찾아 맞춘다
+    for command in ["cat /alias/me/*/*/*/*/*", "cat /alias/me/.cache/jangseung/agent-gateway/*/*"] {
+        let glob = input("Bash", &serde_json::json!({ "command": command }).to_string(), Some("/w"));
+        assert!(reaches_local_token_identified(&glob, &configured, &no_links, &identify), "{command}");
+    }
+    let elsewhere = input("Bash", r#"{"command":"cat /alias/other/*/*"}"#, Some("/w"));
+    assert!(!reaches_local_token_identified(&elsewhere, &configured, &no_links, &identify));
+    let plain = input("Read", r#"{"file_path":"/alias/me/q/sb-1/settings.json"}"#, Some("/w"));
+    let identify_plain = |path: &str| -> Option<(u64, u64)> {
+        match path {
+            "/srv/gw" | "/alias/me/q" => Some((1, 10)),
+            "/alias/me/q/sb-1/settings.json" => Some((1, 12)),
+            "/alias/me/q/sb-1" => Some((1, 11)),
+            _ => None,
+        }
+    };
+    let srv = local_token_targets(Some(HOME), None).with_gateway_dirs(Some("/srv/gw"));
+    assert!(reaches_local_token_identified(&plain, &srv, &no_links, &identify_plain), "장치·아이노드로 뿌리 아래임을 안다");
+    assert!(!reaches_local_token_with(&plain, &srv, &no_links), "이름과 링크만으로는 모른다(장치·아이노드 비교가 잡는 자리)");
+}
+
+#[test]
+fn 막는_글은_토큰이면_토큰의_글_관문_폴더면_관문의_글이다() {
+    let targets = gateway_targets(None);
+    let token = input("Read", r#"{"file_path":"/u/me/.cache/jangseung/launch/local-token"}"#, Some("/w"));
+    let gateway = input("Read", r#"{"file_path":"/u/me/.cache/jangseung/agent-gateway/s/b-studio-gateway.json"}"#, Some("/w"));
+    assert_eq!(local_token_deny(&token, &targets), Some(LOCAL_TOKEN_DENY));
+    assert_eq!(local_token_deny(&gateway, &targets), Some(GATEWAY_DIR_DENY));
+    // 관문 폴더를 더하지 않은 자리는 관문 폴더를 막지 않는다(로컬 토큰만)
+    assert_eq!(local_token_deny(&gateway, &local_token_targets(Some(HOME), None)), None);
+    // 막는 글에 경로·문서 번호가 없다
+    assert!(!GATEWAY_DIR_DENY.contains('/') && !GATEWAY_DIR_DENY.contains("ADR"));
+}
+
+#[test]
+fn 같은_별칭_시험을_로컬_토큰_파일에도_돌린다() {
+    // 설정한 토큰 자리를 별칭으로 읽기: 이름 바늘(설정한 파일 이름)이 먼저 잡고, 이름을 바꾼 하드 링크 같은 별칭은 장치·아이노드가 잡는다
+    let targets = local_token_targets(Some(HOME), Some("/srv/secret/tok"));
+    let identify = |path: &str| -> Option<(u64, u64)> {
+        match path {
+            "/srv/secret/tok" | "/alias/srv/secret/other-name" => Some((7, 70)),
+            _ => None,
+        }
+    };
+    let alias = input("Read", r#"{"file_path":"/alias/srv/secret/other-name"}"#, Some("/w"));
+    assert!(!reaches_local_token_with(&alias, &targets, &no_links));
+    assert!(reaches_local_token_identified(&alias, &targets, &no_links, &identify));
+    // 별칭 폴더의 윗폴더로 재귀 찾기
+    let identify_dir = |path: &str| -> Option<(u64, u64)> {
+        match path {
+            "/srv/secret" | "/alias/srv/secret" => Some((7, 60)),
+            _ => None,
+        }
+    };
+    assert!(reaches_local_token_identified(&input("Bash", r#"{"command":"grep -r x /alias/srv/secret"}"#, Some("/w")), &targets, &no_links, &identify_dir));
+}
+
+#[test]
+fn 설정한_관문_뿌리는_접은_이름으로_견준다() {
+    // 이름 바늘이 없는 뿌리(설정한 자리)라서 경로 비교 자체가 대소문자·유니코드·끝의 점을 접어야 한다
+    let targets = local_token_targets(Some(HOME), None).with_gateway_dirs(Some("/Srv/Gate-Root"));
+    for path in ["/srv/gate-root/s/x", "/SRV/GATE-ROOT/s/x", "/srv/gate-root./s/x", "/srv/ｇａｔｅ-root/s/x", "/srv//gate-root/./s/x", "/srv/q/../gate-root/s/x"] {
+        assert!(hit(&input("Read", &format!(r#"{{"file_path":"{path}"}}"#), Some("/w")), &targets), "{path}");
+    }
+    assert!(!hit(&input("Read", r#"{"file_path":"/srv/gate-rooty/s/x"}"#, Some("/w")), &targets));
 }

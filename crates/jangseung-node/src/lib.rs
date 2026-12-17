@@ -4489,6 +4489,13 @@ pub struct LoopbackResponseJs {
     pub body: Buffer,
 }
 
+/// 정한 라우트에만 쓰는 토큰(#1887). 관측 수신(`/v1/logs`)처럼 에이전트의 환경에 실릴 수 있는 값을 훅 토큰과 나눈다
+#[napi(object)]
+pub struct LoopbackScopedTokenJs {
+    pub token: String,
+    pub routes: Vec<String>,
+}
+
 #[napi(object)]
 pub struct LoopbackStartedJs {
     pub id: u32,
@@ -4505,8 +4512,10 @@ pub fn start_loopback_server(
     token: String,
     allowed_hosts: Vec<String>,
     routes: Vec<String>,
+    scoped_tokens: Vec<LoopbackScopedTokenJs>,
     handler: ThreadsafeFunction<LoopbackRequestJs, Promise<LoopbackResponseJs>, LoopbackRequestJs, Status, false>,
 ) -> Result<AsyncBlock<LoopbackStartedJs>> {
+    let scoped_tokens: Vec<lsv::ScopedToken> = scoped_tokens.into_iter().map(|scoped| lsv::ScopedToken { token: scoped.token, routes: scoped.routes }).collect();
     let handler = Arc::new(handler);
     AsyncBlockBuilder::new(async move {
         let callback: lsv::Handler = Arc::new(move |request: lsv::HandlerRequest| {
@@ -4521,7 +4530,7 @@ pub fn start_loopback_server(
                 }
             })
         });
-        let config = lsv::LoopbackConfig { token, allowed_hosts, routes, handler: callback, max_body_bytes: lsv::MAX_BODY_BYTES };
+        let config = lsv::LoopbackConfig { token, scoped_tokens, allowed_hosts, routes, handler: callback, max_body_bytes: lsv::MAX_BODY_BYTES };
         let server = lsv::LoopbackServer::start(config).await.map_err(|error| Error::from_reason(error.to_string()))?;
         let port = u32::from(server.port);
         let id = LOOPBACK_NEXT_ID.fetch_add(1, AtomicOrdering::Relaxed);
@@ -7064,8 +7073,8 @@ pub fn terminal_host_terminal_env(gateway_dir: Option<String>, env: Vec<Vec<Stri
 
 /// 이 컴퓨터용 CLI 설정 JSON(`JSON.stringify(settings, null, 2)`와 같은 글자, 끝의 줄바꿈 없음)
 #[napi]
-pub fn terminal_host_gateway_settings_json(dir: String, node_path: String, hook_url: String, hook_token: String) -> String {
-    session_terminal::gateway::host_gateway_settings_json(&dir, &node_path, &hook_url, &hook_token)
+pub fn terminal_host_gateway_settings_json(dir: String, node_path: String, hook_url: String, telemetry_token: String) -> String {
+    session_terminal::gateway::host_gateway_settings_json(&dir, &node_path, &hook_url, &telemetry_token)
 }
 
 /// claude 감싸개 글. 감시가 보는 `<cli> --mcp-config M --settings S` 순서를 지킨다(ADR-219)
@@ -7117,8 +7126,9 @@ pub fn terminal_hook_response(kind: String, text: Option<String>) -> String {
 /// 훅 입력(JSON 글)이 이 서버의 로컬 토큰 파일을 가리키면 막는 글, 아니면 없음(#1850). Rust 관문과 같은 판정(`local_token_guard`)이다.
 /// `home`·`configured`는 Node가 토큰 자리를 정할 때 쓰는 값(`env.HOME ?? homedir()`, `JANGSEUNG_LOCAL_TOKEN_FILE`)이다. 입력을 읽지 못하면 막는다(모르면 걸린 것)
 #[napi]
-pub fn terminal_local_token_deny(hook_input_json: String, home: Option<String>, configured: Option<String>) -> Option<String> {
-    let targets = jangseung_guard::local_token_guard::local_token_targets(home.as_deref(), configured.as_deref());
+pub fn terminal_local_token_deny(hook_input_json: String, home: Option<String>, configured: Option<String>, gateway_root: Option<String>) -> Option<String> {
+    // 관문 폴더(#1887)도 막는다: 두 기본 뿌리와 `gateway_root`(Node가 `JANGSEUNG_AGENT_GATEWAY_DIR`을 `path.resolve`한 값)
+    let targets = jangseung_guard::local_token_guard::local_token_targets(home.as_deref(), configured.as_deref()).with_gateway_dirs(gateway_root.as_deref());
     match jangseung_guard::js_json::parse(&hook_input_json) {
         Ok(input) => jangseung_guard::local_token_guard::local_token_deny(&input, &targets).map(str::to_owned),
         Err(_) => Some(jangseung_guard::local_token_guard::LOCAL_TOKEN_DENY.to_owned()),

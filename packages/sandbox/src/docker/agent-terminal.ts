@@ -92,7 +92,10 @@ export const AGENT_GATEWAY_HOST = 'host.docker.internal';
 /** 컨테이너 안의 CLI가 부를 호스트의 두 서버: 훅을 받는 곳과 jangseung 도구(MCP)를 내주는 곳 */
 export interface AgentGatewayAddress {
   hookUrl: string;
+  /** 훅 라우트를 부르는 토큰. 관문 폴더의 주소 파일에만 적는다(훅 스크립트가 읽는다). CLI 설정의 env에는 싣지 않는다(#1887) */
   hookToken: string;
+  /** 관측 수신(`/v1/logs`)에만 쓰는 토큰(#1887). CLI 설정의 env(OTLP 머리글)에 싣는다. 에이전트가 셸 환경에서 읽어도 훅을 부르지 못한다 */
+  telemetryToken: string;
   mcpUrl: string;
   mcpToken: string;
 }
@@ -410,24 +413,25 @@ export function applyPatchPaths(patch: string): string[] {
 
 /**
  * 터미널의 CLI가 모델 요청마다 쓴 양을 관문으로 보내게 하는 환경 변수(#726).
- * 관문의 훅 서버가 받는 자리(`/v1/logs`)로, 훅과 같은 주소·토큰을 쓴다.
+ * 관문의 훅 서버가 받는 자리(`/v1/logs`)로, 훅과 같은 주소를 쓰되 토큰은 관측 수신에만 맞는 것을 쓴다(#1887).
+ * CLI는 이 값을 자기 환경에 복사하고 셸 도구가 물려받으므로, 훅 토큰을 실으면 에이전트가 `env` 한 번으로 읽어 훅을 스스로 부를 수 있다.
  * 요청 글·도구 내용을 싣는 설정(`OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_DETAILS` 등)은 켜지 않는다 — 쓰는 양만 본다.
  * 내보내기 주기를 1초로 두어 짧은 실행(답만 한 턴)도 CLI가 끝나기 전에 보낸다
  */
-export function agentTelemetryEnv(address: Pick<AgentGatewayAddress, 'hookUrl' | 'hookToken'>): Record<string, string> {
+export function agentTelemetryEnv(address: Pick<AgentGatewayAddress, 'hookUrl' | 'telemetryToken'>): Record<string, string> {
   return {
     CLAUDE_CODE_ENABLE_TELEMETRY: '1',
     OTEL_LOGS_EXPORTER: 'otlp',
     OTEL_METRICS_EXPORTER: 'none',
     OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: 'http/json',
     OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${address.hookUrl}/v1/logs`,
-    OTEL_EXPORTER_OTLP_LOGS_HEADERS: `Authorization=Bearer ${address.hookToken}`,
+    OTEL_EXPORTER_OTLP_LOGS_HEADERS: `Authorization=Bearer ${address.telemetryToken}`,
     OTEL_LOGS_EXPORT_INTERVAL: '1000',
   };
 }
 
 /** CLI의 관리 설정. 훅과 jangseung 도구의 사용 허락, 그 밖에 텔레메트리 설정을 적는다 */
-export function agentManagedSettings(address: Pick<AgentGatewayAddress, 'hookUrl' | 'hookToken'>): Record<string, unknown> {
+export function agentManagedSettings(address: Pick<AgentGatewayAddress, 'hookUrl' | 'telemetryToken'>): Record<string, unknown> {
   // 빈 환경(`env -i`)에서 띄운다(#1475): 컨테이너 안의 CLI 환경(에이전트가 셸 시작 파일로 정한 `NODE_OPTIONS` 등)이 훅 안에서 코드를 돌리지 못한다. 훅 스크립트는 환경에서 읽는 것이 없다
   return gatewaySettings((event) => `${HOOK_ENV} -i ${HOOK_NODE} ${AGENT_GATEWAY_TARGET}/${HOOK_SCRIPT_NAME} ${event}`, address);
 }
@@ -435,9 +439,9 @@ export function agentManagedSettings(address: Pick<AgentGatewayAddress, 'hookUrl
 /**
  * 훅과 jangseung 도구의 사용 허락을 적은 CLI 설정. 훅 명령을 어떻게 부를지만 자리마다 다르다
  * (컨테이너: 관리 설정 자리의 스크립트, 이 컴퓨터: 세션의 관문 폴더에 둔 스크립트 — host-terminal.ts)
- * 주소와 토큰은 텔레메트리를 관문으로 보내는 env에만 들어간다(이 파일은 600으로 쓴다)
+ * 주소와 관측 토큰은 텔레메트리를 관문으로 보내는 env에만 들어간다(이 파일은 600으로 쓴다). 훅 토큰은 싣지 않는다(#1887)
  */
-export function gatewaySettings(hookCommand: (event: AgentHookEvent) => string, address: Pick<AgentGatewayAddress, 'hookUrl' | 'hookToken'>): Record<string, unknown> {
+export function gatewaySettings(hookCommand: (event: AgentHookEvent) => string, address: Pick<AgentGatewayAddress, 'hookUrl' | 'telemetryToken'>): Record<string, unknown> {
   const hook = (event: AgentHookEvent) => ({ type: 'command', command: hookCommand(event), timeout: AGENT_HOOK_EVENTS[event] });
   // 지켜보기만 하는 훅(#920). CLI는 기다리지 않고 다음 일을 한다(async). 답도 읽지 않는다
   const observe = (event: AgentHookEvent) => ({ ...hook(event), async: true });

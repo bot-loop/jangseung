@@ -43,6 +43,7 @@ fn address_of(value: &Value) -> GatewayAddress {
     GatewayAddress {
         hook_url: value["hookUrl"].as_str().unwrap().to_owned(),
         hook_token: value["hookToken"].as_str().unwrap().to_owned(),
+        telemetry_token: value["telemetryToken"].as_str().unwrap().to_owned(),
         mcp_url: value["mcpUrl"].as_str().unwrap().to_owned(),
         mcp_token: value["mcpToken"].as_str().unwrap().to_owned(),
     }
@@ -98,7 +99,7 @@ fn 관문_파일_이름의_순서는_옛_ts_객체의_순서와_같다() {
         let pos = block[last..].find(&format!("\"{name}\":{{\"content\"")).unwrap_or_else(|| panic!("{name}")) + last;
         last = pos;
     }
-    let address = GatewayAddress { hook_url: "http://127.0.0.1:41234".into(), hook_token: "hook-token".into(), mcp_url: "http://127.0.0.1:41235/mcp".into(), mcp_token: "mcp-token".into() };
+    let address = GatewayAddress { hook_url: "http://127.0.0.1:41234".into(), hook_token: "hook-token".into(), telemetry_token: "telemetry-token".into(), mcp_url: "http://127.0.0.1:41235/mcp".into(), mcp_token: "mcp-token".into() };
     let cli = HostCliFiles { kind: CliKind::Claude, cli_path: "/usr/local/bin/claude".into(), node_path: "/usr/local/bin/node".into(), config_dir: None, status_line: Some("my-line".into()) };
     let names: Vec<String> = expected_host_gateway_files(&address, "/gateway", &cli).unwrap().into_iter().map(|file| file.name).collect();
     assert_eq!(
@@ -121,7 +122,7 @@ fn 훅_스크립트는_한_곳의_바이트이고_진짜_ts_상수와_같다() {
 
 #[test]
 fn 상태_줄이_빈_글이면_파일을_두지_않는다() {
-    let address = GatewayAddress { hook_url: "u".into(), hook_token: "t".into(), mcp_url: "m".into(), mcp_token: "k".into() };
+    let address = GatewayAddress { hook_url: "u".into(), hook_token: "t".into(), telemetry_token: "o".into(), mcp_url: "m".into(), mcp_token: "k".into() };
     let mut cli = HostCliFiles { kind: CliKind::Claude, cli_path: "/c".into(), node_path: "/n".into(), config_dir: None, status_line: Some(String::new()) };
     assert!(expected_host_gateway_files(&address, "/g", &cli).unwrap().iter().all(|file| file.name != "statusline.json"));
     cli.status_line = Some("x".into());
@@ -383,7 +384,7 @@ fn target(world: &World, sandbox_id: &str) -> TerminalTarget {
 }
 
 fn gateway_text(port: u16) -> String {
-    format!(r#"{{"hookUrl":"http://127.0.0.1:{port}","hookToken":"hook-token","mcpUrl":"http://127.0.0.1:1/mcp","mcpToken":"mcp-token"}}"#)
+    format!(r#"{{"hookUrl":"http://127.0.0.1:{port}","hookToken":"hook-token","telemetryToken":"telemetry-token","mcpUrl":"http://127.0.0.1:1/mcp","mcpToken":"mcp-token"}}"#)
 }
 
 #[tokio::test]
@@ -425,7 +426,9 @@ async fn cli를_못_찾으면_관문을_쓰지_않는다() {
 async fn 관문_주소가_틀리면_쓰지_않는다() {
     let world = world();
     let backend = backend_with(&world, true, &[], None);
-    for bad in ["not json", "{}", r#"{"hookUrl":"u","hookToken":"","mcpUrl":"m","mcpToken":"k"}"#, r#"{"hookUrl":1,"hookToken":"t","mcpUrl":"m","mcpToken":"k"}"#] {
+    for bad in ["not json", "{}", r#"{"hookUrl":"u","hookToken":"","mcpUrl":"m","mcpToken":"k"}"#, r#"{"hookUrl":1,"hookToken":"t","telemetryToken":"o","mcpUrl":"m","mcpToken":"k"}"#,
+        // 관측 토큰이 없거나 비면 훅 토큰으로 대신하지 않고 거절한다(#1887)
+        r#"{"hookUrl":"u","hookToken":"t","mcpUrl":"m","mcpToken":"k"}"#, r#"{"hookUrl":"u","hookToken":"t","telemetryToken":"","mcpUrl":"m","mcpToken":"k"}"#] {
         let error = backend.prepare_checked(&target(&world, "s-addr"), Some(bad)).await.unwrap_err();
         assert!(error.message.contains("관문 주소"), "{bad}: {}", error.message);
     }

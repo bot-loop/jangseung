@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import path from 'node:path';
 import { readEnv } from '@jangseung/spec/env';
 import { startHookServer, startToolServer, type HookInput, type HookMeta, type HookServer, type ToolOutcome, type ToolServer, type ToolServerOptions } from '@jangseung/agent';
 import { AGENT_GATEWAY_HOST, HOST_GATEWAY_HOST, native, type AgentGatewayAddress, type AgentHookEvent } from '@jangseung/sandbox';
@@ -77,6 +78,9 @@ const answer = (kind: 'none' | 'message' | 'block' | 'session_start' | 'prompt_n
 
 /** 본문을 읽지 못한 쓰기 직전 훅에 주는 거절 글. 도구 이름 없이 판정하면 허용이 될 수 있어 막는다(ADR-219, N18) */
 export const UNREADABLE_PRE_TOOL_DENY = '[jangseung] 도구 호출의 본문을 읽지 못해 파일을 바꿀 수 있는 도구를 막았습니다. 다시 시도해 주세요.';
+/** 관측 토큰(#1887)으로 부를 수 있는 유일한 라우트. CLI 설정의 env에 실리는 토큰은 이 라우트에만 맞는다 */
+export const TELEMETRY_ROUTE = '/v1/logs';
+
 /** 본문을 읽지 못한 요청 시작 훅에 주는 거절 글 */
 export const UNREADABLE_PROMPT_BLOCK = '[jangseung] 요청의 본문을 읽지 못해 보내지 않았습니다. 다시 보내 주세요.';
 
@@ -101,7 +105,9 @@ export interface TerminalHookRouteOptions {
  */
 function localTokenRefusal(input: HookInput, env: Readonly<Record<string, string | undefined>>): string | undefined {
   try {
-    return native.terminalLocalTokenDeny(JSON.stringify(input), env.HOME ?? homedir(), readEnv(env, 'JANGSEUNG_LOCAL_TOKEN_FILE') ?? null) ?? undefined;
+    const gatewayRoot = readEnv(env, 'JANGSEUNG_AGENT_GATEWAY_DIR');
+    // 관문 뿌리는 `defaultAgentGatewayRoot`와 같게 `path.resolve`한다. 두 기본 뿌리는 판정이 늘 함께 막는다(#1887)
+    return native.terminalLocalTokenDeny(JSON.stringify(input), env.HOME ?? homedir(), readEnv(env, 'JANGSEUNG_LOCAL_TOKEN_FILE') ?? null, gatewayRoot ? path.resolve(gatewayRoot) : null) ?? undefined;
   } catch {
     return LOCAL_TOKEN_CHECK_FAILED;
   }
@@ -231,17 +237,23 @@ export async function startTerminalGateway(handlers: TerminalGatewayHandlers, ho
   let hook: HookServer | undefined;
   let tools: ToolServer | undefined;
   try {
-    hook = await startHookServer(terminalHookRoutes(handlers), { allowedHosts });
+    // 관측 수신(/v1/logs)에는 따로 만든 토큰을 쓴다(#1887): CLI 설정의 env(OTLP 머리글)에 실려 에이전트가 읽을 수 있는 값이라, 그 토큰으로는 훅을 부르지 못하게 한다
+    hook = await startHookServer(terminalHookRoutes(handlers), { allowedHosts, scopedRoutes: [TELEMETRY_ROUTE] });
     tools = await startToolServer({ specs: handlers.toolSpecs, run: handlers.runTool, allowedHosts });
   } catch (error) {
     await hook?.close().catch(() => {});
     throw error;
   }
   const servers = [hook, tools];
+  if (!hook.scopedToken) {
+    await Promise.allSettled(servers.map((server) => server.close()));
+    throw new Error('관문의 관측 토큰을 만들지 못했습니다');
+  }
   return {
     address: {
       hookUrl: `http://${gatewayHost}:${hook.port}`,
       hookToken: hook.token,
+      telemetryToken: hook.scopedToken,
       mcpUrl: `http://${gatewayHost}:${tools.port}/mcp`,
       mcpToken: tools.token,
     },

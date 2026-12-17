@@ -16,6 +16,8 @@ interface Case {
   cwd?: string | null;
   env?: Record<string, string>;
   expect: 'deny' | 'allow';
+  /** 막는 글의 종류: `gateway`면 관문 폴더(#1887), 없으면 로컬 토큰 */
+  reason?: 'gateway';
   limit?: boolean;
 }
 
@@ -41,6 +43,16 @@ beforeAll(() => {
   symlinkSync(path.join(home, '.cache', 'jangseung', 'launch', 'local-token'), path.join(work, 'tok-link'));
   symlinkSync(path.join(home, '.cache', 'jangseung', 'launch'), path.join(work, 'launch-link'));
   symlinkSync(path.join(home, '.cache'), path.join(work, 'cache-link'));
+  // 관문 폴더(#1887): 가짜 토큰만 쓴다
+  const gateway = path.join(home, '.cache', 'jangseung', 'agent-gateway', 'sb-1');
+  mkdirSync(path.join(gateway, 'bin'), { recursive: true });
+  for (const name of ['b-studio-gateway.json', 'settings.json', 'b-studio-hook.mjs']) writeFileSync(path.join(gateway, name), '{"token":"fake"}\n', { mode: 0o600 });
+  for (const dir of [path.join(home, '.cache', 'b-studio', 'agent-gateway', 'sb-2'), path.join(root, 'gw-custom', 'sb-3')]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'b-studio-gateway.json'), '{"token":"fake"}\n', { mode: 0o600 });
+  }
+  symlinkSync(gateway, path.join(work, 'gw-link'));
+  symlinkSync(path.join(gateway, 'b-studio-gateway.json'), path.join(work, 'addr-link'));
 });
 
 afterAll(() => {
@@ -77,7 +89,7 @@ function denied(answer: Record<string, unknown>): string | undefined {
   return output?.permissionDecision === 'deny' ? String(output.permissionDecisionReason) : undefined;
 }
 
-describe('로컬 토큰 파일을 가리키는 도구 호출(#1850)', () => {
+describe('로컬 토큰 파일(#1850)과 관문 폴더(#1887)를 가리키는 도구 호출', () => {
   it('사례표가 읽기·찾기·셸·쓰기 도구와 두 경로를 모두 덮는다', () => {
     const tools = new Set(table.cases.map((item) => item.tool));
     for (const tool of ['Read', 'Grep', 'Glob', 'Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']) expect(tools.has(tool), tool).toBe(true);
@@ -95,7 +107,7 @@ describe('로컬 토큰 파일을 가리키는 도구 호출(#1850)', () => {
       const answer = await routes[item.route](input as never, { body: 'object' });
       const reason = denied(answer);
       if (item.expect === 'deny') {
-        expect(reason, JSON.stringify(answer)).toContain('로컬 토큰');
+        expect(reason, JSON.stringify(answer)).toContain(item.reason === 'gateway' ? '관문의 설정 폴더' : '로컬 토큰');
         // 막는 글에 내부 문서 번호나 토큰 경로를 싣지 않는다
         expect(reason).not.toMatch(/ADR-\d/);
         expect(reason).not.toContain(home);

@@ -417,7 +417,9 @@ fn hook_settings(hook_command: &dyn Fn(&str) -> String) -> JsValue {
     ])
 }
 
-fn agent_telemetry_env(hook_url: &str, hook_token: &str) -> JsValue {
+/// CLI의 관측(OTLP 로그)을 관문으로 보내는 `env`. CLI는 이 값을 자기 환경에 복사하고 그 아래 프로세스(셸 도구)가 물려받는다.
+/// 그래서 머리글에는 **관측 수신에만 쓰는 토큰**을 싣는다(#1887). 훅 토큰을 실으면 에이전트가 `env` 한 번으로 읽어 멈춤·요청 시작 훅을 스스로 부를 수 있다
+fn agent_telemetry_env(hook_url: &str, telemetry_token: &str) -> JsValue {
     obj(vec![
         ("CLAUDE_CODE_ENABLE_TELEMETRY", string("1")),
         ("OTEL_LOGS_EXPORTER", string("otlp")),
@@ -429,7 +431,7 @@ fn agent_telemetry_env(hook_url: &str, hook_token: &str) -> JsValue {
         ),
         (
             "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-            string(format!("Authorization=Bearer {hook_token}")),
+            string(format!("Authorization=Bearer {telemetry_token}")),
         ),
         ("OTEL_LOGS_EXPORT_INTERVAL", string("1000")),
     ])
@@ -495,7 +497,7 @@ pub fn host_gateway_settings_json(
     dir: &str,
     node_path: &str,
     hook_url: &str,
-    hook_token: &str,
+    telemetry_token: &str,
 ) -> String {
     let script = Path::new(dir)
         .join(HOOK_SCRIPT_NAME)
@@ -527,7 +529,7 @@ pub fn host_gateway_settings_json(
         ),
         // 훅을 통째로 끄지 못하게 여기서 값을 정해 둔다. 이 컴퓨터 방식에서는 작업 복사본의 프로젝트 설정이 에이전트가 쓸 수 있는 자리다
         ("disableAllHooks", JsValue::Bool(false)),
-        ("env", agent_telemetry_env(hook_url, hook_token)),
+        ("env", agent_telemetry_env(hook_url, telemetry_token)),
         ("hooks", hook_settings(&hook_command)),
         // 문맥 창을 아는 곳은 상태 줄의 입력뿐이다(#920). 훅 스크립트가 받아 관문에 알리고, 사용자의 원래 상태 줄이 있으면 이어 부른다
         (

@@ -30,7 +30,7 @@ import { noteModReloading, noteModStarted } from './session-terminal-mod';
 import { geminiTerminalReason, terminalHomeUser } from './terminal-allowed';
 
 /** 도커 없이 도는 가짜. 자리를 준비한 횟수, 연 터미널, 쓴 입력, 지운 것을 기록한다 */
-const address: AgentGatewayAddress = { hookUrl: 'http://host.docker.internal:41001', hookToken: 'hook-token', mcpUrl: 'http://host.docker.internal:41002/mcp', mcpToken: 'mcp-token' };
+const address: AgentGatewayAddress = { hookUrl: 'http://host.docker.internal:41001', hookToken: 'hook-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://host.docker.internal:41002/mcp', mcpToken: 'mcp-token' };
 const CONTAINER_UNREACHABLE = '컨테이너에서 jangseung에 닿지 못합니다. 이 도커 환경에서는 컨테이너가 이 컴퓨터의 루프백 주소(host.docker.internal)에 닿아야 세션 터미널을 쓸 수 있습니다';
 
 function fakeBackend(options: { failPrepare?: string; unreachable?: boolean } = {}) {
@@ -864,7 +864,7 @@ describe('Gemini 터미널: 띄우기 전에 판과 설정을 본다(ADR-242)', 
 });
 
 describe('세션의 AI 계정으로 터미널 CLI를 띄운다(#885)', () => {
-  const address: AgentGatewayAddress = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
+  const address: AgentGatewayAddress = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
 
   it('이 컴퓨터 방식: 감싸개가 계정의 설정 폴더를 CLI에 넘긴다', async () => {
     const { mkdtemp, readFile, rm, writeFile, chmod } = await import('node:fs/promises');
@@ -942,7 +942,7 @@ describe('터미널로 돌릴 수 있는 백엔드와 AI 리뷰 고침의 길', 
   });
 
   it('opencode 터미널은 기본 계정만 쓴다: 다른 계정을 고른 세션을 기본 계정으로 조용히 띄우지 않는다', async () => {
-    const address2: AgentGatewayAddress = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
+    const address2: AgentGatewayAddress = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
     // 거절하지 않고 준비까지 가더라도 관문 폴더는 임시 폴더에만 쓴다(이 시험은 PTY를 열지 않는다)
     const tmp = await mkdtemp(path.join(tmpdir(), 'b-studio-ocacct-'));
     const saved = process.env.JANGSEUNG_AGENT_GATEWAY_DIR;
@@ -971,7 +971,7 @@ describe('터미널로 돌릴 수 있는 백엔드와 AI 리뷰 고침의 길', 
   });
 
   it('commandcode 터미널은 기본 계정만 쓴다: 다른 계정을 고른 세션을 기본 계정으로 조용히 띄우지 않는다', async () => {
-    const address2: AgentGatewayAddress = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
+    const address2: AgentGatewayAddress = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
     await expect(terminalBackend('host').prepare({ ...target, cli: 'commandcode', accountDir: async () => '/home/kim/.commandcode-2' }, address2)).rejects.toThrow('기본 계정');
   });
 
