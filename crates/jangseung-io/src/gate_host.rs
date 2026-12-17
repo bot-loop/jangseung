@@ -338,9 +338,10 @@ pub trait GateEffects: Send + Sync {
     }
 
     /// 바뀐 파일의 내용에 세션이 쥔 시크릿 값이 들어 있는지(TS `sandbox.findSecrets`). 찾은 시크릿의 이름을 돌려준다. 시크릿을 쥐지 않는 세션이면 빈 목록을 돌려준다.
+    /// 그 시점의 선언(작업 복사본·마지막 체크포인트의 studio.yaml)을 다시 읽을 수 있게 `Future`다(#1879).
     /// **기본 구현은 `Err`다**: 시크릿을 쥔 세션인지 모르면 "없음"으로 답하지 않는다(빈 답은 여는 쪽이다). 같은 규칙: `checkpoint_hooks`의 `findSecrets`
-    fn find_secrets(&self, _content: &str) -> Result<Vec<String>, SandboxFailure> {
-        Err(SandboxFailure::missing("바뀐 파일의 시크릿 값 찾기"))
+    fn find_secrets(&self, _content: &str) -> SandboxFuture<Vec<String>> {
+        Box::pin(async { Err(SandboxFailure::missing("바뀐 파일의 시크릿 값 찾기")) })
     }
 }
 

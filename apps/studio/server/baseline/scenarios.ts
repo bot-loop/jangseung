@@ -141,6 +141,22 @@ export const terminalScenarios: Scenario[] = [
     },
   },
   {
+    name: 'terminal-spec-unreadable-feedback',
+    covers: '터미널 Stop 훅: 에이전트가 studio.yaml을 읽을 수 없게 바꾸면 게이트가 선언 오류로 돌려보낸다. 시크릿 선언을 확인하지 못한 까닭이 그 형식 오류 하나뿐이면 누출 검사가 실행을 실패로 닫지 않는다(#1879). 되돌린 뒤 통과하면 체크포인트',
+    options: terminalOptions(),
+    files: ['app/hello.txt', 'studio.yaml'],
+    run: async ({ start, cli }) => {
+      const id = await start();
+      const claude = await cli(id);
+      await claude.prompt('hello.txt를 고쳐 주세요');
+      await claude.write('app/hello.txt', '터미널 수정\n');
+      await claude.write('studio.yaml', 'version: [\n');
+      await claude.stop('첫 시도입니다.');
+      await claude.write('studio.yaml', DEFAULT_YAML);
+      await claude.stop('되돌렸습니다.');
+    },
+  },
+  {
     name: 'terminal-attempts-exhausted',
     covers: '터미널 Stop 훅: TERMINAL_MAX_VERIFY_ATTEMPTS(3)번 통과하지 못하면 실행을 실패로 닫고 되돌린다',
     options: terminalOptions({ files: WITH_TEST, docker: { rules: failExec() } }),

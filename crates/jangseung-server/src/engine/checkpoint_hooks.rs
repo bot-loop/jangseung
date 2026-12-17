@@ -4,6 +4,8 @@
 //! 막는 쪽/여는 쪽: 모르는 `op`는 답하지 않는다(`None` = 콜백 실패 = 그 뒤 단계를 하지 않는다, 막는 쪽). 시크릿 훅(`findSecrets`·`redact`)은 **시크릿을 쥐지 않는 세션에서만** 빈 답을 낸다:
 //! 이 엔진의 켜기 거름이 시크릿 선언 프로젝트와 시크릿 값을 넣어 만든 샌드박스를 거절하므로(`screen_project`·`LiveBoot::screen`) 이 엔진의 세션에는 가릴 값이 없다.
 //! 그래도 값을 넣어 만든 세션이면 "없다"고 답하지 않고 답하지 않는다(빈 목록으로 읽으면 시크릿이 체크포인트에 들어간다).
+//! 켜기 거름은 만들 때·다시 켤 때만 보므로 세션 중에 studio.yaml에 선언이 들어올 수 있다(#1879). 게이트 체크포인트는 `with_secrets_check`로 감싸 **그 시점의 선언**이 없음을 확인했을 때만
+//! "없음"으로 답한다(ADR-356, ADR-324 결정 8을 바꿈). 선언이 있거나 확인하지 못하면 답하지 않는다(막는 쪽). 커밋은 바뀐 파일이 있을 때만 `findSecrets`를 부르므로 바뀐 파일이 없으면 막지 않는다.
 //! 백업 id(`backupId`): `<ISO 시각에서 콜론과 점을 하이픈으로 바꾼 글자>-<순번 36진수 4자리>`. 순번은 세션마다 하나씩 늘고, 사전순이 생성 순서와 같다(같은 밀리초에 둘을 만들어도 겹치지 않는다).
 //! 시계가 거꾸로 가도 앞 id보다 앞서지 않게 앞 시각 아래로는 내려가지 않는다. 순번이 4자리를 넘으면(36^4개) 사전순이 깨지므로 id를 만들지 않고 실패한다.
 
@@ -81,6 +83,26 @@ pub(super) fn find_secrets_rule(has_secrets: bool) -> Option<Vec<String>> {
 /// 가림의 규칙: 시크릿을 쥐지 않는 세션만 원문 그대로 돌려준다(가릴 값이 없다). 쥔 세션이면 모른다(`None`)
 pub(super) fn redact_rule(has_secrets: bool, text: &str) -> Option<String> {
     (!has_secrets).then(|| text.to_owned())
+}
+
+/// 그 시점의 시크릿 선언이 없음을 확인하는 함수(#1879). `true`일 때만 "없음"이다
+pub type SecretsCheck = Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync>;
+
+/// 훅 세트의 `findSecrets`를 그 시점의 선언 확인(`check`) 뒤에 둔다(#1879, ADR-356). 확인하지 못하면 답하지 않는다(커밋은 `Hook` 오류로 실패한다).
+/// 한 훅(커밋 한 번)에서 처음 부른 `findSecrets`가 확인하고 그 결과를 같은 훅의 나머지 `findSecrets`가 쓴다(커밋 메시지와 파일마다 부른다).
+/// 다른 요청은 감싼 훅에 그대로 넘긴다. 확인이 "없음"이어도 감싼 훅의 규칙(만들 때 쥔 시크릿)을 그대로 지난다
+pub fn with_secrets_check(inner: Hook, check: SecretsCheck) -> Hook {
+    let checked: Arc<tokio::sync::OnceCell<bool>> = Arc::default();
+    Arc::new(move |request: String| {
+        let (inner, check, checked) = (inner.clone(), check.clone(), checked.clone());
+        Box::pin(async move {
+            let parsed: Value = serde_json::from_str(&request).ok()?;
+            if parsed.get("op").and_then(Value::as_str) == Some("findSecrets") && !*checked.get_or_init(|| check()).await {
+                return None;
+            }
+            inner(request).await
+        })
+    })
 }
 
 /// 훅 세트. `has_secrets`가 참이면 시크릿 훅은 답하지 않는다
@@ -206,6 +228,41 @@ mod tests {
         assert!(ask(&hook, json!({ "op": "findSecrets", "text": "x" })).await.is_none());
         assert!(ask(&hook, json!({ "op": "redact", "text": "x" })).await.is_none());
         assert!(ask(&hook, json!({ "op": "backupIdentity" })).await.is_some());
+    }
+
+    fn counting_check(answer: bool) -> (SecretsCheck, Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let check: SecretsCheck = Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { answer })
+        });
+        (check, calls)
+    }
+
+    /// 그 시점의 선언을 확인하지 못하면 `findSecrets`는 "없음"이 아니라 답하지 않는다(#1879). 다른 요청은 그대로 넘긴다
+    #[tokio::test]
+    async fn 선언_확인이_거절하면_findsecrets만_답하지_않고_나머지는_감싼_훅이_답한다() {
+        let (check, calls) = counting_check(false);
+        let hook = with_secrets_check(checkpoint_hook(Arc::new(fixed(&["2026-12-05T01:02:03.456Z"])), false, None), check);
+        assert!(ask(&hook, json!({ "op": "findSecrets", "text": "x" })).await.is_none());
+        assert!(ask(&hook, json!({ "op": "findSecrets", "text": "y" })).await.is_none());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "한 훅(커밋 한 번)에서 한 번만 확인한다");
+        assert_eq!(ask(&hook, json!({ "op": "redact", "text": "diff" })).await.unwrap(), json!({ "ok": true, "text": "diff" }));
+        assert!(ask(&hook, json!({ "op": "backupIdentity" })).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn 선언이_없음을_확인하면_감싼_훅의_규칙대로_답한다() {
+        let (check, calls) = counting_check(true);
+        let hook = with_secrets_check(checkpoint_hook(Arc::new(BackupIds::new()), false, None), check.clone());
+        assert_eq!(ask(&hook, json!({ "op": "findSecrets", "text": "x" })).await.unwrap(), json!({ "ok": true, "secrets": [] }));
+        // 확인이 "없음"이어도 만들 때 시크릿을 쥔 세션이면 감싼 훅이 답하지 않는다
+        let held = with_secrets_check(checkpoint_hook(Arc::new(BackupIds::new()), true, None), check);
+        assert!(ask(&held, json!({ "op": "findSecrets", "text": "x" })).await.is_none());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // 모양이 틀린 요청은 확인하지 않고 답하지 않는다
+        assert!(hook("not json".to_owned()).await.is_none());
     }
 
     #[tokio::test]
