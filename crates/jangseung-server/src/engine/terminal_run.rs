@@ -83,11 +83,12 @@ pub struct EligibilityFacts {
 }
 
 /// 실험 경로는 열지 않고 `Err`로 닫는다(E5). 다른 러너는 설정 쓰기 거절 다섯 개를, 컨테이너 방식은 `/workspace` 경로 규칙을, 쓰기 범위가 걸린 세션(E3)은 범위 검사를 옮기지 않았다.
-/// 내 폴더 방식은 직접 수정 저장·에이전트 변경 기억·되돌리기를 옮겼지만(ADR-353, `local_edits`) 실행이 처음 쓰기에서 켜는 샌드박스의 내 폴더 방식(폴더 변경 알림 `relayChanges`)과
-/// 작업 폴더가 세션 폴더라고 보는 자리(터미널의 작업 폴더, 게이트의 같은 폴더 확인 등)를 옮기지 않아 아직 닫는다. 막는 쪽: 모르면 거절한다
+/// 내 폴더 방식은 직접 수정 저장·에이전트 변경 기억·되돌리기(ADR-353, `local_edits`)와 켜기·폴더 변경 알림(ADR-355, `local_relay`)을 옮겼지만
+/// 작업 트리가 세션 폴더라고 보는 자리(CLI 작업 폴더 `terminal_open`, 같은 폴더 확인 `terminal_verification`·`gate_effects`, 요구사항 읽기의 저장소 자리, 발행 기록 읽기 `issue_sync_skip`)를
+/// 옮기지 않아 아직 닫는다. 막는 쪽: 모르면 거절한다
 pub fn check_eligibility(facts: &EligibilityFacts) -> Result<(), String> {
     if facts.workspace_local {
-        return Err("내 폴더 방식의 터미널 실행은 이 엔진이 아직 열지 않습니다(샌드박스 켜기와 폴더 변경 알림을 옮기지 않았습니다)".to_owned());
+        return Err("내 폴더 방식의 터미널 실행은 이 엔진이 아직 열지 않습니다(작업 폴더를 세션 폴더로 보는 자리를 옮기지 않았습니다)".to_owned());
     }
     if facts.backend != "claude-code" {
         return Err(format!("{} 백엔드의 터미널 실행은 이 엔진이 열지 않습니다(claude-code만 엽니다)", facts.backend));

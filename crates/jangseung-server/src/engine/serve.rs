@@ -102,6 +102,8 @@ pub struct EngineApp {
     boot_panic_probe: bool,
     /// 시험용: ready 뒤 감시(로그 따라가기·사용량)가 첫 걸음에서 패닉한다
     watch_panic: bool,
+    /// 시험용: 내 폴더 세션의 폴더 변경 알림(`relayChanges`)이 첫 묶음에서 패닉한다
+    relay_panic: bool,
     /// 시험용: 첫 `failed`를 코어에 알린 뒤 거울에 옮기기 전에 붙잡는다
     finish_pause: Option<Arc<super::boot_run::FinishPause>>,
     /// 멈추기의 기다림 상한(ADR-266)
@@ -304,6 +306,7 @@ impl EngineApp {
             boot_panic: false,
             boot_panic_probe: false,
             watch_panic: false,
+            relay_panic: false,
             finish_pause: None,
             stop_limits: super::stop_run::StopLimits::default(),
             stop_panic: None,
@@ -454,6 +457,12 @@ impl EngineApp {
         self
     }
 
+    /// 시험용: 내 폴더 세션의 폴더 변경 알림이 첫 묶음에서 한 번 패닉한다(감시와 세션은 그대로여야 한다)
+    pub fn with_relay_panic(mut self) -> Self {
+        self.relay_panic = true;
+        self
+    }
+
     pub fn with_finish_pause(mut self, pause: Arc<super::boot_run::FinishPause>) -> Self {
         self.finish_pause = Some(pause);
         self
@@ -491,6 +500,10 @@ impl EngineApp {
 
     pub(super) fn watch_panic(&self) -> bool {
         self.watch_panic
+    }
+
+    pub(super) fn relay_panic(&self) -> bool {
+        self.relay_panic
     }
 
     pub(super) fn boot_panic_probe(&self) -> bool {

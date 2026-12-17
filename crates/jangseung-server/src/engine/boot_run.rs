@@ -111,7 +111,7 @@ pub struct PersistBase {
     /// 저장 파일이 있는 세션 상태 폴더(`stateDirOf`: 작업 복사본 방식은 작업 복사본, 내 폴더 방식은 세션 폴더)
     pub state_dir: String,
     /// 내 폴더 방식이면 사용자 폴더(`snapshot.workDir`, 체크포인트 저장소의 작업 트리). 작업 복사본 방식은 없다.
-    /// 있으면 체크포인트 저장소는 `<state_dir>/.git`(작업 트리는 이 폴더)이고, 켜기는 열지 않는다(`screen`, ADR-351)
+    /// 있으면 체크포인트 저장소는 `<state_dir>/.git`(작업 트리는 이 폴더)이고, 켠 뒤 파일 감시가 이 폴더의 변경을 개발 서버에 알린다(`local_relay`, ADR-355)
     pub local_work_dir: Option<String>,
     /// 체크포인트 작성자(만들 때 작업 복사본 저장소에 넣은 값, 서버 환경 `JANGSEUNG_GIT_AUTHOR_*` 또는 기본값). "우리 커밋"은 이 이메일로 알아본다(#1815).
     /// 서버가 만들 때 한 번 정하고 바꾸지 않는다: 에이전트가 바꿀 수 있는 작업 복사본의 git 설정을 다시 읽지 않는다
@@ -183,6 +183,10 @@ pub struct LiveBoot {
     kept_agent_changes: Mutex<Vec<String>>,
     /// 내 폴더 방식이면 만들 때 사용자 폴더의 실제 위치(링크를 푼 경로). 읽지 못했으면 `None`이고 그러면 사용자 폴더를 건드리는 일은 모두 거절한다(`local_folder_unchanged`, ADR-353)
     local_work_real: Option<std::path::PathBuf>,
+    /// 폴더 변경 알림이 읽어 기억하는 compose 설정(`#composeConfig`, 샌드박스마다 하나). 읽지 못하면 비운다. 쥔 채 docker를 기다린다(잎 잠금, 다른 잠금을 쥔 채 잡지 않는다)
+    relay_config: tokio::sync::Mutex<Option<String>>,
+    /// 폴더 변경 알림의 managed 서비스 (이름, 폴더). Node의 샌드박스(`this.project`)처럼 만들 때의 프로젝트로 한 번 정한다
+    relay_managed: Result<Vec<(String, String)>, String>,
 }
 
 /// `LiveBoot::remember_git`의 결과
@@ -219,6 +223,7 @@ impl LiveBoot {
         let git = Mutex::new(persist.git.take());
         // 만들기가 끝난 직후의 사용자 폴더 자리. 그 뒤 폴더 자리가 링크·파일·없는 경로로 바뀌면 사용자 폴더를 건드리는 일을 거절한다
         let local_work_real = persist.local_work_dir.as_deref().and_then(|dir| std::fs::canonicalize(dir).ok());
+        let relay_managed = super::local_relay::managed_paths(&project);
         LiveBoot {
             sandbox_id: created.id.clone(),
             provider: created.provider,
@@ -252,6 +257,8 @@ impl LiveBoot {
             pending_violation: super::turn_signals::PendingViolation::default(),
             kept_agent_changes: Mutex::new(Vec::new()),
             local_work_real,
+            relay_config: tokio::sync::Mutex::new(None),
+            relay_managed,
         }
     }
 
@@ -585,6 +592,11 @@ impl LiveBoot {
         &self.persist.state_dir
     }
 
+    /// 폴더 변경 알림이 기억하는 compose 설정(`local_relay`)
+    pub(super) fn relay_config(&self) -> &tokio::sync::Mutex<Option<String>> {
+        &self.relay_config
+    }
+
     /// 내 폴더 방식 세션인가(`snapshot.workspace === 'local'`, 만들 때 정했다)
     pub fn is_local(&self) -> bool {
         self.persist.local_work_dir.is_some()
@@ -654,13 +666,9 @@ impl LiveBoot {
         BootRequest { services: Some(self.selection.selected.clone()) }
     }
 
-    /// 켜기 전 거름. **상태 코어를 건드리기 전에** 본다(걸리면 아무것도 바뀌지 않는다). 거름이 보는 프로젝트와 켜기 모듈이 쓰는 프로젝트는 같은 값이다(`self.project`)
+    /// 켜기 전 거름. **상태 코어를 건드리기 전에** 본다(걸리면 아무것도 바뀌지 않는다). 거름이 보는 프로젝트와 켜기 모듈이 쓰는 프로젝트는 같은 값이다(`self.project`).
+    /// 내 폴더 방식도 같은 거름을 지난다(ADR-355): Node의 켜기는 두 방식이 같고, 다른 것은 켠 뒤 파일 감시의 폴더 변경 알림(`local_relay`)뿐이다
     pub(super) fn screen(&self) -> Result<(), BootRunError> {
-        // 내 폴더 방식은 켜기를 옮기지 않았다(ADR-351): Node는 켠 뒤 파일 감시가 사용자 폴더에서 만들거나 지운 경로를 개발 서버에 알린다(`relayChanges`, 컨테이너 안 명령과 `log` 이벤트).
-        // 이 엔진의 파일 감시는 그 알림을 하지 않아 켜면 뒤의 이벤트가 Node와 갈린다. 상태 코어를 건드리기 전이라 아무것도 바뀌지 않는다
-        if self.is_local() {
-            return Err(BootRunError::Unsupported("내 폴더 방식 세션의 샌드박스 켜기는 이 엔진이 아직 옮기지 않았습니다(폴더 변경을 개발 서버에 알리는 일). 아무것도 바꾸지 않았습니다".to_owned()));
-        }
         if let Err(reasons) = screen_project(&self.project(), &self.request()) {
             return Err(BootRunError::Unsupported(format!("이 프로젝트는 Rust 엔진이 아직 켜지 못합니다: {}", reasons.join("; "))));
         }
@@ -773,6 +781,8 @@ struct Run {
     pause: Option<Arc<FinishPause>>,
     /// 시험용: ready 뒤 감시가 첫 걸음에서 패닉한다
     panic_in_watch: bool,
+    /// 시험용: 폴더 변경 알림이 첫 묶음에서 패닉한다
+    panic_in_relay: bool,
     /// 다시 켜기의 켜기(`boot(session, generation, resumed)`)면 그 값. 켜기 시작 알림(notice)을 내지 않고, 켜진 뒤 ready 앞에서 `resumed` 이벤트를 낸다
     resumed: Option<ResumeInfo>,
 }
@@ -878,6 +888,14 @@ impl Run {
                 return;
             }
         };
+        // 내 폴더 방식이면 감시가 만들거나 지운 경로를 개발 서버에 알린다(`relayChanges`, ADR-355). 작업 복사본 방식은 알리지 않는다
+        let relay = self.boot.is_local().then(|| super::local_relay::RelayCtx {
+            compose: self.boot.base().compose_ref(self.config.docker_bin()),
+            override_path: self.boot.base().override_path.clone(),
+            managed: self.boot.relay_managed.clone(),
+            cwd: std::env::current_dir().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_else(|_| "/".to_owned()),
+            panic: self.panic_in_relay,
+        });
         let ctx = super::file_watch::FileWatchCtx {
             shared: self.shared.clone(),
             id: self.id.clone(),
@@ -886,6 +904,7 @@ impl Run {
             poll: self.options.file_poll,
             debounce: self.options.file_debounce,
             panic: self.panic_in_watch,
+            relay,
         };
         self.boot.watchers.start_files(ctx, seen);
     }
@@ -1112,6 +1131,7 @@ impl EngineApp {
             first_probe: AtomicBool::new(false),
             pause: self.finish_pause(),
             panic_in_watch: self.watch_panic(),
+            panic_in_relay: self.relay_panic(),
             resumed,
         });
         tokio::spawn(run(ctx, change, done));
@@ -1210,6 +1230,13 @@ impl EngineApp {
             .get(session_id)
             .and_then(|entry| entry.live_boot())
             .is_some_and(|boot| boot.state.begin_terminal_close(ticket, jangseung_session::terminal::CloseKind::Settle(jangseung_session::outcome::FinishedStatus::Done)).is_some())
+    }
+
+    /// 시험용: 이 세션의 점유(열린 터미널 실행 등)를 표로 푼다(`release`). 풀었으면 `true`
+    pub fn release_claim_for_test(&self, session_id: &str, ticket: u64) -> bool {
+        let Some(shared) = self.table() else { return false };
+        let table = locked(&shared);
+        table.get(session_id).and_then(|entry| entry.live_boot()).is_some_and(|boot| boot.state.release(ticket))
     }
 
     /// 시험용: 스냅샷에 "사람을 기다림" 표시(`terminalAttention`)를 건다(Notification 훅으로 거는 길은 #1816에서 생겼지만, 이 시험 도우미는 훅 없이 표시만 건다). 세션이 없으면 `false`
