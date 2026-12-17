@@ -108,8 +108,11 @@ pub struct PersistBase {
     /// 만들 때 기억한 Git. `LiveBoot::new`가 가변 기억으로 옮겨 가므로 만든 뒤에는 읽지 않는다(바꾸는 길은 `LiveBoot::remember_git`)
     pub git: Option<GitMemory>,
     pub source_dirty_files: usize,
-    /// 저장 파일이 있는 세션 상태 폴더(작업 복사본)
+    /// 저장 파일이 있는 세션 상태 폴더(`stateDirOf`: 작업 복사본 방식은 작업 복사본, 내 폴더 방식은 세션 폴더)
     pub state_dir: String,
+    /// 내 폴더 방식이면 사용자 폴더(`snapshot.workDir`, 체크포인트 저장소의 작업 트리). 작업 복사본 방식은 없다.
+    /// 있으면 체크포인트 저장소는 `<state_dir>/.git`(작업 트리는 이 폴더)이고, 켜기는 열지 않는다(`screen`, ADR-351)
+    pub local_work_dir: Option<String>,
     /// 체크포인트 작성자(만들 때 작업 복사본 저장소에 넣은 값, 서버 환경 `JANGSEUNG_GIT_AUTHOR_*` 또는 기본값). "우리 커밋"은 이 이메일로 알아본다(#1815).
     /// 서버가 만들 때 한 번 정하고 바꾸지 않는다: 에이전트가 바꿀 수 있는 작업 복사본의 git 설정을 다시 읽지 않는다
     pub author: jangseung_io::checkpoint_clone::Author,
@@ -176,6 +179,10 @@ pub struct LiveBoot {
     checkpoint_memory: Mutex<super::checkpoint_state::CheckpointMemory>,
     /// 열린 실행이 없을 때 감시가 찾은 위반(`session.pendingViolation`, H6e-1). 다음 실행이 한 번 가져간다. 메모리에만 있다. 잠금은 잎이다(쥔 채 다른 잠금을 잡지 않는다)
     pending_violation: super::turn_signals::PendingViolation,
+    /// 내 폴더 방식의 검증 안 된 에이전트 변경 기억(`session.keptAgentChanges`, ADR-218·353). 저장 파일에 실린다. 작업 복사본 방식은 늘 비어 있다. 잠금은 잎이다
+    kept_agent_changes: Mutex<Vec<String>>,
+    /// 내 폴더 방식이면 만들 때 사용자 폴더의 실제 위치(링크를 푼 경로). 읽지 못했으면 `None`이고 그러면 사용자 폴더를 건드리는 일은 모두 거절한다(`local_folder_unchanged`, ADR-353)
+    local_work_real: Option<std::path::PathBuf>,
 }
 
 /// `LiveBoot::remember_git`의 결과
@@ -210,6 +217,8 @@ enum Plan {
 impl LiveBoot {
     pub fn new(created: CreatedSandbox, project: JsValue, selection: ServiceSelection, state: Arc<SessionState>, mut persist: PersistBase) -> Self {
         let git = Mutex::new(persist.git.take());
+        // 만들기가 끝난 직후의 사용자 폴더 자리. 그 뒤 폴더 자리가 링크·파일·없는 경로로 바뀌면 사용자 폴더를 건드리는 일을 거절한다
+        let local_work_real = persist.local_work_dir.as_deref().and_then(|dir| std::fs::canonicalize(dir).ok());
         LiveBoot {
             sandbox_id: created.id.clone(),
             provider: created.provider,
@@ -241,6 +250,8 @@ impl LiveBoot {
             issue_sync_notified: AtomicBool::new(false),
             checkpoint_memory: Mutex::new(super::checkpoint_state::CheckpointMemory::default()),
             pending_violation: super::turn_signals::PendingViolation::default(),
+            kept_agent_changes: Mutex::new(Vec::new()),
+            local_work_real,
         }
     }
 
@@ -267,7 +278,14 @@ impl LiveBoot {
 
     /// 만들 때 정해 바뀌지 않는 저장 값(다시 켜기가 새 켜기 값에 옮긴다). 기억한 Git은 가변 기억(`git_memory`)에 있어 여기서는 비어 있다
     pub(super) fn persist_base(&self) -> PersistBase {
-        PersistBase { preview_token: self.persist.preview_token.clone(), git: None, source_dirty_files: self.persist.source_dirty_files, state_dir: self.persist.state_dir.clone(), author: self.persist.author.clone() }
+        PersistBase {
+            preview_token: self.persist.preview_token.clone(),
+            git: None,
+            source_dirty_files: self.persist.source_dirty_files,
+            state_dir: self.persist.state_dir.clone(),
+            local_work_dir: self.persist.local_work_dir.clone(),
+            author: self.persist.author.clone(),
+        }
     }
 
     pub fn baselines(&self) -> &Baselines {
@@ -562,19 +580,63 @@ impl LiveBoot {
         &self.base
     }
 
-    /// 저장 파일이 있는 세션 폴더(작업 복사본)
+    /// 저장 파일이 있는 세션 상태 폴더(작업 복사본 방식은 작업 복사본, 내 폴더 방식은 세션 폴더)
     pub(super) fn state_dir(&self) -> &str {
         &self.persist.state_dir
     }
 
-    /// 이 세션의 체크포인트 저장소(`session.checkpoints`). 만들 때 정한 작성자로 연다
-    pub(super) fn repo(&self) -> jangseung_io::checkpoint_remote::Repo {
-        super::terminal_verification::session_repo(&self.persist.state_dir, &self.persist.author)
+    /// 내 폴더 방식 세션인가(`snapshot.workspace === 'local'`, 만들 때 정했다)
+    pub fn is_local(&self) -> bool {
+        self.persist.local_work_dir.is_some()
     }
 
-    /// 작업 복사본을 그대로 여는 `RepoOpener`(만들 때 정한 작성자)
+    /// 검증 안 된 에이전트 변경 기억(`session.keptAgentChanges`). 작업 복사본 방식은 늘 비어 있다
+    pub fn kept_agent_changes(&self) -> Vec<String> {
+        lock(&self.kept_agent_changes).clone()
+    }
+
+    /// 기억을 바꾼다. 작업 복사본 방식에는 적지 않는다(Node의 `keepAgentChanges`·`saveLocalEdits`는 내 폴더 방식에서만 적는다). 저장은 부르는 쪽이 예약한다
+    pub(super) fn set_kept_agent_changes(&self, kept: Vec<String>) {
+        if self.is_local() {
+            *lock(&self.kept_agent_changes) = kept;
+        }
+    }
+
+    /// 내 폴더 방식에서 사용자 폴더 자리가 만들 때의 그 폴더인가(링크를 푼 실제 위치가 같은 폴더). 사용자 폴더를 git으로 읽거나 되돌리기·버리기·커밋하기 **전에** 본다.
+    /// **막는 쪽**이다: 지금 자리를 읽지 못하거나(없는 경로·권한), 링크를 풀면 다른 곳이거나, 폴더가 아니거나(파일), 만들 때 자리를 읽지 못했으면 `Err`다.
+    /// 자리가 바뀐 채로 git을 부르면 git이 링크 너머의 다른 폴더를 작업 트리로 읽어 그 폴더를 되돌리거나 추적 안 된 파일을 지운다. 확인과 git 호출 사이의 바꿔치기는 막지 못한다(남긴 한계, ADR-353).
+    /// 작업 복사본 방식은 늘 `Ok`다(작업 폴더가 세션 폴더다)
+    pub fn local_folder_unchanged(&self) -> Result<(), String> {
+        let Some(work_dir) = self.persist.local_work_dir.as_deref() else { return Ok(()) };
+        let moved = || super::local_edits::LOCAL_FOLDER_MOVED.to_owned();
+        let Some(expected) = self.local_work_real.as_deref() else { return Err(moved()) };
+        let now = std::fs::canonicalize(work_dir).map_err(|_| moved())?;
+        let is_dir = std::fs::metadata(&now).map(|meta| meta.is_dir()).unwrap_or(false);
+        if now == expected && is_dir {
+            Ok(())
+        } else {
+            Err(moved())
+        }
+    }
+
+    /// 이 세션의 체크포인트 저장소(`session.checkpoints`). 만들 때 정한 작성자로 연다.
+    /// 내 폴더 방식은 사용자 폴더를 작업 트리로, 세션 폴더의 `.git`을 저장소로 연다(Node: `new CheckpointStore(workDir, { author, gitDir })`, 생성 파일 제공자 없음)
+    pub(super) fn repo(&self) -> jangseung_io::checkpoint_remote::Repo {
+        match &self.persist.local_work_dir {
+            Some(work_dir) => super::terminal_verification::local_session_repo(work_dir, &self.persist.state_dir, &self.persist.author),
+            None => super::terminal_verification::session_repo(&self.persist.state_dir, &self.persist.author),
+        }
+    }
+
+    /// 체크포인트 저장소를 그대로 여는 `RepoOpener`(만들 때 정한 작성자). 내 폴더 방식은 `repo`와 같은 저장소다
     pub(super) fn repo_opener(&self) -> super::terminal_verification::RepoOpener {
-        super::terminal_verification::session_repo_opener(&self.persist.state_dir, self.persist.author.clone())
+        match &self.persist.local_work_dir {
+            Some(work_dir) => {
+                let (work_dir, state_dir, author) = (work_dir.clone(), self.persist.state_dir.clone(), self.persist.author.clone());
+                Arc::new(move || Ok(super::terminal_verification::local_session_repo(&work_dir, &state_dir, &author)))
+            }
+            None => super::terminal_verification::session_repo_opener(&self.persist.state_dir, self.persist.author.clone()),
+        }
     }
 
     /// 지금(또는 마지막) 켜기의 끝 신호. 켠 적이 없으면 없다. 켜기 작업이 어떤 끝이든(정상·패닉·버려짐) `true`가 된다
@@ -594,6 +656,11 @@ impl LiveBoot {
 
     /// 켜기 전 거름. **상태 코어를 건드리기 전에** 본다(걸리면 아무것도 바뀌지 않는다). 거름이 보는 프로젝트와 켜기 모듈이 쓰는 프로젝트는 같은 값이다(`self.project`)
     pub(super) fn screen(&self) -> Result<(), BootRunError> {
+        // 내 폴더 방식은 켜기를 옮기지 않았다(ADR-351): Node는 켠 뒤 파일 감시가 사용자 폴더에서 만들거나 지운 경로를 개발 서버에 알린다(`relayChanges`, 컨테이너 안 명령과 `log` 이벤트).
+        // 이 엔진의 파일 감시는 그 알림을 하지 않아 켜면 뒤의 이벤트가 Node와 갈린다. 상태 코어를 건드리기 전이라 아무것도 바뀌지 않는다
+        if self.is_local() {
+            return Err(BootRunError::Unsupported("내 폴더 방식 세션의 샌드박스 켜기는 이 엔진이 아직 옮기지 않았습니다(폴더 변경을 개발 서버에 알리는 일). 아무것도 바꾸지 않았습니다".to_owned()));
+        }
         if let Err(reasons) = screen_project(&self.project(), &self.request()) {
             return Err(BootRunError::Unsupported(format!("이 프로젝트는 Rust 엔진이 아직 켜지 못합니다: {}", reasons.join("; "))));
         }
@@ -652,6 +719,7 @@ impl LiveBoot {
             let conversation = self.terminal_conversation();
             let git = self.git_memory();
             let gated = self.gated_checkpoints();
+            let kept = self.kept_agent_changes();
             let ledger = self.agent_ledger_value();
             let input = PersistedInput {
                 agent_ledger: ledger.as_ref(),
@@ -664,6 +732,7 @@ impl LiveBoot {
                 provider: self.provider,
                 preview_token: &self.persist.preview_token,
                 git: git.as_ref(),
+                kept_agent_changes: &kept,
                 gated_checkpoints: &gated,
             };
             persisted_session_bytes_with(&input, entry.record()).map_err(|failure| match failure {

@@ -110,6 +110,8 @@ export interface GateHost {
   readonly state: GateState;
   /** `verifyChanges`에 넘길 옵션. project는 부르는 때의 `state.project`다 */
   verifyOptions(files: string[], alsoRestart: readonly string[]): VerifyOptions;
+  /** 서비스 확인 한 번(`verifyBegin`)마다 바뀐 파일의 시크릿 누출 검사가 쓸 찾기를 다시 만든다(#1879, `GateOptions.secretFinder`). 없으면 `sandbox.findSecrets` */
+  secretFinder?(): Promise<(text: string) => string[]>;
   /** 도구 밖 변경을 작업 공간에 옮기고, 게이트가 다룰 수 없어 거절한 경로를 돌려준다 */
   outsideSync(): Promise<readonly string[]>;
   reviewDeclaredChecks(): Promise<WorkflowCheck[]>;
@@ -180,8 +182,10 @@ export async function runGateCheck(host: GateHost): Promise<GateOutcome> {
         return failure(error, { managed: state.project.managed.map(([name]) => name) }, signal?.aborted === true);
       }
     },
-    verifyBegin: ({ files }) => {
-      const setup = verifyChangesSetup(host.verifyOptions(files as string[], []));
+    verifyBegin: async ({ files }) => {
+      // 시크릿 찾기는 이 확인을 시작하는 시점의 선언으로 만든다(#1879). 만들지 못하면 던져 검증을 끝내지 않는다(통과가 아니다)
+      const findSecrets = host.secretFinder ? await host.secretFinder() : undefined;
+      const setup = verifyChangesSetup({ ...host.verifyOptions(files as string[], []), ...(findSecrets ? { findSecrets } : {}) });
       verifyHandlers = setup.handlers;
       return { ok: true, input: setup.input };
     },

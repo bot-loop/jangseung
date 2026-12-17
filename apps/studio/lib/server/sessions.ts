@@ -63,7 +63,7 @@ import {
 import { advanceSandboxLink, newSandboxLinkTracker, sameSandboxLink, type SandboxProbe } from '@/lib/sandbox-link';
 import { cleanSessionLabel, sessionLabelProblem } from '@/lib/session-label';
 import { authConfig, PREVIEW_COOKIE, signPreviewGrant, verifyPreviewGrant } from './auth';
-import { CHECKPOINT_SECRETS_UNKNOWN, resumeSecretFinder } from './checkpoint-secrets';
+import { CHECKPOINT_SECRETS_UNKNOWN, GATE_SECRETS_UNKNOWN, resumeSecretFinder, SECRETS_UNREDACTED_NOTICE, sessionSecretFinder, type SessionSecretFinder } from './checkpoint-secrets';
 import { readRevocations } from './auth-state';
 import { resolveArtifact, saveArtifact } from './artifacts';
 import { servicesWithPassedGateTests, type DeclaredGateTest } from './gate-test-evidence';
@@ -286,6 +286,18 @@ interface Session {
   home: string;
   project: LoadedProject;
   sandbox: Sandbox;
+  /**
+   * 샌드박스를 만들 때 값을 넘긴 시크릿 이름(`sandbox.findSecrets`가 찾는 이름, #1862). 체크포인트의 시크릿 찾기는 이 이름 밖의 선언(세션 중에 새로 선언한 것)의 값을 따로 구한다.
+   * 없으면 빈 목록으로 읽는다(모든 선언의 값을 다시 구한다: 닫는 쪽)
+   */
+  heldSecretNames?: readonly string[];
+  /**
+   * 시크릿 선언을 마지막으로 다시 읽었을 때(`refreshSessionSecrets`, #1879) 작업 복사본 studio.yaml의 지문(장치·inode·크기·시각, 링크와 가리키는 곳 둘 다).
+   * 훅·감시·화면 요청은 이 값이 그대로면 다시 읽지 않는다. 기억에만 있다
+   */
+  secretSpecStamp?: string;
+  /** 확인하지 못한 시크릿 선언을 이미 알렸는가(#1879). 확인되면 비운다(다시 모르게 되면 다시 알린다). 기억에만 있다 */
+  secretsUnredactedNoticed?: boolean;
   /** 샌드박스를 만든 제공자 이름. 서버가 비정상 종료된 뒤 남은 샌드박스를 정리할 때 쓴다 */
   provider: string;
   /** 원격 미리보기 주소에 넣는 128비트 토큰. 스튜디오에 사용자 인증이 없어 주소를 추측할 수 없게 한다 */
@@ -322,6 +334,14 @@ interface Session {
   terminalSaving?: ActiveRun & { terminal: TerminalRunState };
   /** 터미널에서 마지막으로 받은 요청 글. 요청의 시작을 알리는 훅 없이 작업이 이어질 때(명령으로 시작한 턴 등) 그 실행의 이름으로 쓴다 */
   terminalLabel?: string;
+  /**
+   * 턴 끝(stop)이 실행을 닫았다는 표시(#1804). 그 뒤 실행 없이 온 stop은 "닫힌 뒤에도 턴이 이어졌다"는 뜻이라, 그 사이 바뀐 파일을 실행을 새로 열어 게이트에 넣는다
+   * (관문 토큰을 가진 에이전트가 도구 안에서 stop을 먼저 보내고 그 뒤에 쓰는 길). 닫힌 실행이 읽기만이었으면 그 약속과 지문을 이어받는다.
+   * 다음 실행이 열리면(요청·도구·이 표시를 쓰는 stop) 지운다. 남아 있어도 하는 일은 실행 없는 stop이 바뀐 파일을 한 번 보는 것뿐이다(stop을 막거나 실행을 붙잡지 않는다)
+   */
+  terminalStopClosed?: { readOnly: boolean; readOnlyAfterWork: boolean; readOnlyFingerprint?: string };
+  /** 지금 판정 중인 stop들(#1804). 실행 없는 stop은 이것만 기다린다: 판정 중인 stop이 실행을 닫으면 위 표시를 세운다(다른 줄 서기는 기다리지 않는다) */
+  terminalStopJudges?: Set<Promise<unknown>>;
   /**
    * 이 세션의 터미널을 연 적이 있다(`sessionTerminalTarget`이 불렸다). 서버가 작업 폴더에 직접 쓰는 길(`applyServerChanges`)은 이 세션을 받지 않는다:
    * 같은 폴더에 CLI나 사람이 쓸 수 있어 "서버가 쓴 것만 바뀌었다"가 성립하지 않는다. 한 번 서면 이 세션 객체에서는 꺼지지 않는다
@@ -703,6 +723,7 @@ async function startSession({
   let provider!: ReturnType<typeof providerFromEnv>;
   let initialAssets: EvaluationAssetContent[] = [];
   let sandbox!: Session['sandbox'];
+  let heldSecretNames: string[] = [];
   let session!: Session;
   // 이 호출이 맵·레지스트리에 넣은 것만 치우려고 넣은 만큼만 표시한다(같은 id의 다른 세션을 빼지 않는다)
   let inMap = false;
@@ -797,7 +818,9 @@ async function startSession({
         }
       },
       create_sandbox: async () => {
-        sandbox = await provider.create(project, { secrets: await resolveSecrets(project), ...(initialAssets.length > 0 ? { evaluationAssets: initialAssets } : {}) });
+        const secrets = await resolveSecrets(project);
+        heldSecretNames = Object.keys(secrets);
+        sandbox = await provider.create(project, { secrets, ...(initialAssets.length > 0 ? { evaluationAssets: initialAssets } : {}) });
       },
       register_session: async () => {
         session = newSession({
@@ -826,6 +849,7 @@ async function startSession({
           },
           project,
           sandbox,
+          heldSecretNames,
           provider: provider.name,
           checkpoints,
           history: [],
@@ -910,7 +934,7 @@ type NewSession = Pick<
   | 'lazy'
   | 'serviceSelection'
 > &
-  Partial<Pick<Session, 'agentLedger' | 'terminalConversation' | 'terminalAutoTier'>> & {
+  Partial<Pick<Session, 'agentLedger' | 'terminalConversation' | 'terminalAutoTier' | 'heldSecretNames'>> & {
     /** 저장해 둔 기록(이어받기). 새 세션이면 빈 목록 */
     history: readonly StudioEvent[];
   };
@@ -1351,6 +1375,7 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
       },
       project,
       sandbox,
+      heldSecretNames: Object.keys(secrets),
       provider: provider.name,
       checkpoints,
       history,
@@ -2095,6 +2120,82 @@ function untrustedGit(): boolean {
   }
 }
 
+/**
+ * 그 시점의 시크릿 선언(만들 때 ∪ 작업 복사본 ∪ 마지막 체크포인트)을 다시 읽는다(#1862·#1879). 체크포인트의 찾기, 게이트의 누출 검사, 출력 가림이 모두 이것을 쓴다.
+ * 세션이 쥐지 않은 이름 중 값을 구한 것은 샌드박스의 가림에 더한다(넓히기만 한다): 그 뒤의 출력(로그·명령 출력·도구 결과·활동 기록·코드 탭 diff·되돌림 패치)에서 가린다.
+ * 확인하지 못하면 까닭(서버 경로가 들 수 있다)은 서버 로그에만 남기고, 세션에는 가리지 못할 수 있다는 알림을 (상태가 바뀔 때) 한 번 낸다. 던지지 않는다
+ */
+async function refreshSessionSecrets(session: Session): Promise<SessionSecretFinder> {
+  // 지문은 읽기 전에 잡는다: 읽는 동안 바뀌었으면 다음 확인에서 다시 읽는다
+  const stamp = await secretSpecStamp(session.project.root);
+  const finder = await sessionSecretFinder(session.checkpoints, session.snapshot.checkpoints[0]?.sha, session.project, {
+    names: session.heldSecretNames ?? [],
+    find: (text) => session.sandbox.findSecrets(text),
+  });
+  session.secretSpecStamp = stamp;
+  let addFailure: string | undefined;
+  if (Object.keys(finder.added).length > 0) {
+    try {
+      session.sandbox.addSecrets?.(finder.added);
+    } catch (error) {
+      // 가림에 더하지 못했다: 찾기(게이트·체크포인트)는 그대로 막지만 출력은 가리지 못할 수 있다고 알린다
+      addFailure = `구한 시크릿 값을 출력 가림에 더하지 못했습니다: ${describe(error)}`;
+    }
+  }
+  if (finder.known && addFailure === undefined) {
+    session.secretsUnredactedNoticed = undefined;
+  } else {
+    console.error(`[b-studio] 세션 ${session.snapshot.id}의 시크릿 선언을 확인하지 못했습니다:`, finder.reason ?? addFailure);
+    if (!session.secretsUnredactedNoticed) {
+      session.secretsUnredactedNoticed = true;
+      emit(session, { type: 'notice', text: SECRETS_UNREDACTED_NOTICE, at: new Date().toISOString() });
+    }
+  }
+  return finder;
+}
+
+/** 작업 복사본 studio.yaml의 지문(#1879). 링크 자신과 가리키는 곳을 함께 본다. 읽지 못하면 그 까닭이 지문이다(던지지 않는다) */
+async function secretSpecStamp(root: string): Promise<string> {
+  const file = path.join(root, SPEC_FILE);
+  const describeInfo = (info: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  const failed = (error: unknown) => `x:${(error as NodeJS.ErrnoException).code ?? String(error)}`;
+  const [link, target] = await Promise.all([lstat(file).then(describeInfo, failed), stat(file).then(describeInfo, failed)]);
+  return `${link}|${target}`;
+}
+
+/**
+ * 작업 복사본 studio.yaml이 마지막으로 다시 읽은 뒤 바뀌었으면 시크릿 선언을 다시 읽는다(#1879). 훅(도구 쓰기 직전·도구 끝·턴 끝)·파일 감시·화면 요청이 부른다.
+ * 바뀌지 않았으면 파일 상태 두 번만 본다(체크포인트의 선언은 체크포인트·게이트 때 다시 읽는다)
+ */
+async function refreshSessionSecretsIfSpecChanged(session: Session): Promise<void> {
+  if ((await secretSpecStamp(session.project.root)) === session.secretSpecStamp) return;
+  await refreshSessionSecrets(session);
+}
+
+/**
+ * 세션 중에 남기는 체크포인트(게이트 체크포인트·문서 체크포인트·되돌리기의 문서 지키기·내 폴더 방식의 직접 수정)의 시크릿 찾기(#1862).
+ * `sandbox.findSecrets`는 샌드박스를 만들 때의 선언만 안다. 세션 중에 studio.yaml에 새로 선언한 시크릿도 찾도록 그 시점의 선언(작업 복사본 ∪ 마지막 체크포인트 ∪ 만들 때)으로 찾는다.
+ * 확인하지 못하면 돌려준 찾기가 부르면 던진다(남길 파일이 있을 때만 막는다)
+ */
+async function checkpointFindSecrets(session: Session): Promise<(text: string) => string[]> {
+  return (await refreshSessionSecrets(session)).find;
+}
+
+/**
+ * 게이트의 시크릿 누출 검사가 쓸 찾기(#1879). 체크포인트와 같은 선언으로 찾는다. 확인하지 못했으면 부르면 던지는 함수를 돌려준다:
+ * 바뀐 파일이 있으면 검증이 끝나지 않아 통과하지 않고, 바뀐 파일이 없으면 부르지 않아 막지 않는다(체크포인트와 같은 규칙).
+ * 다만 까닭이 작업 복사본 studio.yaml의 형식 오류 하나뿐이면 구한 값으로 찾는다: 게이트가 그 파일을 다시 읽다 선언 오류로 돌려보내
+ * 에이전트가 고칠 수 있다(던지면 요청이 실패로 닫혀 변경이 되돌려진다). 게이트를 지나도 체크포인트의 찾기가 던져 남기지 않는다
+ */
+async function gateFindSecrets(session: Session): Promise<(text: string) => string[]> {
+  const finder = await refreshSessionSecrets(session);
+  if (finder.known) return finder.find;
+  if (finder.onlyWorkingSpecInvalid) return finder.findKnown;
+  return () => {
+    throw new Error(GATE_SECRETS_UNKNOWN);
+  };
+}
+
 /** 체크포인트를 남길 때 HEAD가 있어야 할 곳(이슈 #706). 이 컴퓨터 방식에서만 기억한 체크포인트를 준다 */
 function expectedHeadFor(session: Session): string | undefined {
   return untrustedGit() ? session.git?.lastCheckpoint : undefined;
@@ -2213,7 +2314,7 @@ async function saveCheckpoint(
   const subject = session.project.spec.checkpoints.conventionalCommits ? generateCommitSubject(request, changes, summary, { requestIsAnswer }) : `요청: ${request}`;
   const checkpoint = await session.checkpoints.commit(subject, body, {
     allowEmpty: dataOnly,
-    findSecrets: (text) => session.sandbox.findSecrets(text),
+    findSecrets: await checkpointFindSecrets(session),
     trailers,
     ...(expectStaged ? { expectStaged } : {}),
     ...(expectExcluded ? { expectExcluded } : {}),
@@ -2333,7 +2434,7 @@ async function revertRunDetailed(
   const { docsCheckpoint, files, patch, backup, restoredRecords } =
     plan.kind === 'already_restored' && realigned.kind === 'restored'
       ? { docsCheckpoint: undefined, files: realigned.files, patch: realigned.patch, backup: realigned.backup, restoredRecords: [] as string[] }
-      : await discardWorkingCopy(session.checkpoints, session.project.root, (text) => session.sandbox.findSecrets(text), expectedHeadFor(session), plan.kind === 'discard' ? plan.protectDocs : false);
+      : await discardWorkingCopy(session.checkpoints, session.project.root, await checkpointFindSecrets(session), expectedHeadFor(session), plan.kind === 'discard' ? plan.protectDocs : false, (text) => session.sandbox.redact(text));
   // 변경을 버렸으므로 기억한 "바뀐 파일 수"는 틀린 값이다(이슈 #1711)
   pendingFilesCache.invalidate(session.snapshot.id);
   if (restoredRecords.length > 0) emit(session, { type: 'notice', text: verificationRestoredNotice(restoredRecords), at: new Date().toISOString() });
@@ -2413,7 +2514,7 @@ async function noticeIgnoredChanges(session: Session, since: string, text: strin
  */
 async function saveLocalEdits(session: Session): Promise<Checkpoint | undefined> {
   if (session.snapshot.workspace !== 'local') return undefined;
-  const { checkpoint, kept } = await commitLocalEdits(session.checkpoints, (text) => session.sandbox.findSecrets(text), expectedHeadFor(session), session.keptAgentChanges ?? []);
+  const { checkpoint, kept } = await commitLocalEdits(session.checkpoints, await checkpointFindSecrets(session), expectedHeadFor(session), session.keptAgentChanges ?? []);
   // 지금도 바뀌어 있는 남긴 에이전트 변경만 기억에 둔다(커밋됐거나 사람이 되돌린 파일은 뺀다)
   session.keptAgentChanges = kept.length > 0 ? kept : undefined;
   if (!checkpoint) return undefined;
@@ -2598,9 +2699,11 @@ async function discardWorkingCopy(
   expectedHead?: string,
   /** 거짓이면 문서를 먼저 지키지 않는다(읽기만 요청의 위반, N13·ADR-218). 바뀐 문서도 보관본으로만 남기고 버린다 */
   protectDocs = true,
+  /** 돌려주는 패치(되돌림 이벤트에 실린다)의 가림. 자르기 전에 한다(#1879). 패치를 쓰지 않는 호출부는 주지 않는다 */
+  redact?: (text: string) => string,
 ): Promise<{ docsCheckpoint?: Checkpoint; files: string[]; patch: string; backup?: DiscardBackup; restoredRecords: string[] }> {
   const { checkpoint: docsCheckpoint, restoredRecords } = protectDocs ? await protectPendingDocsBeforeDiscard(checkpoints, projectRoot, findSecrets, expectedHead) : { checkpoint: undefined, restoredRecords: [] as string[] };
-  const { files, patch, backup } = await checkpoints.discard();
+  const { files, patch, backup } = await checkpoints.discard(redact);
   return { docsCheckpoint, files, patch, backup, restoredRecords };
 }
 
@@ -2621,7 +2724,7 @@ export async function commitWorkingCopyDocs(sessionId: string, paths: readonly s
   if (bad.length > 0) throw new StudioError(400, `문서 경로가 아니어서 문서 체크포인트로 남기지 않았습니다: ${bad.join(', ')}`);
   if (paths.length === 0) return undefined;
   const checkpoint = await session.checkpoints.commitPaths(paths, message, undefined, {
-    findSecrets: (text) => session.sandbox.findSecrets(text),
+    findSecrets: await checkpointFindSecrets(session),
     trailers: [formatVerifyTrailer('docs')],
     expectedHead: expectedHeadFor(session),
   });
@@ -3690,6 +3793,7 @@ async function runReverify(session: Session, before: { head: string; pending: st
     gate = await VerificationGate.create({
       project: session.project,
       sandbox: session.sandbox,
+      secretFinder: () => gateFindSecrets(session),
       workspace,
       allowBreaking: false,
       // 다시 검증은 고칠 사람이 없다. 한 번 돌고 결과를 남긴다
@@ -3743,7 +3847,7 @@ async function runBaseCatchUp(session: Session): Promise<StudioEvent> {
   let report: VerificationReport | undefined;
   try {
     // 기준 브랜치가 의도한 API 변경은 막지 않고 결과로 보여 준다(리뷰어 커밋 가져오기와 같은 이유). 기동 실패와 시크릿 값은 막는다
-    report = await verifyChanges({ sandbox: session.sandbox, project: session.project, changedFiles: result.files, baselines, allowBreaking: true, start });
+    report = await verifyChanges({ sandbox: session.sandbox, project: session.project, changedFiles: result.files, baselines, allowBreaking: true, start, findSecrets: await gateFindSecrets(session) });
     if (!report.ok) return await undoBaseSync(session, result, report, '따라잡은 변경이 검증 게이트를 통과하지 못해 따라잡기 전 체크포인트로 되돌렸습니다', start);
 
     const checkpoint = result.checkpoint!;
@@ -3915,6 +4019,8 @@ async function newFilePatch(root: string, file: string, redact: (text: string) =
  */
 export async function liveChanges(id: string): Promise<LiveChanges> {
   const session = requireSession(id);
+  // 작업 복사본에 새로 선언한 시크릿도 가린다(#1879)
+  await refreshSessionSecretsIfSpecChanged(session);
   const redact = (text: string) => session.sandbox.redact(text);
   const pending = (await session.checkpoints.pendingChanges()).filter((change) => !isDeniedPath(change.file));
   const files: LiveChangeFile[] = [];
@@ -3949,7 +4055,8 @@ export async function checkpointPatch(id: string, sha: string): Promise<string> 
   if (!session.snapshot.checkpoints.some((checkpoint) => checkpoint.sha === sha)) {
     throw new StudioError(404, '체크포인트를 찾을 수 없습니다');
   }
-  // 코드 탭의 diff처럼 시크릿 값을 가린다(#751)
+  // 코드 탭의 diff처럼 시크릿 값을 가린다(#751). 세션 중에 새로 선언한 시크릿도 가린다(#1879)
+  await refreshSessionSecretsIfSpecChanged(session);
   return session.checkpoints.patch(sha, (text) => session.sandbox.redact(text));
 }
 
@@ -5460,6 +5567,8 @@ function applyStatus(session: Session, change: StatusChange): void {
   if (status !== 'starting') delete session.bootingSince;
   emit(session, { type: 'status', status, error });
   if (status === 'ready') {
+    // 세션 중에 선언된 시크릿(이어받기 전 체크포인트가 선언한 것 포함)을 가림에 더한다(#1879). 던지지 않는다
+    void refreshSessionSecrets(session);
     followLogs(session, 100);
     watchUsage(session);
     watchFiles(session);
@@ -5475,8 +5584,10 @@ function registerSession(session: Session): void {
 function watchFiles(session: Session): void {
   if (session.fileWatcher) return;
   try {
-    session.fileWatcher = watchProjectFiles(session.project.root, (_files, renamed) => {
+    session.fileWatcher = watchProjectFiles(session.project.root, (files, renamed) => {
       if (session.stop.signal.aborted) return;
+      // studio.yaml이 바뀌었으면 시크릿 선언을 다시 읽어 가림에 더한다(#1879). 던지지 않는다
+      if (files.includes(SPEC_FILE)) void refreshSessionSecretsIfSpecChanged(session);
       session.snapshot.fileRevision = (session.snapshot.fileRevision ?? 0) + 1;
       emit(session, { type: 'files_changed', revision: session.snapshot.fileRevision });
       if (session.snapshot.workspace === 'local') relayChanges(session, renamed);
@@ -6390,9 +6501,33 @@ function clipText(text: string, limit: number): string {
 }
 
 /** 훅이 준 도구 입력에서 긴 글(파일 내용 등)을 줄인다. 세션 기록에는 무엇을 했는지만 남기면 된다 */
-function clipToolInput(input: unknown): Record<string, unknown> {
+function clipToolInput(input: unknown, redact: (text: string) => string): Record<string, unknown> {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return {};
-  return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, typeof value === 'string' ? clipText(value, 2000) : value]));
+  // 시크릿 값은 자르기 전에 가린다(#1879: 잘린 값은 가림 대상과 맞지 않는다). 가리지 못하면 입력을 싣지 않는다
+  let redacted: Record<string, unknown>;
+  try {
+    redacted = redactToolInput(input, redact) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+  return Object.fromEntries(Object.entries(redacted).map(([key, value]) => [key, typeof value === 'string' ? clipText(value, 2000) : value]));
+}
+
+/** 도구 입력을 자르지 않고 가린다(#1879). 가리지 못하면 입력을 싣지 않는다 */
+function redactedToolCallInput(input: unknown, redact: (text: string) => string): unknown {
+  try {
+    return redactToolInput(input, redact);
+  } catch {
+    return {};
+  }
+}
+
+/** 도구 입력 안의 모든 글(배열·객체 안 포함)을 가린다(#1879). 이벤트(세션 기록·화면)에 싣는 도구 호출에 쓴다 */
+function redactToolInput(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactToolInput(item, redact));
+  if (typeof value === 'object' && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactToolInput(item, redact)]));
+  return value;
 }
 
 /** 관문의 훅이 가리키는 세션. 멈춘 세션은 받지 않는다(켜다 실패한 세션은 받는다 — 열려 있는 터미널에서 고치는 중일 수 있다) */
@@ -7120,6 +7255,9 @@ async function beginTerminalRun(
       await session.relaying;
       // 턴 사이에 끼워 넣은 커밋 위에 스튜디오 밖의 수정을 쌓아 그 커밋을 기억에 넣지 않게, 먼저 기억한 곳에 맞춘다(이슈 #706)
       await realignGitBeforeRun(session);
+      // 앞선 stop이 실행을 닫은 뒤 요청 없이 열리는 실행(도구·닫힌 뒤의 stop)이면, 그 사이 바뀐 파일은 사람이 고친 것이 아니라 턴을 이어 간 에이전트가 바꾼 것일 수 있다(#1804):
+      // "직접 수정"으로 커밋하지 않고 에이전트 변경으로 기억해 이 실행의 게이트에 넣는다(내 폴더 세션만 뜻이 있다. 막는 쪽: 사람이 그 사이 고친 파일도 게이트로 간다)
+      if (session.terminalStopClosed && !fromPrompt) await keepAgentChanges(session);
       const edits = await saveLocalEdits(session);
       if (edits) emit(session, { type: 'local_edits_saved', checkpoint: edits, reason: 'request' });
     } catch (error) {
@@ -7180,6 +7318,8 @@ async function beginTerminalRun(
       terminal,
     };
     session.run = run;
+    // 새 실행이 열렸다: 이 실행의 턴 끝이 작업 복사본 전체를 본다(실행 전부터 있던 변경도 검증 대상이다). 앞선 stop의 닫힘 표시는 여기서 끝난다(#1804)
+    session.terminalStopClosed = undefined;
     if (live !== undefined) {
       // 닫는 것은 턴 끝이다(`fail_violation`): 도구를 쓰기 전에 닫으면 이어지는 도구 호출이 실행을 또 열어 같은 일을 되풀이한다
       terminal.violation = live;
@@ -7527,6 +7667,7 @@ function terminalVerification(session: Session, run: ActiveRun & { terminal: Ter
     const gate = await VerificationGate.create({
       project,
       sandbox: session.sandbox,
+      secretFinder: () => gateFindSecrets(session),
       workspace,
       allowBreaking: false,
       maxVerifyAttempts: TERMINAL_MAX_VERIFY_ATTEMPTS,
@@ -7884,6 +8025,8 @@ async function terminalToolDecision(id: string, input: HookInput): Promise<{ den
   // 훅이 왔다는 것은 CLI가 움직인다는 뜻이다. 도구의 종류와 무관하게 정체 감시의 활동을 갱신한다(#B5)
   const running = openTerminalRun(session);
   if (running) noteTerminalActivity(session, running, { settled: true });
+  // 앞 도구가 studio.yaml에 시크릿을 선언했으면 이 도구의 입력부터 가린다(#1879)
+  await refreshSessionSecretsIfSpecChanged(session);
   // 화면의 "지금 하는 일"(#920). Codex는 읽기 도구도 이 훅으로 온다(할 일 목록 update_plan 포함)
   noteToolUse((session.terminalActivity ??= newTerminalActivity()), input, Date.now(), activityRedactor(session));
   // 파일을 바꾸지 않는 도구는 기다릴 것이 없다(설정이 걸러 보내지만 여기서도 본다). 열린 것은 이 칸뿐이고 코어도 같은 칸을 허용으로 둔다(`read_tool`). 이름 대조는 코어가 한다(ADR-215)
@@ -7912,7 +8055,7 @@ async function terminalToolDecision(id: string, input: HookInput): Promise<{ den
   if (!first.allow) return { deny: pretoolDenyText(first.deny, before.texts) };
   if ('busy' in run) return { deny: run.busy };
   // b-studio 도구는 도구 서버 쪽에서 호출과 결과를 함께 남긴다
-  if (tool && !tool.startsWith('mcp__b-studio__')) emit(session, { type: 'agent', runId: run.id, event: { type: 'tool_call', name: tool, input: clipToolInput(input.tool_input) } });
+  if (tool && !tool.startsWith('mcp__b-studio__')) emit(session, { type: 'agent', runId: run.id, event: { type: 'tool_call', name: tool, input: clipToolInput(input.tool_input, (text) => session.sandbox.redact(text)) } });
   const signal = AbortSignal.any([session.stop.signal, run.cancel.signal]);
   // 기다림 뒤의 판정: 그 순간의 사실로 다시 읽어 부르고 이 답이 최종이다. 기다리는 사이 [읽기만] 요청이 이어 왔거나 턴 상한에 닿았거나
   // 실행이 닫혔으면(위반·취소·CLI 종료·세션 멈춤) 허용하지 않는다. 닫힌 실행의 쓰기는 되돌린 뒤에 파일을 바꾸는 쓰기다
@@ -7985,13 +8128,15 @@ async function runTerminalTool(id: string, name: string, args: unknown): Promise
     if (toolSignal.aborted) return { ok: false, content: TERMINAL_RUN_CLOSED_DENY };
     return { ok: false, content: `[jangseung] 샌드박스를 쓸 수 없습니다: ${describe(error)}` };
   }
+  // 앞 도구가 studio.yaml에 시크릿을 선언했으면 이 도구의 입력·결과부터 가린다(#1879). 줄에 서기 전에 한다(판정과 실행 사이에는 기다림을 두지 않는다)
+  await refreshSessionSecretsIfSpecChanged(session);
   return run.terminal.serial(async () => {
     // 줄을 서는 사이까지 기다린 뒤의 판정이 최종이다: 그 순간의 사실로 다시 읽는다. 이 실행이 닫혔거나(앞선 턴 끝이 통과·실패로 닫았다)
     // [읽기만] 요청이 이어 왔거나 턴 상한에 닿았으면 도구를 돌리지 않는다. 이 판정과 도구 실행 사이에는 기다림이 없다
     const after = terminalPreToolFacts(session, run, { readTool: false, scope: undefined, signal: toolSignal });
     const answer = decidePreTool(after.facts);
     if (!answer.allow) return { ok: false, content: pretoolDenyText(answer.deny, after.texts) };
-    emit(session, { type: 'agent', runId: run.id, event: { type: 'tool_call', name, input: args } });
+    emit(session, { type: 'agent', runId: run.id, event: { type: 'tool_call', name, input: redactedToolCallInput(args, (text) => session.sandbox.redact(text)) } });
     const outcome = await executeTool(name, args, verification.context);
     emit(session, { type: 'agent', runId: run.id, event: { type: 'tool_result', name, ok: outcome.ok, content: outcome.content, chars: outcome.content.length, rawChars: outcome.rawChars ?? outcome.content.length } });
     return outcome;
@@ -8003,14 +8148,85 @@ async function terminalTurnEnded(id: string, input: HookInput): Promise<{ feedba
   // 훅이 도착한 시각. 게이트 시간 상한은 여기서부터 센다(CLI는 훅이 도착한 때부터 상한을 센다)
   const arrivedMs = Date.now();
   const session = terminalSession(id);
+  // 이 stop이 온 때까지 열린 실행의 수(#1804). 그 뒤에 열린 실행은 이 stop의 턴이 아니다
+  const startedAtArrival = session.runsStarted ?? 0;
+  await refreshSessionSecretsIfSpecChanged(session);
   // 화면의 "지금 하는 일"을 지우고 마지막 답을 남긴다(#920). 검증 여부와 상관없다
   noteTurnEnded((session.terminalActivity ??= newTerminalActivity()), input, Date.now(), activityRedactor(session));
-  const run = openTerminalRun(session);
-  // 실행이 없으면 이 턴은 아무것도 바꾸지 않았다(바꿨다면 쓰기 직전의 훅이 실행을 열었다)
-  if (!run) return {};
-  noteTerminalActivity(session, run);
   const text = typeof input.last_assistant_message === 'string' ? input.last_assistant_message.trim() : '';
-  return run.terminal.serial(() => finishTerminalTurn(session, run, text, arrivedMs));
+  const run = openTerminalRun(session);
+  if (run) {
+    noteTerminalActivity(session, run);
+    const judged = await judgeTerminalTurn(session, run, text, arrivedMs);
+    // 줄을 서는 사이 다른 stop이 이 실행을 닫았다(도구 안에서 보낸 stop이 먼저 닫는 경우): 아래에서 닫힌 뒤의 변경을 본다
+    if (!judged.closedBefore) return judged.answer;
+  }
+  return terminalTurnEndedAfterClose(session, text, arrivedMs, startedAtArrival);
+}
+
+/**
+ * 턴 끝 판정을 실행의 줄에서 돌리고, 이 호출이 실행을 닫았으면 `terminalStopClosed`를 세운다(#1804). 닫혔는지는 줄 안에서 판정 앞뒤로 읽는다:
+ * 줄 밖에서 세우면 그 사이 줄에 선 다른 stop이 표시를 보지 못한다
+ */
+async function judgeTerminalTurn(session: Session, run: ActiveRun & { terminal: TerminalRunState }, text: string, arrivedMs: number): Promise<{ answer: { feedback?: string; message?: string }; closedBefore: boolean }> {
+  const judging = run.terminal.serial(async () => {
+    const closedBefore = terminalRunClosed(session.life, run.ticket);
+    const answer = await finishTerminalTurn(session, run, text, arrivedMs);
+    if (!closedBefore && terminalRunClosed(session.life, run.ticket)) {
+      const state = run.terminal;
+      session.terminalStopClosed = { readOnly: state.readOnly, readOnlyAfterWork: state.readOnlyAfterWork === true, ...(state.readOnlyFingerprint !== undefined ? { readOnlyFingerprint: state.readOnlyFingerprint } : {}) };
+    }
+    return { answer, closedBefore };
+  });
+  const judges = (session.terminalStopJudges ??= new Set());
+  judges.add(judging);
+  try {
+    return await judging;
+  } finally {
+    judges.delete(judging);
+  }
+}
+
+/**
+ * 열린 실행 없이 온 stop(#1804). 이 턴 안에서 앞선 stop이 실행을 닫았다면(`terminalStopClosed`) 그 뒤에 바뀐 파일은 어떤 게이트도 지나지 않았다:
+ * 실행을 새로 열어 같은 턴 끝 판정에 넣는다. 닫힌 실행이 읽기만이었으면 그 약속과 처음 지문을 이어받아, 바뀐 것이 있으면 실패로 닫고 되돌린다.
+ * 막는 쪽이다: 바뀐 파일을 읽지 못하면 바뀐 것으로 본다. 실행을 열 수 없으면(바쁨) 표시를 남기고 알린다(다음 실행의 게이트가 작업 복사본 전체를 본다)
+ */
+async function terminalTurnEndedAfterClose(session: Session, text: string, arrivedMs: number, startedAtArrival: number): Promise<{ feedback?: string; message?: string }> {
+  // 판정 중인 stop(체크포인트를 남기는 중이라 열린 실행이 아닐 수 있다)이 있으면 끝나기를 기다린다: 그 판정이 세울 표시를 보고 정한다.
+  // 다른 까닭으로 줄을 쥔 쪽(도구 호출·취소 닫기)은 기다리지 않는다: 그 닫기는 표시를 세우지 않는다. 기다리는 사이 새로 시작한 판정도 기다린다
+  while (session.terminalStopJudges && session.terminalStopJudges.size > 0) await Promise.allSettled([...session.terminalStopJudges]);
+  // 기다리는 사이 앞선 판정이 실행을 돌려보내 다시 열렸으면(이 stop이 온 뒤 새로 연 실행이 없다) 그 실행의 턴 끝으로 본다.
+  // 이 stop이 온 뒤 새 실행이 열렸으면 그 실행은 다른 턴이다: 건드리지 않는다(그 실행을 붙이며 표시도 지웠고, 그 턴 끝이 작업 복사본 전체를 본다)
+  const existing = openTerminalRun(session);
+  if (existing) {
+    if ((session.runsStarted ?? 0) !== startedAtArrival) return {};
+    noteTerminalActivity(session, existing);
+    return (await judgeTerminalTurn(session, existing, text, arrivedMs)).answer;
+  }
+  const closed = session.terminalStopClosed;
+  if (!closed) return {};
+  const changed = await changesOutsideTools(session).then(
+    (files) => files.length > 0,
+    () => true,
+  );
+  if (!changed) {
+    session.terminalStopClosed = undefined;
+    return {};
+  }
+  // 표시를 지우는 것은 실행을 붙이는 `beginTerminalRun`이다(그 전에 내 폴더 세션의 바뀐 파일을 에이전트 변경으로 기억한다)
+  const run = await beginTerminalRun(session, session.terminalLabel ?? TERMINAL_FALLBACK_REQUEST, { fromPrompt: false, readOnly: closed.readOnly });
+  if ('busy' in run) {
+    session.terminalStopClosed ??= closed;
+    return { message: hookMessage(`[jangseung] 실행을 닫은 뒤 바뀐 파일을 지금 검증하지 못했습니다(${run.busy}). 다음 실행의 검증이 함께 봅니다.`) };
+  }
+  if (closed.readOnly) {
+    // 읽기만 약속은 닫힌 실행이 열린 때의 지문으로 견준다(지금 잡은 지문은 닫힌 뒤의 변경을 품는다). 없으면 확인하지 못한 것으로 닫힌다(막는 쪽)
+    run.terminal.readOnlyFingerprint = closed.readOnlyFingerprint;
+    if (closed.readOnlyAfterWork) run.terminal.readOnlyAfterWork = true;
+  }
+  noteTerminalActivity(session, run);
+  return (await judgeTerminalTurn(session, run, text, arrivedMs)).answer;
 }
 
 /** `applyServerChanges`가 돌려주는 결과. status는 그 실행의 run_finished가 말한 값이다 */
@@ -9004,6 +9220,7 @@ async function terminalCliEnded(id: string): Promise<void> {
  */
 async function terminalTurnFailed(id: string, input: HookInput): Promise<void> {
   const session = terminalSession(id);
+  await refreshSessionSecretsIfSpecChanged(session);
   // 화면의 "지금 하는 일"을 지운다(정체 감시가 끝난 턴을 계속 지켜보지 않게). 마지막 답에는 오류 글이 남는다
   noteTurnEnded((session.terminalActivity ??= newTerminalActivity()), input, Date.now(), activityRedactor(session));
   const run = openTerminalRun(session);
@@ -9072,8 +9289,10 @@ function terminalNotification(id: string, input: HookInput): void {
  * 지켜보기만 하는 훅이 왔다(#920). 화면의 활동에 넣고, 메인 에이전트의 도구 훅이면 CLI가 움직인다는 뜻이므로
  * 정체 감시를 갱신하고 사람을 기다림 표시(B7)를 푼다(권한을 허락받아 도구가 끝났다). 서브에이전트의 훅은 메인의 대기를 풀지 않는다
  */
-function terminalActivityHook(id: string, input: HookInput): void {
+async function terminalActivityHook(id: string, input: HookInput): Promise<void> {
   const session = terminalSession(id);
+  // 이 도구가 studio.yaml에 시크릿을 선언했으면 그 출력부터 가린다(#1879)
+  await refreshSessionSecretsIfSpecChanged(session);
   noteActivityHook((session.terminalActivity ??= newTerminalActivity()), input, Date.now(), activityRedactor(session));
   const event = input.hook_event_name;
   if (typeof input.agent_id === 'string' && input.agent_id) return;

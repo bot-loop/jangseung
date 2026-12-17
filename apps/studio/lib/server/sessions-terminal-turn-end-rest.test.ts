@@ -421,7 +421,17 @@ describe('N9: 시험 보고를 모으지 못하면 근거가 빠진다고 알린
 });
 
 describe('N10: 실행이 닫힌 뒤 바뀐 파일의 사실', () => {
-  it('열린 실행이 없을 때 온 Stop 훅은 아무것도 보지 않는다: 파일이 남고 실행도 체크포인트도 만들지 않는다', async () => {
+  it('실행이 열린 적 없는 세션에 온 Stop 훅은 아무것도 보지 않는다: 파일이 남고 실행도 체크포인트도 만들지 않는다', async () => {
+    const session = await open();
+    const checkpoints = getSnapshot(session.id)!.checkpoints.length;
+    await edit(session, 'api/src/Late.java', 'class Late {}\n');
+    expect(await session.gateway.stop({ last_assistant_message: '끝' })).toEqual({});
+    expect(session.ofType('run_started')).toHaveLength(0);
+    expect(getSnapshot(session.id)!.checkpoints).toHaveLength(checkpoints);
+    expect(await fileOf(session, 'api/src/Late.java')).toBe('class Late {}\n');
+  }, 30_000);
+
+  it('Stop이 실행을 닫은 뒤 바뀐 파일은 다음 Stop이 새 실행을 열어 게이트에 넣는다(#1804, 전에는 빈 답이고 파일이 검증 없이 남았다)', async () => {
     const session = await open();
     await startWork(session);
     expect((await session.gateway.stop({ last_assistant_message: '추가했습니다.' })).message).toContain('검증 통과');
@@ -429,10 +439,10 @@ describe('N10: 실행이 닫힌 뒤 바뀐 파일의 사실', () => {
     // 닫힌 뒤 뒤에서 도는 프로세스가 파일을 바꾼다
     await edit(session, 'api/src/Late.java', 'class Late {}\n');
     const answer = await session.gateway.stop({ last_assistant_message: '끝' });
-    expect(answer).toEqual({});
-    expect(session.ofType('run_finished')).toHaveLength(1);
-    expect(getSnapshot(session.id)!.checkpoints).toHaveLength(checkpoints);
-    expect(await fileOf(session, 'api/src/Late.java')).toBe('class Late {}\n');
+    expect(answer.message).toContain('검증 통과 — 체크포인트');
+    expect(session.ofType('run_finished')).toHaveLength(2);
+    expect(getSnapshot(session.id)!.checkpoints).toHaveLength(checkpoints + 1);
+    expect(getSnapshot(session.id)!.checkpoints[0]!.files).toContain('api/src/Late.java');
   }, 30_000);
 
   it('닫힌 뒤 바뀐 파일은 다음 실행의 게이트가 검증 대상으로 넣는다(복사본 세션): 통과하면 다음 체크포인트에 들어간다', async () => {

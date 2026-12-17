@@ -8,8 +8,8 @@ import { assertWorldIsolated, createSuccessScenarios, runCreateSuccessScenario, 
 /**
  * 세션 만들기 성공 길의 기준 사진(ADR-263, #1541). 사진(`__baselines__/create-success-*.json`)은 Node 서버(앞단 + Node)가 낸 값으로 고정하고,
  * 같은 시나리오를 Rust 엔진(`--engine rust`, Node 없음)에 돌려 **같은 사진 파일과 글자까지 같아야** 통과한다. Rust 엔진은 건너뛰는 길이 없다.
- * 좁은 대상(작업 복사본·기본 계정·claude-code, 라우트는 늘 지연 기동)만 견준다. 그 밖의 요청은 Node는 만들고 Rust 엔진은 아무것도 만들기 전에 501이라 사진으로 견줄 수 없다:
- * 아래 두 번째 시험이 Rust 엔진만 돌려 501과 "아무것도 만들어지지 않음"을 본다. 살아 있는 세션의 이름 바꾸기·멈추기·지우기(Node 200, Rust 501)도 사진에 넣지 않는다.
+ * 좁은 대상(작업 복사본·내 폴더 방식 + 기본 계정 + claude-code, 라우트는 늘 지연 기동)만 견준다. 그 밖의 요청은 Node는 만들고 Rust 엔진은 아무것도 만들기 전에 501이라 사진으로 견줄 수 없다:
+ * 아래 두 번째 시험이 Rust 엔진만 돌려 501과 "아무것도 만들어지지 않음"을 본다.
  * Node 쪽 사진을 새로 만들거나 갱신하는 것은 `pnpm test:baseline:update`다. 그때도 Rust 엔진은 방금 쓴 사진과 견준다.
  */
 const startNode: (world: World) => Promise<Target> = process.env.STUDIO_BASELINE_TARGET === 'node' ? startNodeTarget : startFrontTarget;
@@ -39,7 +39,7 @@ describe('세션 만들기의 성공 시나리오', () => {
 
 describe('좁은 대상이 아닌 만들기(Rust 엔진만)', () => {
   it(
-    '내 폴더 방식·다른 AI·계정 지정은 아무것도 만들기 전에 501이고 세션 폴더·임시 폴더·설정 파일·docker 호출이 하나도 늘지 않는다',
+    '첫 요청과 함께 만드는 내 폴더 방식·다른 AI·계정 지정은 아무것도 만들기 전에 501이고 세션 폴더·임시 폴더·설정 파일·docker 호출이 하나도 늘지 않는다',
     async () => {
       const world = await createWorld({});
       let target: Target | undefined;
@@ -52,7 +52,8 @@ describe('좁은 대상이 아닌 만들기(Rust 엔진만)', () => {
         target = await startRustTarget(world);
         const driver = new SuccessDriver(target.origin, world);
         const requests: Array<[string, Record<string, unknown>]> = [
-          ['내 폴더 방식', { workspace: 'local' }],
+          // 내 폴더 방식의 일반 만들기는 옮겼다(ADR-351, `create-success-local`). 첫 요청과 함께 만들기는 터미널을 열어야 해서 아직 501이다
+          ['첫 요청과 함께 만드는 내 폴더 방식', { workspace: 'local', route: 'direct', backend: 'claude-code', request: '안녕', terminal: true }],
           ['다른 AI', { backend: 'codex' }],
           ['계정 지정', { accountId: 'claude-code' }],
         ];

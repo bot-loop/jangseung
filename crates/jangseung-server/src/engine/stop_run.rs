@@ -328,6 +328,11 @@ impl EngineApp {
             },
             BeginStop::Started => {
                 // 이 줄부터 작업을 띄울 때까지 `await`가 없다: 이 Future가 버려져도 "멈추는 중"으로 남지 않는다
+                // 실행이 열려 있는 채 멈추면 그 실행이 바꾼 파일은 되돌려지지 않고 남는다. 내 폴더 세션을 이어서 작업할 때 직접 수정으로 커밋하지 않게
+                // 모든 파일을 검증 안 된 에이전트 변경으로 기억한다(ADR-218·353). 중지 신호를 올리기 전에 정한다 — 실행이 늦게 쓰는 파일까지 덮는다. 저장은 멈추기의 저장 단계가 한다
+                if let Some(kept) = super::local_edits::kept_on_stop(boot.is_local(), boot.run_slot().current().is_some(), &boot.kept_agent_changes()) {
+                    boot.set_kept_agent_changes(kept);
+                }
                 boot.cancel();
                 if let Some(entry) = locked(shared).entry_mut(id) {
                     // 켜 둔 확인 선언 변경 허용은 멈추면 지운다(N2, ADR-215)

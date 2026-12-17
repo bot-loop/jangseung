@@ -249,7 +249,7 @@ const MAX_SNAPSHOT_SPEC_BYTES: u64 = 4 * 1024 * 1024;
 /// 체크포인트(sha)의 studio.yaml이 시크릿을 선언하지 않았음을 확인한다(#1859). 커밋에 든 판과 생성 파일 스냅샷(ADR-141, git 추적 밖의 studio.yaml) **둘 다** 본다.
 /// **막는 쪽**(이 엔진은 시크릿 값을 쥐지 않아 찾을 수 없으니, 선언이 하나라도 있으면 막는다). 그래서 모르는 입력은 걸린 것이다:
 /// 있는데 일반 파일이 아니거나(링크·서브모듈) 너무 크거나 읽지 못하거나 형식이 틀리면 `Err`. 두 곳 모두 없으면 그 체크포인트는 시크릿을 선언하지 않았다(`Ok`)
-async fn checkpoint_declares_no_secrets(fx: &EngineRevertEffects, sha: &str) -> Result<(), String> {
+pub(super) async fn checkpoint_declares_no_secrets(fx: &EngineRevertEffects, sha: &str) -> Result<(), String> {
     let mut names: Vec<String> = Vec::new();
     let committed = fx.call("blobAt", json!({ "file": SPEC_FILE, "ref": sha })).await.map_err(|reason| format!("체크포인트의 {SPEC_FILE}을 꺼내지 못했습니다: {reason}"))?;
     match committed.get("kind").and_then(Value::as_str) {
@@ -384,7 +384,7 @@ async fn apply(app: &Arc<EngineApp>, shared: &Shared, id: &str, checked: Checked
         Ok(backup) => backup,
         Err(reason) => return not_implemented(&format!("보관본을 읽지 못했습니다: {reason}")),
     };
-    let place = RepoPlace { root: work_dir.clone(), git_bin };
+    let place = RepoPlace { root: work_dir.clone(), git_bin, git_dir: None };
     // 기억한 Git(이슈 #699): 기억이 없거나 이어서 시작하며 HEAD를 움직였으면(문서 체크포인트) 지금 값을 다시 읽는다
     let git = match old.git_memory() {
         Some(memory) if docs.is_none() => Some(memory),

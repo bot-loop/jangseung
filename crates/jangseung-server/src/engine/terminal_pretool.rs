@@ -466,6 +466,10 @@ impl RunEffects for EnginePreToolEffects {
         self.inner.realign_git()
     }
 
+    fn save_local_edits(&self) -> BoxFut<'_, Result<Option<JsValue>, String>> {
+        self.inner.save_local_edits()
+    }
+
     fn pending_fingerprint(&self) -> BoxFut<'_, Result<String, String>> {
         self.inner.pending_fingerprint()
     }
