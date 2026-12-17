@@ -1,0 +1,914 @@
+{
+  "http": [
+    {
+      "body": {
+        "error": "저장한 규칙을 쓸 수 없어 요청을 보내지 않았습니다. 규칙 파일이 JSON이 아닙니다. 규칙을 고쳐 저장한 뒤 다시 보내세요"
+      },
+      "method": "POST",
+      "path": "/api/sessions",
+      "status": 409,
+      "step": "깨진 규칙 파일이면 만들지 않는다"
+    },
+    {
+      "body": {
+        "args": [
+          "--mcp-config",
+          "<root>/gateway/<sandbox>/mcp.json",
+          "--settings",
+          "<root>/gateway/<sandbox>/settings.json",
+          "hello.txt를 고쳐 주세요"
+        ],
+        "cwd": "<root>/sessions/demo-<sid>"
+      },
+      "method": "OBSERVE",
+      "path": "claude-argv",
+      "status": 0,
+      "step": "CLI가 받은 인자"
+    },
+    {
+      "body": {
+        "input": {
+          "cwd": "<root>/sessions/demo-<sid>",
+          "hook_event_name": "SessionStart",
+          "session_id": "conversation-1",
+          "source": "startup",
+          "transcript_path": "/dev/null"
+        },
+        "output": {
+          "hookSpecificOutput": {
+            "additionalContext": "# jangseung\n이 작업 폴더는 jangseung 세션의 작업 복사본이고, 이 CLI는 이 컴퓨터에서 돈다. 프로젝트의 서비스(app)는 각자의 컨테이너에서 돌고, 같은 폴더가 그 안에 연결되어 있다.\n빌드·테스트·서버 명령은 mcp__b-studio__run_in_service로 서비스 컨테이너 안에서 돌린다(검증 게이트가 보는 환경이 그쪽이다). 쓸 수 있는 jangseung 도구: mcp__b-studio__run_in_service, mcp__b-studio__restart_service, mcp__b-studio__service_logs, mcp__b-studio__service_stats, mcp__b-studio__http_request.\n커밋하지 않는다. git commit·git push·git reset·git checkout·git stash로 기록이나 브랜치를 바꾸지 않는다. 체크포인트(커밋)는 턴이 끝난 뒤 jangseung이 검증을 통과시켜 남긴다.\n작업 폴더 밖의 파일을 바꾸지 않는다.\n검증이 실패하면 결과가 \"Stop hook feedback\"으로 돌아온다. 그것은 사용자의 새 요청이 아니라 검증 결과다. 고친 뒤 다시 턴을 끝낸다.\n끝내 통과하지 못하면 jangseung이 이번 요청의 변경을 되돌린다(기록에서 되살릴 수 있다).\n사용자에게 보이는 글은 한국어로 쓴다.",
+            "hookEventName": "SessionStart"
+          }
+        }
+      },
+      "method": "HOOK",
+      "path": "/session-start",
+      "status": 0,
+      "step": "CLI 시작"
+    },
+    {
+      "body": {
+        "input": {
+          "cwd": "<root>/sessions/demo-<sid>",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "hello.txt를 고쳐 주세요",
+          "session_id": "conversation-1",
+          "transcript_path": "/dev/null"
+        },
+        "output": {}
+      },
+      "method": "HOOK",
+      "path": "/prompt",
+      "status": 0,
+      "step": "요청"
+    },
+    {
+      "body": {
+        "routing": {
+          "backend": "claude-code",
+          "kind": {
+            "complexity": "simple",
+            "risk": "normal"
+          },
+          "matched": "기본값",
+          "rule": "fallback",
+          "skipped": []
+        },
+        "session": {
+          "backend": "claude-code",
+          "checkpoints": [
+            {
+              "createdAt": "<createdAt>",
+              "files": [
+                "app/hello.txt",
+                "app/readme.txt",
+                "compose.yaml",
+                "studio.yaml"
+              ],
+              "message": "세션 시작 (main 브랜치)",
+              "sha": "<sha:1>",
+              "shortSha": "<sha:1>"
+            }
+          ],
+          "experimental": true,
+          "externals": [],
+          "id": "<sid>",
+          "mode": "claude-code",
+          "owner": "local",
+          "projectId": "demo",
+          "projectName": "demo",
+          "repository": {
+            "base": "main",
+            "branch": "b-studio/demo-<sid>",
+            "canCreatePullRequest": false,
+            "kind": "local",
+            "remote": "<root>/projects/demo",
+            "sourceDirtyFiles": 0
+          },
+          "running": true,
+          "services": [
+            {
+              "hasContract": false,
+              "name": "app",
+              "preview": "browser",
+              "state": "stopped",
+              "template": "nextjs"
+            }
+          ],
+          "status": "idle",
+          "terminal": true,
+          "terminalMode": "host",
+          "workDir": "<root>/sessions/demo-<sid>",
+          "workspace": "copy"
+        },
+        "terminal": {
+          "opened": true,
+          "pasted": true
+        }
+      },
+      "method": "POST",
+      "path": "/api/sessions",
+      "status": 201,
+      "step": "세션 만들기(첫 요청 넘기기)"
+    },
+    {
+      "body": {
+        "input": {
+          "cwd": "<root>/sessions/demo-<sid>",
+          "hook_event_name": "PreToolUse",
+          "session_id": "conversation-1",
+          "tool_input": {
+            "content": "고친 규칙으로 고른 수정\n",
+            "file_path": "<root>/sessions/demo-<sid>/app/hello.txt"
+          },
+          "tool_name": "Write",
+          "tool_use_id": "toolu_1",
+          "transcript_path": "/dev/null"
+        },
+        "output": {}
+      },
+      "method": "HOOK",
+      "path": "/pre-tool",
+      "status": 0,
+      "step": "쓰기 직전"
+    },
+    {
+      "body": {
+        "input": {
+          "cwd": "<root>/sessions/demo-<sid>",
+          "hook_event_name": "Stop",
+          "last_assistant_message": "고쳤습니다.",
+          "session_id": "conversation-1",
+          "stop_hook_active": false,
+          "transcript_path": "/dev/null"
+        },
+        "output": {
+          "systemMessage": "[jangseung] 검증 통과 — 체크포인트 <sha:2>"
+        }
+      },
+      "method": "HOOK",
+      "path": "/stop",
+      "status": 0,
+      "step": "턴 끝"
+    }
+  ],
+  "events": {
+    "files": [
+      {
+        "revision": "<fileRevision>",
+        "type": "files_changed"
+      }
+    ],
+    "platform": [
+      {
+        "snapshot": {
+          "backend": "claude-code",
+          "checkpoints": [
+            {
+              "createdAt": "<createdAt>",
+              "files": [
+                "app/hello.txt",
+                "app/readme.txt",
+                "compose.yaml",
+                "studio.yaml"
+              ],
+              "message": "세션 시작 (main 브랜치)",
+              "sha": "<sha:1>",
+              "shortSha": "<sha:1>"
+            }
+          ],
+          "experimental": true,
+          "externals": [],
+          "id": "<sid>",
+          "mode": "claude-code",
+          "owner": "local",
+          "projectId": "demo",
+          "projectName": "demo",
+          "repository": {
+            "base": "main",
+            "branch": "b-studio/demo-<sid>",
+            "canCreatePullRequest": false,
+            "kind": "local",
+            "remote": "<root>/projects/demo",
+            "sourceDirtyFiles": 0
+          },
+          "running": true,
+          "services": [
+            {
+              "hasContract": false,
+              "name": "app",
+              "preview": "browser",
+              "state": "stopped",
+              "template": "nextjs"
+            }
+          ],
+          "status": "idle",
+          "terminal": true,
+          "terminalMode": "host",
+          "workDir": "<root>/sessions/demo-<sid>",
+          "workspace": "copy"
+        },
+        "type": "snapshot"
+      },
+      {
+        "checkpoints": [
+          {
+            "createdAt": "<createdAt>",
+            "files": [
+              "app/hello.txt",
+              "app/readme.txt",
+              "compose.yaml",
+              "studio.yaml"
+            ],
+            "message": "세션 시작 (main 브랜치)",
+            "sha": "<sha:1>",
+            "shortSha": "<sha:1>"
+          }
+        ],
+        "repository": {
+          "base": "main",
+          "branch": "b-studio/demo-<sid>",
+          "canCreatePullRequest": false,
+          "kind": "local",
+          "remote": "<root>/projects/demo",
+          "sourceDirtyFiles": 0
+        },
+        "type": "snapshot_sync"
+      },
+      {
+        "at": "<at>",
+        "text": "샌드박스를 켜는 중입니다 (처음이면 1분 안팎)",
+        "type": "notice"
+      },
+      {
+        "status": "starting",
+        "type": "status"
+      },
+      {
+        "service": "app",
+        "state": "starting",
+        "type": "service"
+      },
+      {
+        "detail": "HTTP 200",
+        "service": "app",
+        "state": "probing",
+        "type": "service"
+      },
+      {
+        "service": "app",
+        "state": "ready",
+        "type": "service",
+        "url": "http://127.0.0.1:<port>"
+      },
+      {
+        "at": "<at>",
+        "network": [
+          {
+            "rxBytes": 1000,
+            "service": "app",
+            "txBytes": 2000
+          }
+        ],
+        "type": "boot_network"
+      },
+      {
+        "status": "ready",
+        "type": "status"
+      },
+      {
+        "service": "app",
+        "state": "starting",
+        "type": "service",
+        "url": "http://127.0.0.1:<port>"
+      },
+      {
+        "detail": "HTTP 200",
+        "service": "app",
+        "state": "probing",
+        "type": "service",
+        "url": "http://127.0.0.1:<port>"
+      },
+      {
+        "service": "app",
+        "state": "ready",
+        "type": "service",
+        "url": "http://127.0.0.1:<port>"
+      }
+    ],
+    "run": [
+      {
+        "at": "<at>",
+        "backend": "claude-code",
+        "by": "local",
+        "request": "hello.txt를 고쳐 주세요",
+        "runId": "<run:1>",
+        "taskKind": {
+          "complexity": "simple",
+          "risk": "normal"
+        },
+        "type": "run_started",
+        "via": "terminal"
+      },
+      {
+        "event": {
+          "input": {
+            "content": "고친 규칙으로 고른 수정\n",
+            "file_path": "<root>/sessions/demo-<sid>/app/hello.txt"
+          },
+          "name": "Write",
+          "type": "tool_call"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "text": "고쳤습니다.",
+          "type": "text"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "source": "platform",
+          "stage": "run",
+          "type": "stage"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "files": [
+            "app/hello.txt"
+          ],
+          "type": "verify_start"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "source": "platform",
+          "stage": "contract_check",
+          "type": "stage"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "moreChecks": true,
+          "report": {
+            "contracts": [],
+            "ok": true,
+            "restarted": [
+              {
+                "ready": true,
+                "service": "app"
+              }
+            ],
+            "secretLeaks": [],
+            "skippedOff": [],
+            "sync": {
+              "elapsedMs": "<elapsedMs>"
+            },
+            "unverifiedFiles": []
+          },
+          "text": "검증 통과\n- 샌드박스 파일 반영 확인: <n>초\n- app: 재시작 후 준비 완료",
+          "type": "verify_result"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "source": "platform",
+          "stage": "review",
+          "type": "stage"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "check": {
+            "attempts": 1,
+            "name": "protected-paths",
+            "ok": true,
+            "stage": "review"
+          },
+          "type": "workflow_check"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "ok": true,
+          "type": "gate_done"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "event": {
+          "source": "platform",
+          "stage": "checkpoint",
+          "type": "stage"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "checkpoint": {
+          "createdAt": "<createdAt>",
+          "files": [
+            "app/hello.txt"
+          ],
+          "message": "fix: hello.txt를 고친다",
+          "passedStages": [
+            "run",
+            "contract_check",
+            "review"
+          ],
+          "sha": "<sha:2>",
+          "shortSha": "<sha:2>"
+        },
+        "runId": "<run:1>",
+        "type": "checkpoint"
+      },
+      {
+        "event": {
+          "result": {
+            "changedFiles": [
+              "app/hello.txt"
+            ],
+            "checks": [
+              {
+                "attempts": 1,
+                "name": "protected-paths",
+                "ok": true,
+                "stage": "review"
+              }
+            ],
+            "gateOutcome": "pass",
+            "metrics": {
+              "gateMs": "<gateMs>",
+              "maxContextTokens": 0,
+              "modelCalls": 0,
+              "toolMs": "<toolMs>"
+            },
+            "passedStages": [
+              "run",
+              "contract_check",
+              "review"
+            ],
+            "report": {
+              "contracts": [],
+              "ok": true,
+              "restarted": [
+                {
+                  "ready": true,
+                  "service": "app"
+                }
+              ],
+              "secretLeaks": [],
+              "skippedOff": [],
+              "sync": {
+                "elapsedMs": "<elapsedMs>"
+              },
+              "unverifiedFiles": []
+            },
+            "status": "done",
+            "summary": "고쳤습니다.",
+            "turns": 0,
+            "usage": {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 0,
+              "outputTokens": 0
+            },
+            "verifyAttempts": 0
+          },
+          "type": "done"
+        },
+        "runId": "<run:1>",
+        "type": "agent"
+      },
+      {
+        "durationMs": "<durationMs>",
+        "runId": "<run:1>",
+        "status": "done",
+        "summary": "고쳤습니다.",
+        "type": "run_finished",
+        "unguardedWrites": true
+      }
+    ]
+  },
+  "disk": {
+    "commits": [
+      {
+        "sha": "<sha:1>",
+        "message": "데모 프로젝트"
+      },
+      {
+        "sha": "<sha:2>",
+        "message": "fix: hello.txt를 고친다\n\n검증 통과\n- 샌드박스 파일 반영 확인: <n>초\n- app: 재시작 후 준비 완료\n\n검사 동안 다른 프로세스의 쓰기를 막지 않았습니다(이 컴퓨터 방식 터미널. 컨테이너 방식은 검사 동안 에이전트 컨테이너를 멈춥니다)\n\n에이전트 요약:\n고쳤습니다.\n\nWorkflow-Passed: run, contract_check, review"
+      }
+    ],
+    "refs": [
+      {
+        "name": "refs/heads/b-studio/demo-<sid>",
+        "sha": "<sha:2>"
+      },
+      {
+        "name": "refs/heads/main",
+        "sha": "<sha:1>"
+      },
+      {
+        "name": "refs/remotes/origin/HEAD",
+        "sha": "<sha:1>"
+      },
+      {
+        "name": "refs/remotes/origin/main",
+        "sha": "<sha:1>"
+      }
+    ],
+    "status": [],
+    "files": {
+      "app/hello.txt": "고친 규칙으로 고른 수정\n"
+    },
+    "sessionJson": {
+      "demoIndex": 0,
+      "gatedCheckpoints": [
+        "<sha:2>"
+      ],
+      "git": {
+        "branch": "b-studio/demo-<sid>",
+        "lastCheckpoint": "<sha:2>",
+        "originUrl": "<root>/projects/demo"
+      },
+      "history": [
+        {
+          "at": "<at>",
+          "backend": "claude-code",
+          "by": "local",
+          "request": "hello.txt를 고쳐 주세요",
+          "runId": "<run:1>",
+          "taskKind": {
+            "complexity": "simple",
+            "risk": "normal"
+          },
+          "type": "run_started",
+          "via": "terminal"
+        },
+        {
+          "event": {
+            "input": {
+              "content": "고친 규칙으로 고른 수정\n",
+              "file_path": "<root>/sessions/demo-<sid>/app/hello.txt"
+            },
+            "name": "Write",
+            "type": "tool_call"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "at": "<at>",
+          "text": "샌드박스를 켜는 중입니다 (처음이면 1분 안팎)",
+          "type": "notice"
+        },
+        {
+          "at": "<at>",
+          "network": [
+            {
+              "rxBytes": 1000,
+              "service": "app",
+              "txBytes": 2000
+            }
+          ],
+          "type": "boot_network"
+        },
+        {
+          "event": {
+            "text": "고쳤습니다.",
+            "type": "text"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "event": {
+            "source": "platform",
+            "stage": "run",
+            "type": "stage"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "event": {
+            "files": [
+              "app/hello.txt"
+            ],
+            "type": "verify_start"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "event": {
+            "source": "platform",
+            "stage": "contract_check",
+            "type": "stage"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "event": {
+            "moreChecks": true,
+            "report": {
+              "contracts": [],
+              "ok": true,
+              "restarted": [
+                {
+                  "ready": true,
+                  "service": "app"
+                }
+              ],
+              "secretLeaks": [],
+              "skippedOff": [],
+              "sync": {
+                "elapsedMs": "<elapsedMs>"
+              },
+              "unverifiedFiles": []
+            },
+            "text": "검증 통과\n- 샌드박스 파일 반영 확인: <n>초\n- app: 재시작 후 준비 완료",
+            "type": "verify_result"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "event": {
+            "source": "platform",
+            "stage": "review",
+            "type": "stage"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "event": {
+            "check": {
+              "attempts": 1,
+              "name": "protected-paths",
+              "ok": true,
+              "stage": "review"
+            },
+            "type": "workflow_check"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "event": {
+            "ok": true,
+            "type": "gate_done"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "event": {
+            "source": "platform",
+            "stage": "checkpoint",
+            "type": "stage"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "checkpoint": {
+            "createdAt": "<createdAt>",
+            "files": [
+              "app/hello.txt"
+            ],
+            "message": "fix: hello.txt를 고친다",
+            "passedStages": [
+              "run",
+              "contract_check",
+              "review"
+            ],
+            "sha": "<sha:2>",
+            "shortSha": "<sha:2>"
+          },
+          "runId": "<run:1>",
+          "type": "checkpoint"
+        },
+        {
+          "event": {
+            "result": {
+              "changedFiles": [
+                "app/hello.txt"
+              ],
+              "checks": [
+                {
+                  "attempts": 1,
+                  "name": "protected-paths",
+                  "ok": true,
+                  "stage": "review"
+                }
+              ],
+              "gateOutcome": "pass",
+              "metrics": {
+                "gateMs": "<gateMs>",
+                "maxContextTokens": 0,
+                "modelCalls": 0,
+                "toolMs": "<toolMs>"
+              },
+              "passedStages": [
+                "run",
+                "contract_check",
+                "review"
+              ],
+              "report": {
+                "contracts": [],
+                "ok": true,
+                "restarted": [
+                  {
+                    "ready": true,
+                    "service": "app"
+                  }
+                ],
+                "secretLeaks": [],
+                "skippedOff": [],
+                "sync": {
+                  "elapsedMs": "<elapsedMs>"
+                },
+                "unverifiedFiles": []
+              },
+              "status": "done",
+              "summary": "고쳤습니다.",
+              "turns": 0,
+              "usage": {
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "inputTokens": 0,
+                "outputTokens": 0
+              },
+              "verifyAttempts": 0
+            },
+            "type": "done"
+          },
+          "runId": "<run:1>",
+          "type": "agent"
+        },
+        {
+          "durationMs": "<durationMs>",
+          "runId": "<run:1>",
+          "status": "done",
+          "summary": "고쳤습니다.",
+          "type": "run_finished",
+          "unguardedWrites": true
+        }
+      ],
+      "owner": {
+        "pid": "<pid>"
+      },
+      "previewToken": "<previewToken>",
+      "sandbox": {
+        "id": "<sandbox>",
+        "provider": "local-docker"
+      },
+      "savedAt": "<savedAt>",
+      "snapshot": {
+        "backend": "claude-code",
+        "bootNetwork": [
+          {
+            "rxBytes": 1000,
+            "service": "app",
+            "txBytes": 2000
+          }
+        ],
+        "checkpoints": [
+          {
+            "createdAt": "<createdAt>",
+            "files": [
+              "app/hello.txt"
+            ],
+            "message": "fix: hello.txt를 고친다",
+            "passedStages": [
+              "run",
+              "contract_check",
+              "review"
+            ],
+            "sha": "<sha:2>",
+            "shortSha": "<sha:2>"
+          },
+          {
+            "createdAt": "<createdAt>",
+            "files": [
+              "app/hello.txt",
+              "app/readme.txt",
+              "compose.yaml",
+              "studio.yaml"
+            ],
+            "message": "세션 시작 (main 브랜치)",
+            "sha": "<sha:1>",
+            "shortSha": "<sha:1>"
+          }
+        ],
+        "experimental": true,
+        "externals": [],
+        "fileRevision": "<fileRevision>",
+        "id": "<sid>",
+        "mode": "claude-code",
+        "owner": "local",
+        "projectId": "demo",
+        "projectName": "demo",
+        "repository": {
+          "base": "main",
+          "branch": "b-studio/demo-<sid>",
+          "canCreatePullRequest": false,
+          "kind": "local",
+          "remote": "<root>/projects/demo",
+          "sourceDirtyFiles": 0
+        },
+        "running": false,
+        "services": [
+          {
+            "hasContract": false,
+            "name": "app",
+            "preview": "browser",
+            "state": "ready",
+            "template": "nextjs",
+            "url": "http://127.0.0.1:<port>"
+          }
+        ],
+        "status": "ready",
+        "terminal": true,
+        "terminalMode": "host",
+        "workDir": "<root>/sessions/demo-<sid>",
+        "workspace": "copy"
+      },
+      "sourceDirtyFiles": 0,
+      "terminalConversation": {
+        "cli": "claude",
+        "id": "conversation-1"
+      },
+      "version": 1
+    }
+  },
+  "docker": {
+    "mutating": [
+      "compose build app",
+      "compose up --no-start --remove-orphans --no-deps app b-studio-edge",
+      "start <container:1> <container:2>",
+      "compose exec -T app sh -c <script:00627bf7>",
+      "compose exec -T app sh -c <script:00627bf7>",
+      "run --rm --network none --volume <root>/sessions/demo-<sid>:/project:ro busybox:1.37 sh -c <script:55f3555d> sh app/hello.txt",
+      "compose up --no-start --build --no-deps --force-recreate app",
+      "start <container:1>",
+      "compose exec -T app sh -c <script:00627bf7>"
+    ],
+    "atShutdown": [
+      "compose down --volumes --remove-orphans --rmi local",
+      "rm --force <sandbox>-agent"
+    ],
+    "readKinds": [
+      "compose config",
+      "compose logs",
+      "compose port b-studio-edge",
+      "compose ps",
+      "inspect",
+      "stats"
+    ],
+    "unknown": []
+  }
+}

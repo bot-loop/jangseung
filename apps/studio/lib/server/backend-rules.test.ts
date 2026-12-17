@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -55,11 +55,91 @@ describe('규칙 저장', () => {
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ rules: [{ when: {}, backend: 'codex' }] });
   });
 
-  it('파일이 깨졌거나 이제 허용하지 않는 백엔드를 가리키면 규칙 없이 고르고 그 까닭을 알린다', async () => {
+  it('파일이 깨졌거나 이제 허용하지 않는 백엔드를 가리키면 규칙 화면에 그 까닭을 알린다', async () => {
     await writeFile(file, JSON.stringify({ rules: [{ when: {}, backend: 'gemini' }] }));
     const read = readBackendRules(deps());
     expect(read.rules).toEqual({ rules: [] });
     expect(read.error).toContain('규칙 1: 이 스튜디오가 허용하지 않는 백엔드입니다: gemini');
+  });
+});
+
+/**
+ * 규칙 파일을 쓰지 못하면(#1866) 규칙으로 고르는 요청을 409로 거절한다. 규칙 없이(서버 기본으로) 고르지 않는다.
+ * 글에는 무엇이 틀렸는지만 싣고 서버 경로·파일 내용은 싣지 않는다
+ */
+describe('쓸 수 없는 규칙 파일(#1866)', () => {
+  const ask = (fake = deps()) => chooseBackend({ request: '고쳐 줘', intent: 'build', cwd: '/p' }, fake);
+  const refusal = (detail: string) => `저장한 규칙을 쓸 수 없어 요청을 보내지 않았습니다. ${detail}. 규칙을 고쳐 저장한 뒤 다시 보내세요`;
+
+  it('깨진 JSON은 409이고 로그인 확인도 하지 않는다', async () => {
+    await writeFile(file, '{"rules":[{"backend":"codex"');
+    const fake = deps();
+    await expect(ask(fake)).rejects.toMatchObject({ status: 409, message: refusal('규칙 파일이 JSON이 아닙니다') });
+    expect(fake.checked).toEqual([]);
+  });
+
+  it('형식이 틀린 규칙은 몇 번째 규칙의 무엇이 틀렸는지 실어 409', async () => {
+    await writeFile(file, JSON.stringify({ rules: [{ backend: 'codex' }, { when: { risk: 'low' }, backend: 'codex' }] }));
+    await expect(ask()).rejects.toMatchObject({ status: 409, message: refusal('규칙 2: risk는 high나 normal이어야 합니다') });
+  });
+
+  it('허용 목록에 없는 백엔드는 그 이름을 싣고, 모르는 이름은 싣지 않는다', async () => {
+    await writeFile(file, JSON.stringify({ rules: [{ backend: 'codex' }], fallback: { backend: 'gemini' } }));
+    await expect(ask()).rejects.toMatchObject({ status: 409, message: refusal('기본값: 이 스튜디오가 허용하지 않는 백엔드입니다: gemini') });
+    await writeFile(file, JSON.stringify({ rules: [{ backend: '<비밀 메모>' }] }));
+    await expect(ask()).rejects.toMatchObject({ status: 409, message: refusal('규칙 1: 이 스튜디오가 허용하지 않는 백엔드입니다(알 수 없는 백엔드 이름)') });
+  });
+
+  it('읽지 못하는 자리(폴더)는 409이고 글에 서버 경로가 없다', async () => {
+    await mkdir(file);
+    const error = await ask().catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ status: 409, message: refusal('규칙 파일을 읽지 못했습니다') });
+    expect((error as Error).message).not.toContain(path.dirname(file));
+  });
+
+  it('파일이 없으면 규칙이 없는 것이라 서버 기본으로 고른다', async () => {
+    await expect(ask()).resolves.toMatchObject({ backend: 'claude-code', rule: 'default' });
+  });
+
+  it('고친 파일은 다시 읽어 그 규칙으로 고른다(서버를 다시 띄우지 않아도)', async () => {
+    await writeFile(file, '{');
+    await expect(ask()).rejects.toMatchObject({ status: 409 });
+    await writeFile(file, JSON.stringify({ rules: [{ backend: 'codex', model: 'o3' }] }));
+    await expect(ask()).resolves.toMatchObject({ backend: 'codex', model: 'o3', rule: 0 });
+  });
+
+  it('바깥에서 바꾼 규칙도 다시 읽고, 바뀌지 않았으면 캐시를 쓴다', async () => {
+    await expect(ask()).resolves.toMatchObject({ rule: 'default' });
+    await writeFile(file, JSON.stringify({ rules: [{ backend: 'codex' }] }));
+    await expect(ask()).resolves.toMatchObject({ backend: 'codex', rule: 0 });
+    // 파일이 그대로면 읽지 않는다: 허용 목록이 달라져도 캐시한 규칙이다
+    const narrower: RoutingDeps = { ...deps(), allowed: () => ['claude-code'] };
+    expect(readBackendRules(narrower).rules).toEqual({ rules: [{ when: {}, backend: 'codex' }] });
+    // 이름을 바꿔 끼운 새 파일(크기가 같다)도 다른 파일로 본다
+    await writeFile(`${file}.next`, JSON.stringify({ rules: [{ backend: 'zzzzz' }] }));
+    await rename(`${file}.next`, file);
+    await expect(ask()).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('규칙 화면은 깨진 파일의 까닭을 받는다', async () => {
+    await writeFile(file, '{');
+    expect(readBackendRules(deps()).error).toMatch(/^저장한 규칙을 쓰지 못했습니다\. 고칠 때까지 규칙으로 보내는 요청은 거절합니다: /);
+  });
+
+  it('서버 설정(허용 목록)이 틀린 것은 규칙 파일 탓으로 거절하지 않는다(뒤에서 500)', async () => {
+    await writeFile(file, JSON.stringify({ rules: [{ backend: 'codex' }] }));
+    const broken: RoutingDeps = {
+      ...deps(),
+      allowed: () => {
+        throw new StudioError(500, 'JANGSEUNG_BACKENDS에 알 수 없는 백엔드가 있습니다: nope');
+      },
+    };
+    await expect(chooseBackend({ request: '고쳐 줘', intent: 'build', cwd: '/p' }, broken)).rejects.toMatchObject({ status: 500 });
+  });
+
+  it('직접 고르기는 규칙 파일을 보지 않는다', async () => {
+    await writeFile(file, '{');
+    await expect(chooseDirect({ backend: 'codex', request: '고쳐 줘', intent: 'build', cwd: '/p' }, deps())).resolves.toMatchObject({ backend: 'codex', rule: 'direct' });
   });
 });
 

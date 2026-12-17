@@ -1,8 +1,10 @@
 //! 규칙으로 고르기의 Node·Rust 차등 벡터(#1806). 기대값은 Node 시험(`apps/studio/lib/server/backend-rules-vectors.test.ts`)이 진짜 Node 함수로 만든다.
-//! - `parse`: 규칙 파일 글 → `parse_rules_text`. 고른 규칙은 `JSON.stringify`와 같은 글이어야 하고, 형식 오류는 Node가 던진 글과 같아야 한다
+//! - `parse`: 규칙 파일 글 → `parse_rules_text`. 고른 규칙은 `JSON.stringify`와 같은 글이어야 하고, 형식 오류는 Node가 던진 글과 같아야 하며,
+//!   쓸 수 없는 글이면 거절 글(`refusal`, #1866)이 Node `rulesRefusal`과 같아야 한다
+//! - 쓸 수 없는 규칙 파일로 고르면 로그인 확인 전에 그 거절 글로 409다(`check_rules`와 같은 순서)
 //! - `choose`: 같은 규칙 글·허용 목록·서버 기본·가짜 로그인 확인으로 `Chooser`를 돌려 `routing`(또는 409 글)과 로그인 확인을 부른 순서가 같아야 한다
 //! - `rustUnknown`인 사례는 이 엔진이 "모름"으로 닫아야 하고, 그 밖의 사례는 모르면 안 된다
-use jangseung_guard::backend_rules::{match_candidates, parse_rules_text, rules_to_js, BackendRules, Chooser, Intent, Kind, Next, RulesText};
+use jangseung_guard::backend_rules::{match_candidates, parse_rules_text, rules_to_js, Broken, BackendRules, Chooser, Intent, Kind, Next, RulesText};
 use jangseung_guard::js_json::{self, JsValue};
 use jangseung_guard::model_router::classify_task;
 use serde_json::Value;
@@ -29,18 +31,26 @@ fn parse_case(case: &Value) -> Result<(), String> {
         _ if unknown_expected => Err("모른다고 닫아야 한다".into()),
         RulesText::Rules(rules) => {
             let got = js_json::stringify(&rules_to_js(&rules));
-            if expect["rules"].as_str() == Some(got.as_str()) {
+            if expect["rules"].as_str() == Some(got.as_str()) && expect["refusal"].is_null() {
                 Ok(())
             } else {
                 Err(format!("규칙이 다르다: {got} ≠ {}", expect["rules"]))
             }
         }
-        RulesText::Broken(message) => {
-            if expect["jsonError"].as_bool() == Some(true) || expect["error"].as_str() == Some(message.as_str()) {
-                Ok(())
-            } else {
-                Err(format!("오류가 다르다: {message} ≠ {}", expect["error"]))
+        RulesText::Broken(broken) => {
+            let same = match &broken {
+                Broken::NotJson => expect["jsonError"].as_bool() == Some(true),
+                Broken::Format(message) => expect["jsonError"].as_bool() == Some(false) && expect["error"].as_str() == Some(message.as_str()),
+                Broken::Config(_) => false,
+            };
+            if !same {
+                return Err(format!("오류가 다르다: {broken:?} ≠ {} {}", expect["jsonError"], expect["error"]));
             }
+            let refusal = broken.refusal();
+            if expect["refusal"].as_str() != refusal.as_deref() {
+                return Err(format!("거절 글이 다르다: {refusal:?} ≠ {}", expect["refusal"]));
+            }
+            Ok(())
         }
     }
 }
@@ -52,7 +62,7 @@ fn choose(case: &Value) -> Result<(u16, String, Vec<String>), String> {
         None => BackendRules::default(),
         Some(text) => match parse_rules_text(text, Ok(&allowed)) {
             RulesText::Rules(rules) => rules,
-            RulesText::Broken(_) => BackendRules::default(),
+            RulesText::Broken(broken) => return Ok((409, broken.refusal().ok_or("거절 글이 없다")?, Vec::new())),
             RulesText::Unknown(reason) => return Err(reason),
         },
     };

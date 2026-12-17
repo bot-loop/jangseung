@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { git, MINIMAL_FILES, type BaselineSnapshot, type DiskState, type Driver, type DockerScenario, type WorldOptions } from './harness';
 
@@ -413,6 +413,23 @@ export const deskScenarios: Scenario[] = ([
     run: async ({ startRouted }) => {
       const { claude } = await startRouted({ route: 'rules', request: 'hello.txt를 고쳐 주세요', intent: 'build' });
       await claude!.write('app/hello.txt', '규칙으로 고른 수정\n');
+      await claude!.stop('고쳤습니다.');
+    },
+  },
+  {
+    name: 'desk-rules-broken-then-fixed',
+    covers: 'desk의 만들기(route: rules + terminal): 규칙 파일(기본 자리)이 깨졌으면 세션을 만들지 않고 409로 까닭을 알리고(#1866), 사람이 파일을 고치면 서버를 다시 띄우지 않아도 다시 읽어 그 규칙으로 만든다',
+    options: terminalOptions(),
+    files: ['app/hello.txt'],
+    run: async ({ driver, startRouted }) => {
+      const file = path.join(driver.world.home, '.cache', 'jangseung', 'backend-rules.json');
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, '{"rules":[{"backend":"claude-code"}');
+      const refused = await driver.call('깨진 규칙 파일이면 만들지 않는다', 'POST', '/api/sessions', { projectId: driver.world.projectId, workspace: 'copy', terminal: true, route: 'rules', request: 'hello.txt를 고쳐 주세요', intent: 'build' });
+      if (refused.status !== 409) throw new Error(`깨진 규칙 파일인데 ${refused.status}로 답했습니다`);
+      await writeFile(file, JSON.stringify({ fallback: { backend: 'claude-code' } }));
+      const { claude } = await startRouted({ route: 'rules', request: 'hello.txt를 고쳐 주세요', intent: 'build' });
+      await claude!.write('app/hello.txt', '고친 규칙으로 고른 수정\n');
       await claude!.stop('고쳤습니다.');
     },
   },

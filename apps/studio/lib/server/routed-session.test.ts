@@ -1,4 +1,4 @@
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -107,6 +107,22 @@ describe('startRoutedSession', () => {
   it('없는 프로젝트는 세션을 만들지 않고 404', async () => {
     await expect(startRoutedSession({ projectId: 'nope', user: 'kim', workspace: 'copy', request: '고쳐 줘', intent: 'build' })).rejects.toMatchObject({ status: 404 });
     expect(fake.created).toEqual([]);
+  });
+
+  it('규칙 파일을 쓸 수 없으면 세션을 만들지도 터미널을 열지도 않고 409, 직접 고르기는 그대로 만든다(#1866)', async () => {
+    await writeFile(process.env.JANGSEUNG_BACKEND_RULES_FILE!, JSON.stringify({ rules: [{ backend: 'gemini' }] }));
+    fake.notReady = {};
+    for (const workspace of ['copy', 'local'] as const) {
+      await expect(startRoutedSession({ projectId: 'orders', user: 'kim', workspace, request: '고쳐 줘', intent: 'build' })).rejects.toMatchObject({
+        status: 409,
+        message: '저장한 규칙을 쓸 수 없어 요청을 보내지 않았습니다. 규칙 1: 이 스튜디오가 허용하지 않는 백엔드입니다: gemini. 규칙을 고쳐 저장한 뒤 다시 보내세요',
+      });
+    }
+    expect(fake.created).toEqual([]);
+    expect(fake.opened).toEqual([]);
+    const direct = await startRoutedSession({ projectId: 'orders', user: 'kim', workspace: 'copy', request: '고쳐 줘', intent: 'build', direct: { backend: 'codex' } });
+    expect(direct.routing).toMatchObject({ backend: 'codex', rule: 'direct' });
+    expect(fake.created).toHaveLength(1);
   });
 
   it('세션을 만든 뒤 요청을 보내지 못하면 세션과 까닭을 함께 돌려준다', async () => {
