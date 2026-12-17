@@ -26,8 +26,9 @@ use super::serve::{experimental_enabled, locked, EngineApp, Shared, State, NOT_F
 use super::terminal_core::{BoxFut, TerminalCore};
 use super::terminal_gateway::{GatewayHandlers, HookInput, PreToolOutcome, PromptOutcome, ToolOutcome};
 use super::terminal_pretool::{pre_tool_decision, EnginePreToolEffects, PreToolEffects, PreToolHost, PreToolInput};
-use super::terminal_prompt::{note_prompt_arrived, prompt_submitted, EnginePromptEffects, EnvUsage, PromptEffects, PromptHost, UsageSource};
-use super::terminal_run::{note_terminal_activity, open_terminal_run, ActiveRun, EngineRunHost, RunHost};
+use super::terminal_prompt::{note_prompt_arrived, prompt_submitted, run_error, EnginePromptEffects, EnvUsage, PromptEffects, PromptHost, UsageSource};
+use super::terminal_run::{begin_terminal_run, note_terminal_activity, open_terminal_run, ActiveRun, BeginOptions, Begun, EngineRunHost, RunHost, StopClosed, TERMINAL_FALLBACK_REQUEST};
+use super::turn_front::reply;
 use super::terminal_restart_tool::RestartTool;
 use super::terminal_service_tool::{self_check_of, ExecLimits, ExecTarget, ServiceTools};
 use super::terminal_tool::{run_terminal_tool, NotRunningYet, ToolBody, ToolDeps};
@@ -45,6 +46,11 @@ use crate::auth::Env;
 
 /// 훅 처리가 끝나면(실패해도) 에이전트 목록이 바뀌었을 수 있다고 알린다(`pulseAfterCalls`). 텔레메트리의 토큰·에이전트 내역처럼 세션 이벤트 없이 바뀌는 사실이 있다.
 /// 훅 연결이 끊겨 Future가 버려지면 알리지 못한다: 목록 통로가 5초마다 다시 보므로 늦을 뿐이다
+/// 훅 입구의 시크릿 선언 다시 읽기(#1879): 작업 복사본 studio.yaml의 지문이 바뀌었을 때만 읽고 확인하지 못했으면 세션에 한 번 알린다(Node `refreshSessionSecretsIfSpecChanged`)
+async fn refresh_secrets(boot: &Arc<super::boot_run::LiveBoot>, shared: &super::serve::Shared, id: &str) {
+    super::close_revert::EngineRevertEffects::new(boot.clone(), shared.clone(), id).refresh_secrets_if_spec_changed().await;
+}
+
 async fn pulsed<T>(work: impl std::future::Future<Output = T>) -> T {
     let out = work.await;
     super::agents_pulse::notify();
@@ -241,6 +247,70 @@ impl TerminalHooks {
         }
     }
 
+    /// 턴 끝 전체를 `tokio::spawn`한 태스크에서 끝까지 돌리고(앞쪽 → 게이트 → 저장, 실행의 `serial`을 쥔 채), 이 호출이 실행을 닫았는지 함께 돌려준다(#1804).
+    /// 훅 연결이 끊기거나 시간 초과로 이 Future가 버려져도 닫기와 되돌리기가 중간에 멈추지 않는다(#1780 조건 4·5)
+    async fn judge_turn(&self, boot: &Arc<LiveBoot>, run: Arc<ActiveRun>, text: &str, arrived: Instant) -> Result<Judged, String> {
+        let stage: Arc<dyn SaveStageHost> = match &self.stage_host {
+            Some(stage) => stage.clone(),
+            None => Arc::new(self.app.terminal_save_stage_host(&self.id, self.watches.clone()).await?),
+        };
+        let ticket = self.app.turn_tasks().enter();
+        let boot = boot.clone();
+        let text = text.to_owned();
+        match tokio::spawn(async move {
+            let _ticket = ticket;
+            finish_stop_turn(&*stage, &run, &text, arrived, boot.state(), boot.run_slot()).await
+        })
+        .await
+        {
+            Ok(judged) => Ok(judged),
+            Err(_) => Err("턴 끝 처리가 비정상으로 끝났습니다".to_owned()),
+        }
+    }
+
+    /// 열린 실행 없이 온 stop(#1804, Node `terminalTurnEndedAfterClose`). 이 턴 안에서 앞선 stop이 실행을 닫았다면(`stop_closed`) 그 뒤에 바뀐 파일은 어떤 게이트도 지나지 않았다:
+    /// 실행을 새로 열어 같은 턴 끝 판정에 넣는다. 닫힌 실행이 읽기만이었으면 그 약속과 처음 지문을 이어받아, 바뀐 것이 있으면 실패로 닫고 되돌린다.
+    /// 막는 쪽이다: 바뀐 파일을 읽지 못하면 바뀐 것으로 본다. 실행을 열 수 없으면(바쁨) 표시를 남기고 알린다(다음 실행의 게이트가 작업 복사본 전체를 본다)
+    async fn after_close(&self, live: &Live, host: &EngineRunHost, text: &str, arrived: Instant, started: u64) -> Result<StopOutcome, String> {
+        let runs = live.boot.run_slot();
+        // 판정 중인 stop(체크포인트를 남기는 중이라 열린 실행이 아닐 수 있다)이 있으면 끝나기를 기다린다: 그 판정이 세울 표시를 보고 정한다.
+        // 다른 까닭으로 줄을 쥔 쪽(도구 호출·취소 닫기)은 기다리지 않는다: 그 닫기는 표시를 세우지 않는다
+        runs.settled_stops().await;
+        // 기다리는 사이 앞선 판정이 실행을 돌려보내 다시 열렸으면(이 stop이 온 뒤 새로 연 실행이 없다) 그 실행의 턴 끝으로 본다.
+        // 이 stop이 온 뒤 새 실행이 열렸으면 그 실행은 다른 턴이다: 건드리지 않는다(그 실행을 붙이며 표시도 지웠고, 그 턴 끝이 작업 복사본 전체를 본다)
+        if let Some(existing) = open_terminal_run(host) {
+            if runs.started() != started {
+                return Ok(StopOutcome::default());
+            }
+            note_terminal_activity(host, &existing);
+            return Ok(self.judge_turn(&live.boot, existing, text, arrived).await?.answer);
+        }
+        let Some(closed) = runs.stop_closed() else { return Ok(StopOutcome::default()) };
+        let effects = EnginePromptEffects::new(live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone());
+        if !effects.changes_outside_tools().await.unwrap_or(true) {
+            runs.clear_stop_closed();
+            return Ok(StopOutcome::default());
+        }
+        // 표시를 지우는 것은 실행을 붙이는 `begin_terminal_run`이다
+        let label = PreToolHost::label(host).unwrap_or_else(|| TERMINAL_FALLBACK_REQUEST.to_owned());
+        match begin_terminal_run(host, &effects, &label, BeginOptions { from_prompt: false, read_only: Some(closed.read_only) }).await.map_err(run_error)? {
+            Begun::Busy(busy) => {
+                runs.restore_stop_closed(closed);
+                Ok(reply(&format!("[jangseung] 실행을 닫은 뒤 바뀐 파일을 지금 검증하지 못했습니다({busy}). 다음 실행의 검증이 함께 봅니다.")))
+            }
+            Begun::Opened(run) => {
+                if closed.read_only {
+                    // 읽기만 약속은 닫힌 실행이 열린 때의 지문으로 견준다(지금 잡은 지문은 닫힌 뒤의 변경을 품는다). 없으면 확인하지 못한 것으로 닫힌다(막는 쪽)
+                    let mut state = run.terminal();
+                    state.read_only_fingerprint = closed.read_only_fingerprint.clone();
+                    state.read_only_after_work |= closed.read_only_after_work;
+                }
+                note_terminal_activity(host, &run);
+                Ok(self.judge_turn(&live.boot, run, text, arrived).await?.answer)
+            }
+        }
+    }
+
     fn persist_later(&self, boot: Arc<LiveBoot>) {
         // Node는 저장을 예약하고(500ms 모음) 실패해도 세션을 계속한다. 이 엔진은 바로 쓴다. 실패는 서버 로그에 남긴다
         let handle = super::session_effects::schedule_persist(&boot, &self.shared, &self.id);
@@ -296,9 +366,18 @@ impl GatewayHandlers for TerminalHooks {
             let effects: Arc<dyn PreToolEffects> = Arc::new(EnginePreToolEffects::new(self.app.clone(), live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             let host: Arc<dyn PreToolHost> = host;
-            // 화면의 "지금 하는 일"(#920): 도구를 쓰기 시작했다. 판정 앞에서 남긴다(읽기 도구도 이 훅으로 온다). 세션이 비밀 값을 쥐면 대상을 싣지 않는다
-            live.boot.activity().note_tool_use(input, at_ms(), live.boot.has_secrets());
-            let outcome = match tokio::spawn(pre_tool_decision(host, effects, usage, PreToolInput::from_hook(input))).await {
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다.
+            // 다시 읽기는 판정과 같은 태스크에서 돈다: 기다리는 사이 훅 연결이 끊겨 이 Future가 버려져도 기준 만들기와 판정이 끝까지 돈다(#1780 조건 4·5)
+            let (boot, shared, id) = (live.boot.clone(), self.shared.clone(), self.id.clone());
+            let hook = input.clone();
+            let outcome = match tokio::spawn(async move {
+                refresh_secrets(&boot, &shared, &id).await;
+                // 화면의 "지금 하는 일"(#920): 도구를 쓰기 시작했다. 판정 앞에서 남긴다(읽기 도구도 이 훅으로 온다). 세션이 비밀 값을 쥐면 대상을 싣지 않는다
+                boot.activity().note_tool_use(&hook, at_ms(), boot.has_secrets());
+                pre_tool_decision(host, effects, usage, PreToolInput::from_hook(&hook)).await
+            })
+            .await
+            {
                 Ok(outcome) => outcome,
                 Err(_) => Err("쓰기 직전 처리가 비정상으로 끝났습니다".to_owned()),
             };
@@ -352,7 +431,16 @@ impl GatewayHandlers for TerminalHooks {
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             let host: Arc<dyn PreToolHost> = host;
             let deps = ToolDeps { host, effects, usage, body: self.service_body(&live.boot), project: (*live.boot.project()).clone() };
-            match tokio::spawn(run_terminal_tool(deps, name.to_owned(), args.to_owned())).await {
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다.
+            // 다시 읽기는 도구 처리와 같은 태스크에서 돈다: 기다리는 사이 연결이 끊겨도 줄·기록이 끝까지 돈다
+            let (boot, shared, id) = (live.boot.clone(), self.shared.clone(), self.id.clone());
+            let (name_owned, args_owned) = (name.to_owned(), args.to_owned());
+            match tokio::spawn(async move {
+                refresh_secrets(&boot, &shared, &id).await;
+                run_terminal_tool(deps, name_owned, args_owned).await
+            })
+            .await
+            {
                 Ok(outcome) => outcome,
                 Err(_) => Err("도구 처리가 비정상으로 끝났습니다".to_owned()),
             }
@@ -405,29 +493,25 @@ impl GatewayHandlers for TerminalHooks {
             // 게이트 시간 상한은 훅이 도착한 때부터 센다(`serial`을 기다리는 시간도 센다)
             let arrived = Instant::now();
             let live = self.session()?;
+            // 이 stop이 온 때까지 열린 실행의 수(#1804). 그 뒤에 열린 실행은 이 stop의 턴이 아니다
+            let started = live.boot.run_slot().started();
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
+            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             // 화면의 "지금 하는 일"을 지우고 마지막 답을 남긴다(#920). 검증 여부와 상관없다
             live.boot.activity().note_turn_ended(input, at_ms(), live.boot.has_secrets());
             let host = EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode);
             note_prompt_arrived(&host);
-            // 실행이 없으면 이 턴은 아무것도 바꾸지 않았다(바꿨다면 쓰기 직전의 훅이 실행을 열었다)
-            let Some(run) = open_terminal_run(&host) else { return Ok(StopOutcome::default()) };
-            note_terminal_activity(&host, &run);
-            self.clear_attention();
             let text = input.prop("last_assistant_message").and_then(JsValue::as_str).map(|text| text.trim().to_owned()).unwrap_or_default();
-            let stage: Arc<dyn SaveStageHost> = match &self.stage_host {
-                Some(stage) => stage.clone(),
-                None => Arc::new(self.app.terminal_save_stage_host(&self.id, self.watches.clone()).await?),
-            };
-            let ticket = self.app.turn_tasks().enter();
-            match tokio::spawn(async move {
-                let _ticket = ticket;
-                finish_terminal_turn(&*stage, &run, &text, arrived).await
-            })
-            .await
-            {
-                Ok(outcome) => Ok(outcome),
-                Err(_) => Err("턴 끝 처리가 비정상으로 끝났습니다".to_owned()),
+            if let Some(run) = open_terminal_run(&host) {
+                note_terminal_activity(&host, &run);
+                self.clear_attention();
+                let judged = self.judge_turn(&live.boot, run, &text, arrived).await?;
+                // 줄을 서는 사이 다른 stop이 이 실행을 닫았다(도구 안에서 보낸 stop이 먼저 닫는 경우): 아래에서 닫힌 뒤의 변경을 본다
+                if !judged.closed_before {
+                    return Ok(judged.answer);
+                }
             }
+            self.after_close(&live, &host, &text, arrived, started).await
         }))
     }
 
@@ -442,8 +526,11 @@ impl GatewayHandlers for TerminalHooks {
             let violation = self.app.terminal_violation_host(&self.id).await?;
             let error = input.prop("error").and_then(JsValue::as_str).map(str::to_owned);
             let ticket = self.app.turn_tasks().enter();
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다. 닫기와 같은 태스크에서 돈다(끊겨도 닫기가 멈추지 않는다)
+            let (boot, shared, id) = (live.boot.clone(), self.shared.clone(), self.id.clone());
             match tokio::spawn(async move {
                 let _ticket = ticket;
+                refresh_secrets(&boot, &shared, &id).await;
                 terminal_turn_failed(&violation, error.as_deref()).await;
             })
             .await
@@ -462,6 +549,8 @@ impl GatewayHandlers for TerminalHooks {
                 note_prompt_busy(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
             }
             let live = self.session()?;
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
+            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             live.boot.activity().note_hook(input, at_ms(), live.boot.has_secrets());
             Ok(())
         }))
@@ -549,6 +638,32 @@ impl GatewayHandlers for TerminalHooks {
 /// 이 함수는 처음 받은 `run`(그 표)으로만 읽고 닫으므로 새 실행에는 아무것도 적지 않는다
 pub async fn finish_terminal_turn(stage: &dyn SaveStageHost, run: &Arc<ActiveRun>, text: &str, arrived: Instant) -> StopOutcome {
     let _serial = run.serial.lock().await;
+    finish_locked(stage, run, text, arrived).await
+}
+
+/// 턴 끝의 판정 결과와, 판정 앞에 이미 실행이 닫혀 있었는가(#1804)
+#[derive(Debug)]
+pub struct Judged {
+    pub answer: StopOutcome,
+    /// 줄을 서는 사이 다른 쪽(앞선 stop·감시·취소)이 이 실행을 닫았다. 그때 이 호출은 아무것도 하지 않았다
+    pub closed_before: bool,
+}
+
+/// `finish_terminal_turn`에 더해, 이 호출이 실행을 닫았으면 `stop_closed` 표시를 세운다(Node `judgeTerminalTurn`, #1804).
+/// 닫혔는지는 줄(`serial`) 안에서 판정 앞뒤로 읽는다: 줄 밖에서 세우면 그 사이 줄에 선 다른 stop이 표시를 보지 못한다
+pub async fn finish_stop_turn(stage: &dyn SaveStageHost, run: &Arc<ActiveRun>, text: &str, arrived: Instant, state: &jangseung_session::status::SessionState, runs: &super::terminal_run::RunSlot) -> Judged {
+    let _judging = runs.stop_judging();
+    let _serial = run.serial.lock().await;
+    let closed_before = state.terminal_run_closed(run.ticket);
+    let answer = finish_locked(stage, run, text, arrived).await;
+    if !closed_before && state.terminal_run_closed(run.ticket) {
+        let terminal = run.terminal();
+        runs.note_stop_closed(StopClosed { read_only: terminal.read_only, read_only_after_work: terminal.read_only_after_work, read_only_fingerprint: terminal.read_only_fingerprint.clone() });
+    }
+    Judged { answer, closed_before }
+}
+
+async fn finish_locked(stage: &dyn SaveStageHost, run: &Arc<ActiveRun>, text: &str, arrived: Instant) -> StopOutcome {
     let gate_host = stage.gate_host();
     // 게이트·저장은 안에서 패닉을 잡지만 앞쪽은 아니다. 앞쪽이 패닉하면 `checking`만 내려가고, 그 사이 CLI 종료가 미룸만 남겼다면 아무도 닫지 않는다:
     // 잡아서 알아보지 못한 판정으로 실패로 닫는다(#1803 독립 검토)

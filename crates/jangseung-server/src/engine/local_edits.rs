@@ -2,7 +2,7 @@
 //! `saveLocalEdits`·`commitLocalEdits`·`keepAgentChanges`와 멈추기의 `keptAgentChanges` 한 줄을 옮겼다. 판정(`split_local_edits`·`merge_kept`·`UNKNOWN_ENTRY`)은 Node와 같은 코어(`jangseung_session::git_realign`)다.
 //! 저장소 효과는 되돌리기와 같은 효과(`close_revert::EngineRevertEffects`: 저장소 자리 `gitDir`·폴더 자리 확인)로 부른다.
 //!
-//! **터미널 열기는 아직 501이다**(`terminal_run::check_eligibility`): 실행이 처음 쓰기에서 샌드박스를 켜는데 내 폴더 방식의 켜기(폴더 변경 알림 `relayChanges`)를 옮기지 않았다.
+//! **터미널 열기는 아직 501이다**(`terminal_run::check_eligibility`): 켜기와 폴더 변경 알림은 옮겼지만(ADR-355) 작업 폴더를 세션 폴더로 보는 자리가 남았다(트러블슈팅 1051).
 //! 그래서 이 함수들은 실행 열기·닫기·멈추기에 이어 두었지만 바깥 요청으로는 닿지 않는다. 시험이 진짜 세션에 직접 부른다(`tests/engine_terminal_local.rs`).
 //!
 //! # 부르는 자리마다 막는 쪽인가 여는 쪽인가
@@ -118,6 +118,9 @@ pub async fn save_local_edits(boot: &Arc<LiveBoot>, shared: &Shared, id: &str) -
         }
         None => drop(schedule_persist(boot, shared, id)),
     }
+    // 기준(HEAD)이 바뀌었다: desk 목록이 기억한 바뀐 파일 수를 버리고 새로 읽은 값을 기다린다(Node `rememberGit`의 첫 줄, #1895. 상한 2초, 읽지 못해도 풀린다).
+    // Node는 기억하기 앞에서 기다리지만 여기서는 맨 끝에 둔다: 이 함수는 훅 처리기의 spawn 밖(`after_close`)에서도 불려, 기다리는 사이 Future가 버려지면 뒤 단계가 빠진다
+    effects.refresh_pending().await;
     Ok(Some(checkpoint))
 }
 

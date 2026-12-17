@@ -75,6 +75,43 @@ pub const DOCS_KEPT_NO_MEMORY_NOTICE: &str = "기억한 Git 상태가 없어 바
 /// 그 시점의 studio.yaml이 시크릿을 선언했거나 그 선언을 확인하지 못해 문서를 체크포인트로 지키지 않았다는 알림(#1862). 서버 경로와 이름을 싣지 않는다(까닭은 서버 로그에)
 pub const DOCS_KEPT_SECRETS_NOTICE: &str = "작업 복사본이나 마지막 체크포인트의 studio.yaml이 시크릿을 선언했거나 그 선언을 확인하지 못해, 바뀐 문서를 시크릿 검사 없이 체크포인트로 남기지 않고 보관본으로만 남겼습니다.";
 
+/// 그 시점의 시크릿 선언이 있거나 확인하지 못해 출력에서 그 값을 가리지 못할 수 있다는 알림(#1879). 세션에 한 번 낸다. Node의 같은 알림과 같은 글이다. 서버 경로·이름·값을 싣지 않는다
+pub const SECRETS_UNREDACTED_NOTICE: &str =
+    "studio.yaml이 선언한 시크릿 중 확인하지 못한 것이 있어, 그 값은 화면·기록에서 가려지지 않을 수 있습니다. 확인할 때까지 바뀐 파일은 검증을 통과하지 못하고 체크포인트로 남지 않습니다(까닭은 서버 로그에 있습니다)";
+
+/// 그 시점의 시크릿 선언이 있거나 확인하지 못했다(`secrets_undeclared_now`의 `Err`). 글(`Display`)은 까닭이고 서버 경로·이름이 들 수 있어 서버 로그에만 쓴다
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretsUnconfirmed {
+    pub reason: String,
+    /// 까닭이 작업 복사본 studio.yaml의 형식 오류 하나뿐이다(만들 때 쥔 시크릿이 없고 마지막 체크포인트는 선언이 없음을 확인했다)
+    pub only_working_spec_invalid: bool,
+}
+
+impl SecretsUnconfirmed {
+    fn plain(reason: String) -> Self {
+        SecretsUnconfirmed { reason, only_working_spec_invalid: false }
+    }
+}
+
+impl std::fmt::Display for SecretsUnconfirmed {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.reason)
+    }
+}
+
+/// 작업 복사본 studio.yaml의 지문(#1879, Node `secretSpecStamp`). 링크 자신(lstat)과 가리키는 곳(stat)을 함께 본다. 읽지 못하면 그 까닭이 지문이다(던지지 않는다)
+async fn secret_spec_stamp(root: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let file = jangseung_guard::node_path::join(&[root, SPEC_FILE]);
+    let describe = |read: std::io::Result<std::fs::Metadata>| match read {
+        Ok(meta) => format!("{}:{}:{}:{}.{}:{}.{}", meta.dev(), meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()),
+        Err(error) => format!("x:{:?}", error.kind()),
+    };
+    let link = describe(tokio::fs::symlink_metadata(&file).await);
+    let target = describe(tokio::fs::metadata(&file).await);
+    format!("{link}|{target}")
+}
+
 /// 무시된(.gitignore) 파일 알림의 글(`noticeIgnoredChanges`에 넘기는 글)
 const IGNORED_NOTICE: &str = "되돌렸지만 무시된(.gitignore) 파일은 지우지 않아 남아 있습니다. 다음 검사에 영향을 줄 수 있으니 필요 없으면 지우세요";
 
@@ -153,6 +190,12 @@ pub trait RevertEffects: Send + Sync {
     fn remember_git<'a>(&'a self, head: Option<&'a str>, branch: Option<&'a str>, created: Option<&'a str>) -> BoxFut<'a, ()>;
     /// `reloadSessionProject`. 못 읽으면 옛 값을 두고 알림을 낸다(`false`)
     fn reload_project(&self) -> BoxFut<'_, bool>;
+    /// `pendingFilesCache.invalidate(id)`: 작업 복사본이 바뀌어 desk 목록이 기억한 바뀐 파일 수를 버린다(기다리지 않는다, #1895). 화면용 값이다
+    fn invalidate_pending(&self) {}
+    /// `pendingFilesCache.refresh(id)`(`rememberGit`의 앞): 기억을 버리고 새로 읽은 값이 들어올 때까지 기다린다. 상한(2초) 뒤에는 모름인 채로 풀리고 읽지 못해도 풀린다
+    fn refresh_pending(&self) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// 맞춘 결과(`GitRealignment`)
@@ -224,7 +267,10 @@ pub async fn realign_git(fx: &dyn RevertEffects, remembered: &GitMemory, allow_u
     let reason = match realign {
         Realign::Same => return Ok(Realignment::Same),
         Realign::Unwind => {
-            let count = fx.uncommit_to(&remembered.last_checkpoint).await?;
+            // 풀었든 실패했든 작업 복사본이 바뀌었을 수 있다(Node `.finally(invalidate)`)
+            let count = fx.uncommit_to(&remembered.last_checkpoint).await;
+            fx.invalidate_pending();
+            let count = count?;
             if aligned_after(fx, remembered).await {
                 if count > 0 {
                     let text = format!("[jangseung] 작업 복사본에 jangseung이 만들지 않은 커밋 {count}개가 있어 풀었습니다. jangseung이 검증한 뒤 직접 커밋합니다.");
@@ -239,7 +285,10 @@ pub async fn realign_git(fx: &dyn RevertEffects, remembered: &GitMemory, allow_u
         Realign::Restore(reason) => reason,
     };
     let which = describe_restore_reason(reason, state.branch.as_deref());
-    match fx.restore_remembered_head(remembered).await {
+    let restored = fx.restore_remembered_head(remembered).await;
+    // 되돌렸든 실패했든 작업 복사본이 바뀌었을 수 있다(Node `.finally(invalidate)`)
+    fx.invalidate_pending();
+    match restored {
         Ok(outcome) if aligned_after(fx, remembered).await => Ok(Realignment::Restored { which, outcome }),
         Ok(_) => Ok(Realignment::Unrestorable { which, error: "되돌린 뒤에도 HEAD·브랜치가 jangseung이 기억한 것과 다릅니다".to_owned() }),
         Err(error) => Ok(Realignment::Unrestorable { which, error }),
@@ -312,7 +361,12 @@ pub async fn revert_run(fx: &dyn RevertEffects, options: &RevertOptions) -> Resu
         (RevertPlan::Fail, _) => return Err("되돌리기의 순서를 알아보지 못해 되돌리지 못했습니다".to_owned()),
         (RevertPlan::AlreadyRestored, Realignment::Restored { outcome: restored, .. }) => (None, restored, Vec::new()),
         (RevertPlan::AlreadyRestored, _) => return Err("되돌리기의 순서를 알아보지 못해 되돌리지 못했습니다".to_owned()),
-        (RevertPlan::Discard { protect_docs }, _) => discard_working_copy(fx, memory.as_ref(), protect_docs).await?,
+        (RevertPlan::Discard { protect_docs }, _) => {
+            let discarded = discard_working_copy(fx, memory.as_ref(), protect_docs).await;
+            // 변경을 버렸으므로(버리다 실패했어도 일부 바뀌었을 수 있다) 기억한 바뀐 파일 수는 틀린 값이다(Node #1711)
+            fx.invalidate_pending();
+            discarded?
+        }
     };
     let already_restored = matches!(plan, RevertPlan::AlreadyRestored);
     for text in notices {
@@ -337,10 +391,13 @@ pub async fn revert_run(fx: &dyn RevertEffects, options: &RevertOptions) -> Resu
     // 되돌리기가 남긴 HEAD를 다시 기억한다. 이 컴퓨터 방식에서는 만든 문서 체크포인트만 기억에 넣는다(끼어든 커밋이 들어가지 않게)
     match remember_after_revert(docs_sha.is_some(), UNTRUSTED_GIT) {
         RememberAfter::DocsCheckpoint => {
+            // `rememberGit`의 앞: 기준이 바뀌었으니 바뀐 파일 수를 새로 읽은 값이 들어온 뒤에 이어 간다(상한 있음)
+            fx.refresh_pending().await;
             let state = fx.head_state().await.ok();
             fx.remember_git(state.as_ref().map(|state| state.head.as_str()), state.as_ref().and_then(|state| state.branch.as_deref()), docs_sha.as_deref()).await;
         }
         RememberAfter::Reread => {
+            fx.refresh_pending().await;
             let state = fx.head_state().await.ok();
             fx.remember_git(state.as_ref().map(|state| state.head.as_str()), state.as_ref().and_then(|state| state.branch.as_deref()), None).await;
         }
@@ -435,17 +492,59 @@ impl EngineRevertEffects {
         EngineRevertEffects { boot, shared, id: id.to_owned() }
     }
 
-    /// 그 시점에 시크릿 선언이 없음을 확인한다(#1862): 체크포인트(`sha`)의 커밋 판과 생성 파일 스냅샷(#1859의 `checkpoint_declares_no_secrets`), 작업 복사본의 지금 studio.yaml.
-    /// **막는 쪽**이다: 하나라도 선언했거나 읽지 못하면 `Err`(까닭, 서버 경로가 들 수 있어 서버 로그에만 쓴다)
-    pub(super) async fn secrets_undeclared_now(&self, sha: &str) -> Result<(), String> {
-        super::resume_run::checkpoint_declares_no_secrets(self, sha).await?;
-        let root = self.boot.project().prop("root").and_then(JsValue::as_str).map(str::to_owned).ok_or_else(|| "세션의 프로젝트 폴더를 알 수 없습니다".to_owned())?;
-        let names = working_spec_secret_names(&root).await.map_err(|failure| format!("작업 복사본의 {SPEC_FILE}: {}", failure.message))?;
+    /// 그 시점에 시크릿 선언이 없음을 확인한다(#1862·#1879): 만들 때 쥔 시크릿(`has_secrets`), 체크포인트(`sha`)의 커밋 판과 생성 파일 스냅샷(#1859의 `checkpoint_declares_no_secrets`), 작업 복사본의 지금 studio.yaml.
+    /// **막는 쪽**이다: 하나라도 선언했거나 읽지 못하면 `Err`(까닭은 서버 경로가 들 수 있어 서버 로그에만 쓴다). 이 엔진은 시크릿 값을 쥐지 않아 값으로 찾을 수 없으므로 선언이 있으면 확인하지 못한 것이다.
+    /// `only_working_spec_invalid`는 까닭이 작업 복사본 studio.yaml의 형식 오류 하나뿐일 때만 참이다(앞의 둘은 선언이 없음을 확인했다). 게이트의 누출 검사만 이 값을 읽는다(ADR-356)
+    pub(super) async fn secrets_undeclared_now(&self, sha: &str) -> Result<(), SecretsUnconfirmed> {
+        if self.boot.has_secrets() {
+            return Err(SecretsUnconfirmed::plain("세션이 만들 때 시크릿 값을 받았습니다".to_owned()));
+        }
+        super::resume_run::checkpoint_declares_no_secrets(self, sha).await.map_err(SecretsUnconfirmed::plain)?;
+        let root = self.boot.project().prop("root").and_then(JsValue::as_str).map(str::to_owned).ok_or_else(|| SecretsUnconfirmed::plain("세션의 프로젝트 폴더를 알 수 없습니다".to_owned()))?;
+        let names = working_spec_secret_names(&root)
+            .await
+            .map_err(|error| SecretsUnconfirmed { reason: format!("작업 복사본의 {SPEC_FILE}: {}", error.failure().message), only_working_spec_invalid: error.is_invalid() })?;
         if names.is_empty() {
             Ok(())
         } else {
-            Err(format!("작업 복사본의 {SPEC_FILE}이 시크릿을 선언합니다: {}", names.join(", ")))
+            Err(SecretsUnconfirmed::plain(format!("작업 복사본의 {SPEC_FILE}이 시크릿을 선언합니다: {}", names.join(", "))))
         }
+    }
+
+    /// 그 시점의 시크릿 선언을 다시 확인하고(`secrets_undeclared_now`), 확인하지 못했으면 까닭을 서버 로그에 쓰고 세션에 가림 알림을 **한 번** 낸다(#1879, Node `refreshSessionSecrets`).
+    /// 이 엔진은 값을 쥐지 않아 출력에서 그 값을 가릴 수 없다. 다시 확인되면(선언이 사라지면) 알림 표시를 푼다. `sha`가 없으면(기억한 Git이 없음) 확인하지 못한 것이다
+    pub(super) async fn check_secrets_now(&self, sha: Option<&str>) -> Result<(), SecretsUnconfirmed> {
+        let checked = match sha.filter(|sha| !sha.is_empty()) {
+            Some(sha) => self.secrets_undeclared_now(sha).await,
+            None => Err(SecretsUnconfirmed::plain("기억한 Git이 없어 마지막 체크포인트를 알 수 없습니다".to_owned())),
+        };
+        match &checked {
+            Ok(()) => {
+                self.boot.set_secrets_unredacted_noticed(false);
+            }
+            Err(unconfirmed) => {
+                eprintln!("[b-studio] 세션 {}의 시크릿 선언을 확인하지 못했습니다: {}", self.id, unconfirmed.reason);
+                if !self.boot.set_secrets_unredacted_noticed(true) {
+                    self.notice(SECRETS_UNREDACTED_NOTICE);
+                }
+            }
+        }
+        checked
+    }
+
+    /// 작업 복사본 studio.yaml의 지문이 마지막으로 다시 읽은 뒤 바뀌었으면 그 시점의 선언을 다시 확인한다(#1879, Node `refreshSessionSecretsIfSpecChanged`).
+    /// 훅(쓰기 직전·도구 호출·턴 끝·턴 실패·지켜보기 훅)이 부른다. 바뀌지 않았으면 파일 상태 두 번만 본다. 지문은 읽기 전에 잡는다(읽는 동안 바뀌었으면 다음 훅이 다시 읽는다).
+    /// 알림만 낸다(막지도 열지도 않는다): 막는 판정은 게이트의 누출 검사와 체크포인트가 그때 다시 확인한다
+    pub(super) async fn refresh_secrets_if_spec_changed(&self) {
+        let Some(root) = self.boot.project().prop("root").and_then(JsValue::as_str).map(str::to_owned) else { return };
+        let stamp = secret_spec_stamp(&root).await;
+        if self.boot.secret_spec_stamp().as_deref() == Some(stamp.as_str()) {
+            return;
+        }
+        let sha = RevertEffects::last_checkpoint_sha(self).ok();
+        // 결과는 버린다: 확인하지 못했으면 `check_secrets_now`가 서버 로그와 세션 알림을 남긴다
+        let _ = self.check_secrets_now(sha.as_deref()).await;
+        self.boot.set_secret_spec_stamp(stamp);
     }
 
     /// 체크포인트 저장소(`session.checkpoints`): 작업 복사본의 Git + a1의 훅 세트
@@ -619,6 +718,17 @@ impl RevertEffects for EngineRevertEffects {
 
     fn reload_project(&self) -> BoxFut<'_, bool> {
         Box::pin(async move { self.boot.reload_project(&self.shared, &self.id).await })
+    }
+
+    fn invalidate_pending(&self) {
+        super::agents_pending::of(&self.shared).invalidate(&self.id, &self.shared);
+    }
+
+    fn refresh_pending(&self) -> BoxFut<'_, ()> {
+        Box::pin(async move {
+            let cache = super::agents_pending::of(&self.shared);
+            cache.refresh(&self.id, &self.shared).await;
+        })
     }
 }
 

@@ -363,37 +363,74 @@ async fn 모두_쓸_수_없으면_까닭을_모아_409이고_같은_cli는_한_�
     assert_nothing_made(&world, &engine);
 }
 
-#[tokio::test]
-async fn 깨진_규칙_파일은_규칙_없이_고르고_그_결과를_캐시한다() {
-    let _serial = SERIAL.lock().await;
-    let world = World::new();
-    world.write_rules(b"{\"rules\":[");
-    let engine = start(&world, &[], &["d0000001", "d0000002"], (150, 20), None).await;
-    let first = json_of(&send(&engine, "POST", "/api/sessions", Some(RULES)).await);
-    assert_eq!(first["routing"]["rule"], "default", "{first}");
-    // Node는 깨진 파일도 "규칙 없음"으로 캐시한다: 뒤에 고쳐도 서버가 살아 있는 동안 읽지 않는다
-    world.write_rules(json!({ "fallback": { "backend": "claude-code", "model": "opus" } }).to_string().as_bytes());
-    let second = json_of(&send(&engine, "POST", "/api/sessions", Some(RULES)).await);
-    assert_eq!(second["routing"]["rule"], "default", "{second}");
-    for id in ["d0000001", "d0000002"] {
-        stop(&world, &engine, id).await;
-    }
+/// 규칙 파일을 쓸 수 없을 때의 거절 글(Node `rulesRefusal`과 같다, #1866)
+fn refusal(detail: &str) -> String {
+    format!("저장한 규칙을 쓸 수 없어 요청을 보내지 않았습니다. {detail}. 규칙을 고쳐 저장한 뒤 다시 보내세요")
 }
 
 #[tokio::test]
-async fn 읽은_규칙은_캐시해_파일이_바뀌어도_같은_ai를_고르고_501로_닫은_요청도_캐시를_채운다() {
+async fn 규칙_파일을_쓸_수_없으면_아무것도_만들거나_띄우기_전에_409이고_직접_고르기는_그대로_만든다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    world.write_rules(b"{\"rules\":[");
+    let engine = start(&world, &[], &["d0000001"], (150, 20), None).await;
+    let refused = |response: &RawResponse, detail: &str, what: &str| {
+        assert_eq!(response.status(), 409, "{what}: {}", text_of(response));
+        assert_eq!(json_of(response), json!({ "error": refusal(detail) }), "{what}");
+        assert!(!text_of(response).contains(world.root.to_str().unwrap()), "{what}: 응답에 서버 경로가 있다");
+    };
+    refused(&send(&engine, "POST", "/api/sessions", Some(RULES)).await, "규칙 파일이 JSON이 아닙니다", "깨진 JSON");
+    // 이 엔진이 만들지 않는 내 폴더 방식(501)보다 앞이다: Node도 고르기에서 거절한다
+    let local = send(&engine, "POST", "/api/sessions", Some(&rules_body("hello.txt를 고쳐 주세요", r#""workspace":"local""#))).await;
+    refused(&local, "규칙 파일이 JSON이 아닙니다", "내 폴더 방식");
+    world.write_rules(json!({ "rules": [{ "backend": "claude-code" }, { "when": { "risk": "low" }, "backend": "claude-code" }] }).to_string().as_bytes());
+    refused(&send(&engine, "POST", "/api/sessions", Some(RULES)).await, "규칙 2: risk는 high나 normal이어야 합니다", "형식 틀림");
+    world.write_rules(json!({ "rules": [{ "backend": "claude-code" }], "fallback": { "backend": "gemini" } }).to_string().as_bytes());
+    refused(&send(&engine, "POST", "/api/sessions", Some(RULES)).await, "기본값: 이 스튜디오가 허용하지 않는 백엔드입니다: gemini", "허용 목록 밖");
+    world.write_rules(json!({ "rules": [{ "backend": "<비밀 메모>" }] }).to_string().as_bytes());
+    refused(&send(&engine, "POST", "/api/sessions", Some(RULES)).await, "규칙 1: 이 스튜디오가 허용하지 않는 백엔드입니다(알 수 없는 백엔드 이름)", "모르는 이름");
+    std::fs::remove_file(world.rules_file()).unwrap();
+    std::fs::create_dir(world.rules_file()).unwrap();
+    refused(&send(&engine, "POST", "/api/sessions", Some(RULES)).await, "규칙 파일을 읽지 못했습니다", "읽지 못하는 자리(폴더)");
+    assert!(world.auth_pids().is_empty(), "거절할 요청인데 로그인 확인을 띄웠다");
+    assert_nothing_made(&world, &engine);
+    // 규칙을 쓰지 않는 만들기(직접 고르기)는 규칙 파일과 상관없이 만든다
+    let direct = send(&engine, "POST", "/api/sessions", Some(r#"{"projectId":"demo","route":"direct","backend":"claude-code","terminal":true,"request":"hello.txt를 고쳐 주세요"}"#)).await;
+    assert_eq!(direct.status(), 201, "{}", text_of(&direct));
+    assert_eq!(json_of(&direct)["routing"]["rule"], "direct");
+    stop(&world, &engine, "d0000001").await;
+}
+
+#[tokio::test]
+async fn 고친_규칙_파일은_서버를_다시_띄우지_않아도_다시_읽어_만든다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    world.write_rules(b"{");
+    let engine = start(&world, &[], &[ID], (150, 20), None).await;
+    assert_eq!(send(&engine, "POST", "/api/sessions", Some(RULES)).await.status(), 409);
+    world.write_rules(json!({ "fallback": { "backend": "claude-code", "model": "opus" } }).to_string().as_bytes());
+    let response = send(&engine, "POST", "/api/sessions", Some(RULES)).await;
+    assert_eq!(response.status(), 201, "{}", text_of(&response));
+    let made = json_of(&response);
+    assert_eq!(made["routing"]["model"], "opus", "{made}");
+    assert_eq!(made["routing"]["matched"], "기본값");
+    stop(&world, &engine, ID).await;
+}
+
+#[tokio::test]
+async fn 읽은_규칙은_파일이_바뀌면_다시_읽고_501로_닫은_요청도_규칙_파일을_읽는다() {
     let _serial = SERIAL.lock().await;
     let world = World::new();
     world.write_rules(json!({ "fallback": { "backend": "claude-code", "model": "opus" } }).to_string().as_bytes());
     let engine = start(&world, &[], &[ID], (150, 20), None).await;
-    // 내 폴더 방식은 이 엔진이 만들지 않는다(501). 그래도 Node처럼 그 자리까지 와서 규칙 파일을 읽어 캐시한다
+    // 내 폴더 방식은 이 엔진이 만들지 않는다(501). 그래도 Node처럼 그 자리까지 와서 규칙 파일을 읽는다
     let local = send(&engine, "POST", "/api/sessions", Some(&rules_body("hello.txt를 고쳐 주세요", r#""workspace":"local""#))).await;
     assert_eq!(local.status(), 501, "{}", text_of(&local));
     assert_nothing_made(&world, &engine);
     assert!(world.auth_pids().is_empty(), "501로 닫을 요청인데 로그인 확인을 띄웠다");
     world.write_rules(json!({ "fallback": { "backend": "claude-code", "model": "sonnet" } }).to_string().as_bytes());
     let made = json_of(&send(&engine, "POST", "/api/sessions", Some(RULES)).await);
-    assert_eq!(made["routing"]["model"], "opus", "{made}");
+    assert_eq!(made["routing"]["model"], "sonnet", "{made}");
     assert_eq!(made["routing"]["matched"], "기본값");
     stop(&world, &engine, ID).await;
 }
@@ -433,7 +470,7 @@ async fn 로그인_전인_claude_code를_건너뛴_뒤_확인하지_못하는_�
 }
 
 #[tokio::test]
-async fn 규칙_파일을_같게_읽는다고_확신할_수_없으면_501이고_서버가_살아_있는_동안_계속_501이다() {
+async fn 규칙_파일을_같게_읽는다고_확신할_수_없으면_501이고_파일이_바뀌면_다시_읽으며_자리를_모르면_계속_501이다() {
     let _serial = SERIAL.lock().await;
     let world = World::new();
     // 잘못된 UTF-8: Node와 이 엔진이 바꾼 글자의 수가 갈릴 수 있다
@@ -443,13 +480,17 @@ async fn 규칙_파일을_같게_읽는다고_확신할_수_없으면_501이고_
     assert_eq!(response.status(), 501, "{}", text_of(&response));
     assert!(!text_of(&response).contains(world.root.to_str().unwrap()), "응답에 서버 경로가 있다");
     assert_nothing_made(&world, &engine);
-    // 고쳐도 Node의 캐시가 무엇인지 모르므로 계속 501이다
-    world.write_rules(json!({ "fallback": { "backend": "claude-code" } }).to_string().as_bytes());
+    // 그대로면 다시 읽지 않고 계속 501이다
     assert_eq!(send(&engine, "POST", "/api/sessions", Some(RULES)).await.status(), 501);
-    assert_nothing_made(&world, &engine);
-    // 상대 경로의 규칙 파일 자리
+    // 고치면 Node도 다시 읽으므로 이 엔진도 다시 읽는다
+    world.write_rules(json!({ "fallback": { "backend": "claude-code" } }).to_string().as_bytes());
+    let fixed = send(&engine, "POST", "/api/sessions", Some(RULES)).await;
+    assert_eq!(fixed.status(), 201, "{}", text_of(&fixed));
+    stop(&world, &engine, ID).await;
+    // 상대 경로의 규칙 파일 자리: 읽을 자리를 모르므로 서버가 살아 있는 동안 계속 501
     let world = World::new();
     let engine = start(&world, &[("JANGSEUNG_BACKEND_RULES_FILE", "rules.json")], &[ID], (150, 20), None).await;
+    assert_eq!(send(&engine, "POST", "/api/sessions", Some(RULES)).await.status(), 501);
     assert_eq!(send(&engine, "POST", "/api/sessions", Some(RULES)).await.status(), 501);
     assert_nothing_made(&world, &engine);
 }

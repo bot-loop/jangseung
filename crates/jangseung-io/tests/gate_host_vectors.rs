@@ -365,8 +365,9 @@ impl GateEffects for Replay {
         });
         Box::pin(async move { result })
     }
-    fn find_secrets(&self, _content: &str) -> Result<Vec<String>, SandboxFailure> {
-        Ok(self.script.get("secrets").and_then(Value::as_array).map(|list| list.iter().map(|s| s.as_str().unwrap().to_owned()).collect()).unwrap_or_default())
+    fn find_secrets(&self, _content: &str) -> jangseung_io::gate_host::SandboxFuture<Vec<String>> {
+        let found: Vec<String> = self.script.get("secrets").and_then(Value::as_array).map(|list| list.iter().map(|s| s.as_str().unwrap().to_owned()).collect()).unwrap_or_default();
+        Box::pin(async move { Ok(found) })
     }
 }
 

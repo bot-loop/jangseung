@@ -25,7 +25,7 @@
 
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -83,11 +83,12 @@ pub struct EligibilityFacts {
 }
 
 /// 실험 경로는 열지 않고 `Err`로 닫는다(E5). 다른 러너는 설정 쓰기 거절 다섯 개를, 컨테이너 방식은 `/workspace` 경로 규칙을, 쓰기 범위가 걸린 세션(E3)은 범위 검사를 옮기지 않았다.
-/// 내 폴더 방식은 직접 수정 저장·에이전트 변경 기억·되돌리기를 옮겼지만(ADR-353, `local_edits`) 실행이 처음 쓰기에서 켜는 샌드박스의 내 폴더 방식(폴더 변경 알림 `relayChanges`)과
-/// 작업 폴더가 세션 폴더라고 보는 자리(터미널의 작업 폴더, 게이트의 같은 폴더 확인 등)를 옮기지 않아 아직 닫는다. 막는 쪽: 모르면 거절한다
+/// 내 폴더 방식은 직접 수정 저장·에이전트 변경 기억·되돌리기(ADR-353, `local_edits`)와 켜기·폴더 변경 알림(ADR-355, `local_relay`)을 옮겼지만
+/// 작업 트리가 세션 폴더라고 보는 자리(CLI 작업 폴더 `terminal_open`, 같은 폴더 확인 `terminal_verification`·`gate_effects`, 요구사항 읽기의 저장소 자리, 발행 기록 읽기 `issue_sync_skip`)를
+/// 옮기지 않아 아직 닫는다. 막는 쪽: 모르면 거절한다
 pub fn check_eligibility(facts: &EligibilityFacts) -> Result<(), String> {
     if facts.workspace_local {
-        return Err("내 폴더 방식의 터미널 실행은 이 엔진이 아직 열지 않습니다(샌드박스 켜기와 폴더 변경 알림을 옮기지 않았습니다)".to_owned());
+        return Err("내 폴더 방식의 터미널 실행은 이 엔진이 아직 열지 않습니다(작업 폴더를 세션 폴더로 보는 자리를 옮기지 않았습니다)".to_owned());
     }
     if facts.backend != "claude-code" {
         return Err(format!("{} 백엔드의 터미널 실행은 이 엔진이 열지 않습니다(claude-code만 엽니다)", facts.backend));
@@ -302,11 +303,36 @@ impl ActiveRun {
     }
 }
 
+/// 턴 끝(stop)이 실행을 닫았다는 표시(`session.terminalStopClosed`, #1804). 닫힌 실행이 읽기만이었으면 그 약속과 처음 지문을 그 뒤 실행 없이 온 stop이 이어받는다
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopClosed {
+    pub read_only: bool,
+    pub read_only_after_work: bool,
+    pub read_only_fingerprint: Option<String>,
+}
+
 /// `session.run`과 `session.runsStarted`. 세션마다 하나(`LiveBoot`가 쥔다)
 #[derive(Default)]
 pub struct RunSlot {
     run: Mutex<Option<Arc<ActiveRun>>>,
     started: AtomicU64,
+    /// 턴 끝이 실행을 닫았다는 표시(#1804). 다음 실행이 열리면(`begin_terminal_run`이 붙일 때) 지운다. 남아 있어도 실행 없는 stop이 바뀐 파일을 한 번 볼 뿐이다
+    stop_closed: Mutex<Option<StopClosed>>,
+    /// 지금 판정 중인 stop의 수와 그 끝 알림(#1804). 실행 없는 stop은 이것만 기다린다: 판정 중인 stop이 실행을 닫으면 표시를 세우기 때문이다(다른 줄 서기는 기다리지 않는다)
+    stop_judges: AtomicUsize,
+    stop_judged: tokio::sync::Notify,
+}
+
+/// 판정 중인 stop 하나의 표. 떨어뜨리면(끝·패닉·Future 버림) 수를 내리고 기다리는 쪽을 깨운다
+pub struct StopJudging<'a> {
+    slot: &'a RunSlot,
+}
+
+impl Drop for StopJudging<'_> {
+    fn drop(&mut self) {
+        self.slot.stop_judges.fetch_sub(1, Ordering::SeqCst);
+        self.slot.stop_judged.notify_waiters();
+    }
 }
 
 impl RunSlot {
@@ -347,6 +373,45 @@ impl RunSlot {
     /// 지금까지 연 실행 수(`session.runsStarted`)
     pub fn started(&self) -> u64 {
         self.started.load(Ordering::SeqCst)
+    }
+
+    /// 턴 끝이 실행을 닫았다고 적는다(#1804). 실행의 줄(`serial`)을 쥔 채 부른다: 줄에 선 다른 stop이 이 표시를 본다
+    pub fn note_stop_closed(&self, closed: StopClosed) {
+        *lock(&self.stop_closed) = Some(closed);
+    }
+
+    /// 지금 표시(가져가지 않는다)
+    pub fn stop_closed(&self) -> Option<StopClosed> {
+        lock(&self.stop_closed).clone()
+    }
+
+    /// 표시를 지운다. 새 실행을 붙일 때와 실행 없는 stop이 바뀐 것이 없다고 본 때 부른다
+    pub fn clear_stop_closed(&self) {
+        *lock(&self.stop_closed) = None;
+    }
+
+    /// stop 하나가 판정을 시작한다(#1804). 돌려받은 표를 판정이 끝날 때까지 쥔다
+    pub fn stop_judging(&self) -> StopJudging<'_> {
+        self.stop_judges.fetch_add(1, Ordering::SeqCst);
+        StopJudging { slot: self }
+    }
+
+    /// 판정 중인 stop이 모두 끝나기를 기다린다(#1804). 기다리는 사이 새로 시작한 판정도 기다린다
+    pub async fn settled_stops(&self) {
+        loop {
+            let notified = self.stop_judged.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.stop_judges.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// 표시가 없을 때만 다시 세운다(검증할 실행을 열지 못한 stop이 되돌려 놓는다. 그 사이 새로 선 표시를 덮지 않는다)
+    pub fn restore_stop_closed(&self, closed: StopClosed) {
+        lock(&self.stop_closed).get_or_insert(closed);
     }
 }
 
@@ -597,6 +662,8 @@ pub async fn begin_terminal_run(host: &dyn RunHost, effects: &dyn RunEffects, re
             *slot = None;
             return Ok(Begun::Busy(STOPPED_BEFORE_OPEN.to_owned()));
         }
+        // 새 실행이 열렸다: 이 실행의 턴 끝이 작업 복사본 전체를 본다. 앞선 stop의 닫힘 표시는 여기서 끝난다(#1804)
+        host.runs().clear_stop_closed();
         // 8) 위반이 있으면 적고 경고 이벤트(닫는 것은 턴 끝이다)
         if let Some(message) = live {
             run.terminal().violation = Some(message.clone());
