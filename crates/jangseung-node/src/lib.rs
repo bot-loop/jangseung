@@ -7108,6 +7108,17 @@ pub fn terminal_hook_response(kind: String, text: Option<String>) -> String {
     session_terminal::gateway::hook_response(&kind, text.as_deref())
 }
 
+/// 훅 입력(JSON 글)이 이 서버의 로컬 토큰 파일을 가리키면 막는 글, 아니면 없음(#1850). Rust 관문과 같은 판정(`local_token_guard`)이다.
+/// `home`·`configured`는 Node가 토큰 자리를 정할 때 쓰는 값(`env.HOME ?? homedir()`, `JANGSEUNG_LOCAL_TOKEN_FILE`)이다. 입력을 읽지 못하면 막는다(모르면 걸린 것)
+#[napi]
+pub fn terminal_local_token_deny(hook_input_json: String, home: Option<String>, configured: Option<String>) -> Option<String> {
+    let targets = jangseung_guard::local_token_guard::local_token_targets(home.as_deref(), configured.as_deref());
+    match jangseung_guard::js_json::parse(&hook_input_json) {
+        Ok(input) => jangseung_guard::local_token_guard::local_token_deny(&input, &targets).map(str::to_owned),
+        Err(_) => Some(jangseung_guard::local_token_guard::LOCAL_TOKEN_DENY.to_owned()),
+    }
+}
+
 #[napi(object)]
 pub struct GatewayFileJs {
     pub name: String,

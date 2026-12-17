@@ -592,8 +592,8 @@ describe('훅 스크립트 (컨테이너 안에서 CLI의 훅이 실행한다)',
     expect(await run(file, 'constructor', '{}')).toEqual({ code: 0, stdout: '' });
     expect(await run(file, '', '{}')).toEqual({ code: 0, stdout: '' });
     expect(seen).toEqual([]);
-    // 훅으로 거는 종류는 설정이 거는 종류와 같다
-    expect(Object.keys(AGENT_HOOK_EVENTS).sort()).toEqual(['activity', 'notification', 'pre-tool', 'prompt', 'session-end', 'session-start', 'statusline', 'stop', 'stop-failure']);
+    // 훅으로 거는 종류는 설정이 거는 종류와 같다. read-guard(#1850)는 이 컴퓨터 방식 설정만 건다(컨테이너 안의 CLI는 호스트의 로컬 토큰 파일에 닿지 않는다)
+    expect(Object.keys(AGENT_HOOK_EVENTS).sort()).toEqual(['activity', 'notification', 'pre-tool', 'prompt', 'read-guard', 'session-end', 'session-start', 'statusline', 'stop', 'stop-failure']);
   });
 
   it('닿는지 묻는 일(ping)은 닿으면 0, 닿지 못하거나 관문이 오류로 답하면 0이 아닌 값으로 끝난다', async () => {

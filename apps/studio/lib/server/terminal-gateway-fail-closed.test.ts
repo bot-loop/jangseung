@@ -39,7 +39,8 @@ describe('막는 판정 훅의 처리가 던지면 막는다', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const routes = terminalHookRoutes(handlers({ preTool: async () => { throw new Error('쓰기 범위를 읽지 못했습니다'); } }));
-      const answer = await routes['/pre-tool']({ tool_name: 'Write', tool_input: { file_path: 'a.ts' } });
+      // CLI는 훅 입력에 cwd를 싣는다. 없으면 상대 경로가 어디를 가리키는지 몰라 로컬 토큰 판정이 먼저 막는다(#1850)
+      const answer = await routes['/pre-tool']({ tool_name: 'Write', tool_input: { file_path: 'a.ts' }, cwd: '/w' });
       expect(answer).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: FAILED_PRE_TOOL_DENY } });
     } finally {
       logged.mockRestore();

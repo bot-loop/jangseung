@@ -104,6 +104,11 @@ export const AGENT_HOOK_EVENTS = {
   prompt: 60,
   /** 파일을 바꿀 수 있는 도구를 쓰기 직전. 샌드박스가 켜지고 변경 전 기준을 잡을 때까지 기다린다 */
   'pre-tool': 1800,
+  /**
+   * 경로를 받는 읽기 도구(Read·Glob·Grep)를 쓰기 직전(#1850). 로컬 토큰 파일을 가리키는지만 본다. 실행을 열지 않고 기다리는 것이 없어 짧다.
+   * 관문에 닿지 못하면 확인하지 못한 것이라 막는다
+   */
+  'read-guard': 10,
   /** 턴이 끝날 때. 검증 게이트가 돈다(한 번이 수 분 걸릴 수 있다) */
   stop: 3600,
   /** CLI가 끝날 때. 열려 있던 실행을 닫는다 */
@@ -270,6 +275,7 @@ function unreachable(why) {
   if (event === 'prompt' && readOnlyPrompt()) finish({ decision: 'block', reason: '[jangseung] 읽기만 요청을 등록하지 못해 보내지 않았습니다(' + why + '). 다시 보내 주세요.' });
   if (event === 'prompt') finish({ systemMessage: '[jangseung] 관문에 닿지 못했습니다(' + why + '). 이 요청의 변경은 검증되지 않고 체크포인트도 생기지 않습니다.' });
   if (event === 'pre-tool') finish({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '[jangseung] 관문에 닿지 못해(' + why + ') 파일을 바꿀 수 있는 도구를 막았습니다. 변경 전 기준을 잡을 수 없습니다.' } });
+  if (event === 'read-guard') finish({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '[jangseung] 관문에 닿지 못해(' + why + ') 읽기 도구를 막았습니다. 이 호출이 스튜디오의 로컬 토큰 파일을 가리키지 않는지 확인하지 못했습니다.' } });
   finish();
 }
 

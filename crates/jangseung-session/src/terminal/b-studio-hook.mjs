@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { writeSync } from 'node:fs';
 
-const TIMEOUT_SECONDS = {"session-start":15,"prompt":60,"pre-tool":1800,"stop":3600,"session-end":10,"stop-failure":120,"notification":15,"activity":5,"statusline":3,"ping":8};
+const TIMEOUT_SECONDS = {"session-start":15,"prompt":60,"pre-tool":1800,"read-guard":10,"stop":3600,"session-end":10,"stop-failure":120,"notification":15,"activity":5,"statusline":3,"ping":8};
 const event = process.argv[2] ?? '';
 
 function finish(output) {
@@ -48,6 +48,7 @@ function unreachable(why) {
   if (event === 'prompt' && readOnlyPrompt()) finish({ decision: 'block', reason: '[jangseung] 읽기만 요청을 등록하지 못해 보내지 않았습니다(' + why + '). 다시 보내 주세요.' });
   if (event === 'prompt') finish({ systemMessage: '[jangseung] 관문에 닿지 못했습니다(' + why + '). 이 요청의 변경은 검증되지 않고 체크포인트도 생기지 않습니다.' });
   if (event === 'pre-tool') finish({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '[jangseung] 관문에 닿지 못해(' + why + ') 파일을 바꿀 수 있는 도구를 막았습니다. 변경 전 기준을 잡을 수 없습니다.' } });
+  if (event === 'read-guard') finish({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '[jangseung] 관문에 닿지 못해(' + why + ') 읽기 도구를 막았습니다. 이 호출이 스튜디오의 로컬 토큰 파일을 가리키지 않는지 확인하지 못했습니다.' } });
   finish();
 }
 
