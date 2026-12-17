@@ -451,6 +451,8 @@ struct StageHost {
     save: EngineSaveStageHost,
     /// 참이면 `gate_host()`에서 패닉한다(턴 끝 태스크가 패닉하는 경우)
     panic_stage: bool,
+    /// 있으면 저장 효과를 만드는 자리(체크포인트를 남기기 직전, 실행은 열린 실행이 아니다)에서 시험이 풀어 줄 때까지 기다린다(#1804)
+    hold_save: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
 impl SaveStageHost for StageHost {
@@ -459,7 +461,87 @@ impl SaveStageHost for StageHost {
         &self.gate
     }
     fn save_effects<'a>(&'a self, run: &'a Arc<ActiveRun>) -> BoxFut<'a, Result<Arc<dyn jangseung_server::engine::checkpoint_save::SaveEffects>, String>> {
-        self.save.save_effects(run)
+        let hold = self.hold_save.clone();
+        Box::pin(async move {
+            let inner = self.save.save_effects(run).await?;
+            Ok(match hold {
+                Some((entered, release)) => Arc::new(HeldCommit { inner, entered, release }) as Arc<dyn jangseung_server::engine::checkpoint_save::SaveEffects>,
+                None => inner,
+            })
+        })
+    }
+}
+
+/// 커밋 직전(실행은 `저장 중`이라 열린 실행이 아니다)에 시험이 풀어 줄 때까지 기다리는 저장 효과(#1804). 나머지는 진짜 효과에 넘긴다
+struct HeldCommit {
+    inner: Arc<dyn jangseung_server::engine::checkpoint_save::SaveEffects>,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+mod held_commit {
+    use super::*;
+    use jangseung_server::engine::checkpoint_save::{Reconciled, SaveEffects, SaveRequest};
+
+    impl SaveEffects for HeldCommit {
+        fn commit<'a>(&'a self, request: &'a SaveRequest<'a>) -> BoxFut<'a, Result<jangseung_server::engine::checkpoint_commit::CommitOutcome, jangseung_server::engine::checkpoint_commit::CommitError>> {
+            Box::pin(async move {
+                self.entered.notify_one();
+                self.release.notified().await;
+                self.inner.commit(request).await
+            })
+        }
+        fn head_state(&self) -> BoxFut<'_, Result<jangseung_server::engine::close_revert::HeadState, String>> {
+            self.inner.head_state()
+        }
+        fn latest_checkpoint(&self) -> BoxFut<'_, Result<Option<Value>, String>> {
+            self.inner.latest_checkpoint()
+        }
+        fn snapshot_head(&self) -> Result<Option<String>, String> {
+            self.inner.snapshot_head()
+        }
+        fn record_checkpoint<'a>(&'a self, run_id: &'a str, checkpoint: &'a Value, trailers: &'a [String], memory: Option<jangseung_session::git_realign::Memory>) -> BoxFut<'a, Result<(), String>> {
+            self.inner.record_checkpoint(run_id, checkpoint, trailers, memory)
+        }
+        fn ignored_changed_since<'a>(&'a self, sha: &'a str) -> BoxFut<'a, Result<Vec<String>, String>> {
+            self.inner.ignored_changed_since(sha)
+        }
+        fn notice(&self, text: &str) {
+            self.inner.notice(text);
+        }
+        fn reload_project(&self) -> BoxFut<'_, bool> {
+            self.inner.reload_project()
+        }
+        fn screen_project(&self) -> Result<(), Vec<String>> {
+            self.inner.screen_project()
+        }
+        fn schedule_change_size(&self, sha: &str) {
+            self.inner.schedule_change_size(sha);
+        }
+        fn schedule_merge_preview(&self, sha: &str) {
+            self.inner.schedule_merge_preview(sha);
+        }
+        fn schedule_issue_sync(&self) {
+            self.inner.schedule_issue_sync();
+        }
+        fn collect_test_reports(&self, checks: &[JsValue]) {
+            self.inner.collect_test_reports(checks);
+        }
+        fn note_gate_checks(&self, checks: Vec<JsValue>) {
+            self.inner.note_gate_checks(checks);
+        }
+        fn stopped(&self) -> bool {
+            self.inner.stopped()
+        }
+        fn reattach(&self) -> bool {
+            self.inner.reattach()
+        }
+        fn reconcile_terminal_git(&self) -> BoxFut<'_, Reconciled> {
+            self.inner.reconcile_terminal_git()
+        }
+        fn violation(&self) -> Option<String> {
+            self.inner.violation()
+        }
     }
 }
 
@@ -477,6 +559,8 @@ struct Rig {
     hold: Arc<tokio::sync::Notify>,
     reached: Arc<std::sync::atomic::AtomicBool>,
     address: jangseung_server::engine::terminal_gateway::GatewayAddress,
+    save_entered: Arc<tokio::sync::Notify>,
+    save_release: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -485,11 +569,15 @@ struct Opts {
     hold_gate: bool,
     /// 단계 호스트가 패닉한다
     panic_stage: bool,
+    /// 저장 효과를 만드는 자리에서 시험이 풀어 줄 때까지 기다린다(`Rig::save_entered`·`Rig::save_release`)
+    hold_save: bool,
 }
 
 /// 세션을 만들고 진짜 감시·가짜 게이트 효과를 끼운 처리기를 관문 서버에 꽂는다
 async fn rig(opts: Opts) -> Rig {
     let (hold_gate, panic_stage) = (opts.hold_gate, opts.panic_stage);
+    let save_entered = Arc::new(tokio::sync::Notify::new());
+    let save_release = Arc::new(tokio::sync::Notify::new());
     let world = World::new().await;
     let engine = start(&world, false).await;
     let session = make_session(&world, &engine, answers_with_sync()).await;
@@ -504,6 +592,7 @@ async fn rig(opts: Opts) -> Rig {
         gate: StageWithFakeGate { inner: engine.app.terminal_gate_stage_host(&id, Some(registry.clone())).await.unwrap(), hold: hold_gate.then(|| hold.clone()), entered: entered.clone(), reached: reached.clone() },
         save: engine.app.terminal_save_stage_host(&id, Some(registry.clone())).await.unwrap(),
         panic_stage,
+        hold_save: opts.hold_save.then(|| (save_entered.clone(), save_release.clone())),
     };
     let hooks = engine.app.terminal_handlers(&id).await.unwrap();
     let hooks = Arc::try_unwrap(hooks).ok().expect("처리기가 하나뿐이다");
@@ -511,7 +600,7 @@ async fn rig(opts: Opts) -> Rig {
     let hooks = Arc::new(hooks);
     let handlers: Arc<dyn GatewayHandlers> = hooks.clone();
     let address = engine.app.gateways().ensure(&id, start_with_handlers(move || handlers, "127.0.0.1".to_owned())).await.unwrap();
-    Rig { world, engine, id, work, hooks, _watch: watch, _registration: Some(registration), entered, hold, reached, address }
+    Rig { world, engine, id, work, hooks, _watch: watch, _registration: Some(registration), entered, hold, reached, address, save_entered, save_release }
 }
 
 fn address_port(url: &str) -> u16 {
@@ -1456,4 +1545,171 @@ async fn 취소_뒤에_온_통과_신호는_통과로_닫지_않는다() {
     assert_eq!(commits(&rig).await, before, "체크포인트를 남기지 않는다");
     assert_eq!(std::fs::read_to_string(rig.work.join("app/readme.txt")).unwrap(), "데모\n");
     rig.finish().await;
+}
+
+// ═════════════════════════ 실행을 닫은 stop 뒤 같은 턴의 변경(#1804) ═════════════════════════
+
+/// 턴 끝이 실행을 닫았다는 표시(`stop_closed`)가 서 있는가
+async fn stop_mark(rig: &Rig) -> Option<jangseung_server::engine::terminal_run::StopClosed> {
+    let host = rig.engine.app.terminal_run_host(&rig.id).await.unwrap();
+    jangseung_server::engine::terminal_run::RunHost::runs(&host).stop_closed()
+}
+
+/// prompt → pre-tool(쓰기). 파일은 아직 쓰지 않는다(도구가 도는 중이다)
+async fn tool_running(rig: &Rig, request: &str) {
+    let (status, answer) = rig.post("/prompt", serde_json::json!({ "prompt": request })).await;
+    assert_eq!(status, 200, "{answer}");
+    let target = rig.work.join("app/readme.txt");
+    let (status, answer) = rig.post("/pre-tool", serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": format!("curl -s $URL/stop & echo 바꾼 데모 > {}", target.display()) } })).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(!answer.to_string().contains("deny"), "쓰기 직전이 막았다: {answer}");
+    rig.world.reset_docker();
+}
+
+/// 위조한 stop(도구 안에서 관문에 보낸 것)이 "남길 변경 없음"으로 닫은 뒤 도구가 쓴 파일은, 진짜 stop이 실행을 새로 열어 게이트에 넣는다(고치기 전: 빈 답, 체크포인트 없음)
+#[tokio::test]
+async fn 도구가_도는_중에_온_stop이_닫은_뒤_쓴_파일은_진짜_stop이_게이트에_넣는다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    let tap = EventTap::open(&rig.engine, &rig.id).await;
+    let before = commits(&rig).await;
+    tool_running(&rig, "버튼을 고쳐 줘").await;
+
+    let (status, forged) = rig.post("/stop", stop_input("")).await;
+    assert_eq!(status, 200, "{forged}");
+    assert!(forged.get("decision").is_none(), "{forged}");
+    assert!(rig.open_run().await.is_none(), "위조한 stop이 실행을 닫았다");
+    assert_eq!(commits(&rig).await, before, "바뀐 것이 없어 체크포인트가 없다");
+    assert!(stop_mark(&rig).await.is_some(), "stop이 닫았다는 표시");
+
+    // 도구가 이어서 파일을 쓴다
+    write_file(&rig.work, "app/readme.txt", "바꾼 데모\n");
+    let (status, real) = rig.post("/stop", stop_input("고쳤습니다")).await;
+
+    assert_eq!(status, 200, "{real}");
+    assert!(real["systemMessage"].as_str().is_some_and(|text| text.starts_with("[jangseung] 검증 통과 — 체크포인트 ")), "닫힌 뒤의 변경을 검증하지 않았다: {real}");
+    assert_eq!(commits(&rig).await, before + 1, "검증한 체크포인트 하나");
+    assert_eq!(git_out(&rig.work, &["show", "HEAD:app/readme.txt"]), "바꾼 데모");
+    assert!(rig.entered_once(), "게이트까지 갔다");
+    let started = tap.after_sync(&["run_started"]);
+    assert_eq!(started.len(), 2, "진짜 stop이 실행을 새로 열었다: {started:?}");
+    assert!(stop_mark(&rig).await.is_some(), "검증한 실행도 이 stop이 닫았다: 표시가 다시 선다");
+    rig.finish().await;
+}
+
+/// 닫힌 뒤의 변경이 게이트를 통과하지 못하면 진짜 stop이 에이전트에게 돌려보낸다(통과로 남기지 않는다)
+#[tokio::test]
+async fn 닫힌_뒤의_변경이_게이트에서_돌려보내지면_진짜_stop이_피드백을_준다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    let before = commits(&rig).await;
+    tool_running(&rig, "버튼을 고쳐 줘").await;
+    let (status, _) = rig.post("/stop", stop_input("")).await;
+    assert_eq!(status, 200);
+    write_file(&rig.work, "app/readme.txt", "바꾼 데모\n");
+    // 사람 확인 기록을 위조한 요구사항 문서: 게이트가 재시도를 낸다
+    write_file(&rig.work, "docs/requirements.md", FORGED_REQUIREMENTS);
+
+    let (status, real) = rig.post("/stop", stop_input("끝")).await;
+
+    assert_eq!(status, 200, "{real}");
+    assert_eq!(real["decision"], "block", "{real}");
+    assert_eq!(commits(&rig).await, before);
+    assert!(rig.open_run().await.is_some(), "돌려보낸 실행은 열려 있다");
+    rig.finish().await;
+}
+
+/// 실행을 닫은 뒤 바뀐 것이 없으면 둘째 stop은 빈 답이고 실행을 열지 않는다. 표시는 그 stop이 가져간다
+#[tokio::test]
+async fn 닫은_뒤_바뀐_것이_없으면_둘째_stop은_빈_답이고_표시를_지운다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    let tap = EventTap::open(&rig.engine, &rig.id).await;
+    rig.write_turn("버튼을 고쳐 줘", "고친 데모\n").await;
+    let (status, first) = rig.post("/stop", stop_input("고쳤습니다")).await;
+    assert_eq!(status, 200, "{first}");
+    assert!(stop_mark(&rig).await.is_some());
+    let (status, second) = rig.post("/stop", stop_input("또")).await;
+    assert_eq!((status, &second), (200, &serde_json::json!({})));
+    assert_eq!(tap.after_sync(&["run_started"]).len(), 1, "실행을 새로 열지 않았다");
+    assert!(stop_mark(&rig).await.is_none(), "둘째 stop이 표시를 가져갔다");
+    rig.finish().await;
+}
+
+/// 표시는 다음 실행이 열리면 지워진다. "/" 명령 요청(실행을 열지 않는다)은 지우지 않는다
+#[tokio::test]
+async fn 표시는_새_실행이_열릴_때만_지워진다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    rig.write_turn("버튼을 고쳐 줘", "고친 데모\n").await;
+    let (status, _) = rig.post("/stop", stop_input("고쳤습니다")).await;
+    assert_eq!(status, 200);
+    assert!(stop_mark(&rig).await.is_some());
+    let (status, _) = rig.post("/prompt", serde_json::json!({ "prompt": "/model" })).await;
+    assert_eq!(status, 200);
+    assert!(stop_mark(&rig).await.is_some(), "실행을 열지 않는 요청은 표시를 지우지 않는다");
+    let (status, _) = rig.post("/prompt", serde_json::json!({ "prompt": "다음 질문" })).await;
+    assert_eq!(status, 200);
+    assert!(rig.open_run().await.is_some());
+    assert!(stop_mark(&rig).await.is_none(), "새 실행이 열리면 지운다");
+    rig.finish().await;
+}
+
+/// 읽기만 실행을 닫은 뒤 같은 턴에서 바뀐 파일은 읽기만 약속을 어긴 것이다: 진짜 stop이 실패로 닫고 되돌린다
+#[tokio::test]
+async fn 읽기만_실행을_닫은_뒤_바뀐_파일은_실패로_닫고_되돌린다() {
+    let _serial = SERIAL.lock().await;
+    let rig = rig(Opts::default()).await;
+    let tap = EventTap::open(&rig.engine, &rig.id).await;
+    let before = commits(&rig).await;
+    let (status, answer) = rig.post("/prompt", serde_json::json!({ "prompt": "[읽기만] 구조를 설명해 줘" })).await;
+    assert_eq!(status, 200, "{answer}");
+    let (status, _) = rig.post("/stop", stop_input("")).await;
+    assert_eq!(status, 200);
+    assert!(stop_mark(&rig).await.is_some_and(|mark| mark.read_only), "읽기만 실행을 닫았다는 표시");
+    write_file(&rig.work, "app/readme.txt", "몰래 바꾼 데모\n");
+
+    let (status, real) = rig.post("/stop", stop_input("설명했습니다")).await;
+
+    assert_eq!(status, 200, "{real}");
+    assert!(real["systemMessage"].as_str().is_some_and(|text| text.contains("읽기만 요청인데 파일이 바뀌었습니다")), "{real}");
+    wait_until("run_finished 둘", || tap.after_sync(&["run_finished"]).len() >= 2).await;
+    assert_eq!(tap.after_sync(&["run_finished"])[1]["status"], "failed");
+    assert_eq!(std::fs::read_to_string(rig.work.join("app/readme.txt")).unwrap(), "데모\n", "되돌렸다");
+    assert_eq!(commits(&rig).await, before);
+    rig.finish().await;
+}
+
+/// 앞선 stop이 체크포인트를 남기는 중(실행은 열린 실행이 아니다)에 온 진짜 stop은 그 판정이 끝나기를 기다린다. 그 사이 바뀐 파일은 진짜 stop의 판정에 들어간다
+#[tokio::test]
+async fn 앞선_stop이_저장하는_중에_온_진짜_stop은_그_판정을_기다려_뒤의_변경을_판정한다() {
+    let _serial = SERIAL.lock().await;
+    let rig = Arc::new(rig(Opts { hold_save: true, ..Opts::default() }).await);
+    rig.write_turn("버튼을 고쳐 줘", "고친 데모\n").await;
+    let forged = tokio::spawn({
+        let rig = rig.clone();
+        async move { rig.post("/stop", stop_input("")).await }
+    });
+    tokio::time::timeout(Duration::from_secs(60), rig.save_entered.notified()).await.expect("커밋 자리에 닿지 않았습니다");
+    assert!(rig.open_run().await.is_none(), "저장 중인 실행은 열린 실행이 아니다");
+    // 그 사이 도구가 다른 파일을 쓰고 진짜 stop이 온다
+    write_file(&rig.work, "app/extra.txt", "더\n");
+    let real = tokio::spawn({
+        let rig = rig.clone();
+        async move { rig.post("/stop", stop_input("고쳤습니다")).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!real.is_finished(), "진짜 stop은 앞선 판정이 끝나기를 기다린다");
+    rig.save_release.notify_one();
+    let (status, _) = forged.await.unwrap();
+    assert_eq!(status, 200);
+    // 앞선 판정이 돌려보냈으면 그 실행을, 닫았으면 새 실행을 연다: 어느 쪽이든 진짜 stop이 커밋 자리에 한 번 더 온다
+    tokio::time::timeout(Duration::from_secs(60), rig.save_entered.notified()).await.expect("진짜 stop이 뒤의 변경을 판정하지 않았습니다");
+    rig.save_release.notify_one();
+    let (status, answer) = real.await.unwrap();
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer["systemMessage"].as_str().is_some_and(|text| text.starts_with("[jangseung] 검증 통과 — 체크포인트 ")), "{answer}");
+    assert_eq!(git_out(&rig.work, &["show", "HEAD:app/extra.txt"]), "더");
+    assert_eq!(git_out(&rig.work, &["status", "--porcelain"]), "", "남은 변경이 없다");
+    Arc::try_unwrap(rig).ok().expect("시험 도구가 하나뿐이다").finish().await;
 }
