@@ -1,6 +1,6 @@
 //! 내가 정한 규칙으로 AI(백엔드)를 고르는 판정(#822)을 Node와 같게 옮겼다(`--engine rust`의 `route: rules`, #1806).
 //! Node: 형식 검사·매칭·조건 글은 `apps/studio/lib/backend-rules.ts`, 후보 순서·건너뛰기·고르기는 `apps/studio/lib/server/backend-rules.ts`의 `chooseBackend`.
-//! 파일 읽기·캐시·로그인 확인(CLI 실행)은 서버(`jangseung-server`의 `engine/rules_route.rs`)가 한다. 이 모듈은 읽지도 실행하지도 않는다.
+//! 파일 읽기·캐시·로그인 확인(CLI 실행)은 서버(`jangseung-server`의 `engine/backend_rules.rs`·`engine/create.rs`)가 한다. 이 모듈은 읽지도 실행하지도 않는다.
 //! 같은 벡터(`tests/vectors/backend-rules-vectors.json`, Node가 만든 기대값)를 Node 시험과 Rust 시험이 함께 읽는다.
 //!
 //! 막는 검사인가: 고르기는 **여는 쪽**이다(고른 AI로 세션을 만들고 그 CLI를 띄운다). 그래서
@@ -8,8 +8,8 @@
 //! - 키워드 매칭의 소문자 바꾸기(`toLowerCase`)가 Unicode 판에 따라 갈릴 수 있는 글자(ASCII 밖의 대소문자가 있는 글자, U+FFFD)를 만나면 모른다(`Unknown`).
 //! - 로그인 확인은 부르는 쪽이 한다. 이 모듈은 확인할 후보를 알려 주고(`Next::Check`) 답(`answer`)을 받아 다음으로 간다. 끝까지 확인하지 못한 후보로 고르지 않는다.
 //!
-//! Node와 같게 둔 것(원칙과 어긋나 보이는 자리는 ADR-349에 적었다)
-//! - 규칙 파일이 깨졌거나 이제 허용하지 않는 백엔드를 가리키면 **규칙 없이** 고른다(거절하지 않는다). 그 까닭은 만들기 응답에 실리지 않는다.
+//! 규칙 파일을 쓸 수 없으면(깨진 JSON·형식 오류·이제 허용하지 않는 백엔드) 규칙 없이 고르지 않고 요청을 거절한다(#1866, ADR-349 덧붙임). 거절 글은 `refusal`이 만든다(Node `rulesRefusal`과 같은 글, 벡터로 묶었다).
+//! 서버 설정(허용 목록)이 틀린 것은 규칙 파일 탓이 아니라 거절 글이 없다(`Broken::Config`, 고르기가 500으로 끝난다).
 use crate::js;
 use crate::js_json::{object, JsValue};
 
@@ -118,10 +118,15 @@ fn account_id_shape(id: &str) -> bool {
         && bytes[1..].iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
+/// 허용하지 않는 백엔드의 글(`NOT_ALLOWED`)
+const NOT_ALLOWED: &str = "이 스튜디오가 허용하지 않는 백엔드입니다";
+/// 거절 글에 그대로 실어도 되는 백엔드 이름(`KNOWN_BACKENDS`). 그 밖의 이름은 규칙 파일에 적힌 글이라 싣지 않는다
+const KNOWN_BACKENDS: [&str; 7] = ["api", "claude-code", "codex", "commandcode", "opencode", "gemini", "demo"];
+
 fn parse_target(value: &JsValue, allowed: &[&str], place: &str) -> Result<Target, String> {
     let Some(backend) = text(value.prop("backend"), "backend", place)? else { return Err(format!("{place}: backend가 필요합니다")) };
     if !allowed.contains(&backend.as_str()) {
-        return Err(format!("{place}: 이 스튜디오가 허용하지 않는 백엔드입니다: {backend}"));
+        return Err(format!("{place}: {NOT_ALLOWED}: {backend}"));
     }
     let model = text(value.prop("model"), "model", place)?;
     let account_id = text(value.prop("accountId"), "accountId", place)?;
@@ -250,10 +255,75 @@ pub fn rules_to_js(rules: &BackendRules) -> JsValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RulesText {
     Rules(BackendRules),
-    /// Node가 규칙 없이 고르는 글(깨진 JSON·형식 오류·허용 목록을 읽지 못함). 글은 서버 로그용이다(Node: `저장한 규칙을 쓰지 못해 규칙 없이 고릅니다: …`)
-    Broken(String),
+    /// Node가 빈 규칙과 까닭을 남기는 글(깨진 JSON·형식 오류·허용 목록을 읽지 못함)
+    Broken(Broken),
     /// JS와 다르게 읽을 수 있다
     Unknown(String),
+}
+
+/// 규칙 파일을 쓰지 못한 까닭
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Broken {
+    /// `JSON.parse`가 던졌다(V8의 글은 같게 낼 수 없어 싣지 않는다)
+    NotJson,
+    /// 허용 목록(`allowedBackends()`)을 읽지 못했다: 서버 설정이 틀렸다. 규칙 파일 탓이 아니라 거절하지 않는다(Node: 고르기가 500으로 끝난다)
+    Config(String),
+    /// `parseBackendRules`가 던진 글(Node가 던지는 글과 같다)
+    Format(String),
+}
+
+impl Broken {
+    /// 규칙으로 고르는 요청을 거절하는 글(`readBackendRules().refusal`). 서버 설정 오류는 없음
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            Broken::NotJson => Some(refusal(Problem::NotJson)),
+            Broken::Config(_) => None,
+            Broken::Format(message) => Some(refusal(Problem::Format(message))),
+        }
+    }
+
+    /// 서버 로그에 남길 글
+    pub fn log_text(&self) -> &str {
+        match self {
+            Broken::NotJson => "JSON이 아닙니다",
+            Broken::Config(message) | Broken::Format(message) => message,
+        }
+    }
+}
+
+/// 저장한 규칙을 쓸 수 없는 까닭(Node `RulesProblem`)
+#[derive(Debug, Clone, Copy)]
+pub enum Problem<'a> {
+    /// 파일을 읽지 못했다(폴더·권한)
+    Read,
+    NotJson,
+    /// 형식 검사가 던진 글
+    Format(&'a str),
+}
+
+/// `rulesRefusal(problem)`(#1866): 사람이 고칠 수 있게 무엇이 틀렸는지 싣되 서버 경로·파일 내용은 싣지 않는다.
+/// 형식 검사의 글 가운데 파일에서 온 값이 드는 것은 "허용하지 않는 백엔드"의 이름뿐이라, 정해 둔 이름이 아니면 뺀다
+pub fn refusal(problem: Problem<'_>) -> String {
+    let detail = match problem {
+        Problem::Read => "규칙 파일을 읽지 못했습니다".to_owned(),
+        Problem::NotJson => "규칙 파일이 JSON이 아닙니다".to_owned(),
+        Problem::Format(message) => {
+            let marker = format!(": {NOT_ALLOWED}: ");
+            // `indexOf`처럼 처음 나온 자리. 앞은 자리 이름(`규칙 N`·`기본값`)이라 표시를 담지 않는다
+            match message.find(&marker) {
+                None => message.to_owned(),
+                Some(at) => {
+                    let (place, backend) = (&message[..at], &message[at + marker.len()..]);
+                    if KNOWN_BACKENDS.contains(&backend) {
+                        format!("{place}: {NOT_ALLOWED}: {backend}")
+                    } else {
+                        format!("{place}: {NOT_ALLOWED}(알 수 없는 백엔드 이름)")
+                    }
+                }
+            }
+        }
+    };
+    format!("저장한 규칙을 쓸 수 없어 요청을 보내지 않았습니다. {detail}. 규칙을 고쳐 저장한 뒤 다시 보내세요")
 }
 
 /// 읽는 방식이 갈릴 수 있는 글자: U+FFFD(잘못된 UTF-8을 바꾼 글자)와 짝 없는 서로게이트를 담는 예약 글자(U+E000..U+E01F)
@@ -270,12 +340,12 @@ fn value_ambiguous(value: &JsValue) -> bool {
     }
 }
 
-/// 규칙 파일의 글(UTF-8로 읽은 것, BOM은 남긴다)을 읽는다. `allowed`는 `allowedBackends()`이고 서버 설정이 틀려 던지면 `Err(글)`이다(Node는 그것도 규칙 없이 고른다).
-/// Node는 `JSON.parse`를 먼저, 허용 목록을 그 뒤에 읽는다(어느 쪽이 던져도 결과는 같다)
+/// 규칙 파일의 글(UTF-8로 읽은 것, BOM은 남긴다)을 읽는다. `allowed`는 `allowedBackends()`이고 서버 설정이 틀려 던지면 `Err(글)`이다(`Broken::Config`).
+/// Node는 `JSON.parse`를 먼저, 허용 목록을 그 뒤에 읽는다: 둘 다 틀리면 깨진 JSON이다
 pub fn parse_rules_text(text: &str, allowed: Result<&[&str], String>) -> RulesText {
     let value = match crate::js_json::parse_lone_encoded(text) {
         Ok(value) => value,
-        Err(crate::js_json::LoneParseError::Invalid) => return RulesText::Broken("JSON이 아닙니다".to_owned()),
+        Err(crate::js_json::LoneParseError::Invalid) => return RulesText::Broken(Broken::NotJson),
         Err(crate::js_json::LoneParseError::TooDeep) => return RulesText::Unknown("규칙 파일의 JSON이 이 읽기가 지원하는 깊이를 넘었습니다".to_owned()),
     };
     if value_ambiguous(&value) {
@@ -283,11 +353,11 @@ pub fn parse_rules_text(text: &str, allowed: Result<&[&str], String>) -> RulesTe
     }
     let allowed = match allowed {
         Ok(allowed) => allowed,
-        Err(message) => return RulesText::Broken(message),
+        Err(message) => return RulesText::Broken(Broken::Config(message)),
     };
     match parse_backend_rules(&value, allowed) {
         Ok(rules) => RulesText::Rules(rules),
-        Err(message) => RulesText::Broken(message),
+        Err(message) => RulesText::Broken(Broken::Format(message)),
     }
 }
 
@@ -544,8 +614,27 @@ mod tests {
     }
 
     #[test]
-    fn 허용_목록을_읽지_못하면_규칙_없이_고른다() {
-        assert_eq!(parse_rules_text(r#"{"rules":[]}"#, Err("틀린 설정".to_owned())), RulesText::Broken("틀린 설정".to_owned()));
+    fn 허용_목록을_읽지_못하면_거절_글이_없고_깨진_json이_먼저다() {
+        let config = parse_rules_text(r#"{"rules":[]}"#, Err("틀린 설정".to_owned()));
+        assert_eq!(config, RulesText::Broken(Broken::Config("틀린 설정".to_owned())));
+        let RulesText::Broken(broken) = config else { unreachable!() };
+        assert_eq!(broken.refusal(), None);
+        assert_eq!(parse_rules_text("{", Err("틀린 설정".to_owned())), RulesText::Broken(Broken::NotJson));
+    }
+
+    #[test]
+    fn 거절_글은_정해_둔_백엔드_이름만_싣는다() {
+        let text = |detail: &str| format!("저장한 규칙을 쓸 수 없어 요청을 보내지 않았습니다. {detail}. 규칙을 고쳐 저장한 뒤 다시 보내세요");
+        assert_eq!(refusal(Problem::Read), text("규칙 파일을 읽지 못했습니다"));
+        assert_eq!(refusal(Problem::NotJson), text("규칙 파일이 JSON이 아닙니다"));
+        assert_eq!(refusal(Problem::Format("규칙 3: 이 스튜디오가 허용하지 않는 백엔드입니다: codex")), text("규칙 3: 이 스튜디오가 허용하지 않는 백엔드입니다: codex"));
+        assert_eq!(refusal(Problem::Format("기본값: 이 스튜디오가 허용하지 않는 백엔드입니다: Codex")), text("기본값: 이 스튜디오가 허용하지 않는 백엔드입니다(알 수 없는 백엔드 이름)"));
+        // 이름에 표시 글이 또 들어 있어도 처음 자리에서 자른다
+        assert_eq!(
+            refusal(Problem::Format("규칙 1: 이 스튜디오가 허용하지 않는 백엔드입니다: x: 이 스튜디오가 허용하지 않는 백엔드입니다: codex")),
+            text("규칙 1: 이 스튜디오가 허용하지 않는 백엔드입니다(알 수 없는 백엔드 이름)")
+        );
+        assert_eq!(refusal(Problem::Format("규칙 2: risk는 high나 normal이어야 합니다")), text("규칙 2: risk는 high나 normal이어야 합니다"));
     }
 
     #[test]

@@ -605,9 +605,11 @@ async fn check_rules(app: &EngineApp, project_id: &str, found: Box<FoundProject>
     let (Some(complexity), Some(risk)) = (field("complexity"), field("risk")) else {
         return Err(unknown("요청의 작업 종류를 읽지 못했습니다"));
     };
-    // 규칙 파일은 Node처럼 이 자리에서 읽어 캐시한다(뒤의 판정이 501로 닫아도 Node는 여기까지 와서 읽었다)
+    // 규칙 파일은 Node처럼 이 자리에서 읽어 캐시한다(뒤의 판정이 501로 닫아도 Node는 여기까지 와서 읽었다).
+    // 쓸 수 없는 규칙 파일(읽지 못함·깨진 JSON·형식 오류·이제 허용하지 않는 백엔드)은 규칙 없이 고르지 않고 409로 거절한다(#1866): 로그인 확인·좁은 대상 검사보다 앞이다
     let rules = match backend_rules::read(app.backend_rules(), env).await {
-        Ok(rules) => rules,
+        Ok(backend_rules::Rules::Use(rules)) => rules,
+        Ok(backend_rules::Rules::Refused(message)) => return Err(bad(409, &message)),
         Err(reason) => {
             eprintln!("[b-studio 앞단] 규칙으로 고르기를 501로 답합니다(규칙 파일): {reason}");
             return Err(unknown("저장한 규칙을 Node와 같게 읽는다고 확신할 수 없습니다(서버 로그에 까닭)"));
