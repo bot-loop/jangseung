@@ -313,7 +313,8 @@ fn parse_gateway_address(text: &str) -> Result<GatewayAddress, String> {
             _ => Err(format!("관문 주소에 {name}이(가) 없습니다")),
         }
     };
-    Ok(GatewayAddress { hook_url: field("hookUrl")?, hook_token: field("hookToken")?, mcp_url: field("mcpUrl")?, mcp_token: field("mcpToken")? })
+    // 관측 토큰이 없으면 열지 않는다(#1887): 훅 토큰으로 대신하면 CLI 설정의 env에 훅 토큰이 다시 실린다
+    Ok(GatewayAddress { hook_url: field("hookUrl")?, hook_token: field("hookToken")?, telemetry_token: field("telemetryToken")?, mcp_url: field("mcpUrl")?, mcp_token: field("mcpToken")? })
 }
 
 /// 관문 폴더 입출력 오류를 응답(열기·지우기의 오류 글)에 실을 글로 바꾼다(ADR-342, #1813). 링크·만들기 오류는 글의 둘째 줄이 서버 경로라
@@ -389,7 +390,7 @@ impl HostTerminalBackend {
         self.gateways.clone()
     }
 
-    /// 옛 `HOST_BACKEND.prepare`. 관문 주소(`gateway`)는 `{"hookUrl","hookToken","mcpUrl","mcpToken"}` 글이다(관문 서버를 띄우는 조각이 이 꼴로 준다).
+    /// 옛 `HOST_BACKEND.prepare`. 관문 주소(`gateway`)는 `{"hookUrl","hookToken","telemetryToken","mcpUrl","mcpToken"}` 글이다(관문 서버를 띄우는 조각이 이 꼴로 준다).
     /// 이 컴퓨터 방식이 아닌 서버면 403, 지원하지 않는 CLI면 501이다
     pub async fn prepare_checked(&self, target: &TerminalTarget, gateway: Option<&str>) -> Result<String, HostPrepareError> {
         if !(self.config.local_folder_allowed)() {

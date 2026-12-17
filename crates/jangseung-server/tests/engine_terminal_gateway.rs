@@ -451,6 +451,59 @@ async fn 루프백_이름의_Host만_받고_컨테이너_이름은_컨테이너_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn 관측_토큰은_관측_수신만_부르고_훅_라우트는_401이다() {
+    // #1887: CLI 설정의 env(OTLP 머리글)에는 관측 토큰만 싣는다. 에이전트가 그 값을 읽어도 멈춤·요청 시작·쓰기 직전 훅을 부르지 못한다.
+    // 라우트는 처리기에 넘기는 번호와 같은 함수로 고르므로 비슷한 꼴(끝 슬래시·대소문자·쿼리)로 비켜 가지 못한다
+    watchdog();
+    #[derive(Default)]
+    struct Counts(Mutex<Vec<&'static str>>);
+    impl GatewayHandlers for Counts {
+        fn telemetry<'a>(&'a self, _body: &'a HookInput) -> BoxFut<'a, Result<(), String>> {
+            self.0.lock().unwrap().push("telemetry");
+            Box::pin(async { Ok(()) })
+        }
+        fn stop<'a>(&'a self, _input: &'a HookInput) -> BoxFut<'a, Result<StopOutcome, String>> {
+            self.0.lock().unwrap().push("stop");
+            Box::pin(async { Ok(StopOutcome::default()) })
+        }
+        fn prompt<'a>(&'a self, _input: &'a HookInput) -> BoxFut<'a, Result<PromptOutcome, String>> {
+            self.0.lock().unwrap().push("prompt");
+            Box::pin(async { Ok(PromptOutcome::default()) })
+        }
+        fn pre_tool<'a>(&'a self, _input: &'a HookInput) -> BoxFut<'a, Result<PreToolOutcome, String>> {
+            self.0.lock().unwrap().push("pre_tool");
+            Box::pin(async { Ok(PreToolOutcome::default()) })
+        }
+    }
+    let counts = Arc::new(Counts::default());
+    let gateway = started(counts.clone()).await;
+    let address = &gateway.address;
+    assert_eq!(address.telemetry_token.len(), 48);
+    assert!(address.telemetry_token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_ne!(address.telemetry_token, address.hook_token);
+    assert_ne!(address.telemetry_token, address.mcp_token);
+    let port = port_of(&address.hook_url);
+    let logs = post_with(port, "/v1/logs", Some(&address.telemetry_token), "127.0.0.1", "{}").await;
+    assert_eq!((logs.status(), text(&logs)), (200, "{}".to_owned()));
+    for route in HOOK_ROUTES.iter().filter(|route| **route != "/v1/logs") {
+        let response = post_with(port, route, Some(&address.telemetry_token), "127.0.0.1", r#"{"tool_name":"Write","prompt":"x"}"#).await;
+        assert_eq!(response.status(), 401, "{route}");
+    }
+    for near in ["/v1/logs/", "/V1/logs", "/v1/logs?x=1", "/v1//logs", "/v1/logs#x", "/v1/./logs"] {
+        assert_eq!(post_with(port, near, Some(&address.telemetry_token), "127.0.0.1", "{}").await.status(), 401, "{near}");
+    }
+    assert_eq!(counts.0.lock().unwrap().clone(), vec!["telemetry"], "관측 토큰으로는 관측 수신만 불렸다");
+    // 훅 토큰은 그대로 모든 라우트를 부른다(훅 스크립트와 옛 경로)
+    assert_eq!(post(address, "/v1/logs", "{}").await.status(), 200);
+    assert_eq!(post(address, "/stop", "{}").await.status(), 200);
+    // 다른 관문의 관측 토큰은 맞지 않는다
+    let other = started(handlers_of(NoHandlers)).await;
+    assert_eq!(post_with(port, "/v1/logs", Some(&other.address.telemetry_token), "127.0.0.1", "{}").await.status(), 401);
+    other.close().await;
+    gateway.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn 토큰은_시작마다_새로_만들고_맞지_않으면_거절한다() {
     watchdog();
     let first = started(handlers_of(NoHandlers)).await;

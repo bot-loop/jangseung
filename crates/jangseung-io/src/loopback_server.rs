@@ -63,13 +63,25 @@ pub struct HandlerResponse {
 pub type Handler = Arc<dyn Fn(HandlerRequest) -> Pin<Box<dyn Future<Output = HandlerResponse> + Send>> + Send + Sync>;
 
 pub struct LoopbackConfig {
+    /// 모든 라우트에 쓰는 토큰
     pub token: String,
+    /// 정한 라우트에만 쓰는 토큰(#1887). 관측 수신(`/v1/logs`)처럼 에이전트의 환경에 실릴 수 있는 값은 이 토큰으로 주어 훅을 부를 수 없게 한다.
+    /// 라우트는 `routes`의 원문과 글자 그대로 같은 것만 센다(같은 `route_index`로 고른 번호를 견준다). `routes`에 없는 이름은 아무 라우트도 열지 않는다
+    pub scoped_tokens: Vec<ScopedToken>,
     /// 루프백 말고 받을 Host 이름(TS가 `encodeLoneSurrogates`한 꼴)
     pub allowed_hosts: Vec<String>,
     /// 등록된 라우트의 요청 대상(쿼리 포함 원문, `encodeLoneSurrogates`한 꼴). POST이고 이 가운데 하나와 정확히 같은 요청만 콜백에 간다
     pub routes: Vec<String>,
     pub handler: Handler,
     pub max_body_bytes: usize,
+}
+
+/// 정한 라우트에만 쓰는 토큰(#1887)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedToken {
+    pub token: String,
+    /// 이 토큰으로 부를 수 있는 라우트 이름(`LoopbackConfig::routes`의 원문)
+    pub routes: Vec<String>,
 }
 
 struct Shared {
@@ -81,7 +93,8 @@ struct Shared {
 
 /// 이 서버가 받은 요청으로 하는 일. 훅 서버는 라우트에 맞는 요청의 바이트를 콜백에 넘기고, MCP 서버는 요청을 직접 풀어 도구 콜백을 부른다
 enum Mode {
-    Hook { routes: Vec<String>, handler: Handler },
+    /// `scoped`: 정한 라우트에만 쓰는 토큰과 그 라우트의 번호(시작할 때 `routes`에서 찾아 둔다)
+    Hook { routes: Vec<String>, scoped: Vec<(String, Vec<usize>)>, handler: Handler },
     Mcp(McpShared),
 }
 
@@ -125,7 +138,8 @@ pub struct LoopbackServer {
 impl LoopbackServer {
     /// 127.0.0.1의 임의 포트를 연다(훅 서버)
     pub async fn start(config: LoopbackConfig) -> std::io::Result<Self> {
-        let shared = Shared { token: config.token, allowed_hosts: config.allowed_hosts, max_body_bytes: config.max_body_bytes, mode: Mode::Hook { routes: config.routes, handler: config.handler } };
+        let scoped = scoped_route_indices(&config.scoped_tokens, &config.routes);
+        let shared = Shared { token: config.token, allowed_hosts: config.allowed_hosts, max_body_bytes: config.max_body_bytes, mode: Mode::Hook { routes: config.routes, scoped, handler: config.handler } };
         Self::listen(shared).await
     }
 
@@ -480,17 +494,40 @@ fn json_reply(status: u16, text: &str) -> (u16, Vec<u8>) {
     (status, text.as_bytes().to_vec())
 }
 
+/// 정한 라우트 토큰의 라우트 이름을 `routes`의 번호로 바꾼다. 같은 이름이 `routes`에 없으면 그 이름은 아무것도 열지 않는다
+fn scoped_route_indices(scoped: &[ScopedToken], routes: &[String]) -> Vec<(String, Vec<usize>)> {
+    scoped
+        .iter()
+        .map(|scoped| {
+            let indices = routes.iter().enumerate().filter(|(_, route)| scoped.routes.iter().any(|name| name == *route)).map(|(index, _)| index).collect();
+            (scoped.token.clone(), indices)
+        })
+        .collect()
+}
+
+/// 요청의 토큰이 이 라우트를 부를 수 있는가(#1887). 모든 라우트의 토큰이 맞거나, 정한 라우트 토큰이 맞고 **그 라우트가 정한 번호 안에 있을 때**만 참이다.
+/// `route`는 처리기에 넘길 번호와 같은 함수(`route_index`)로 고른 값이다: 토큰 확인과 처리가 같은 요청 대상을 다르게 읽지 않는다. 라우트를 모르면(`None`) 정한 토큰은 맞지 않는다
+pub fn token_allows(authorization: Option<&str>, token: &str, scoped: &[(String, Vec<usize>)], route: Option<usize>) -> bool {
+    if token_matches(authorization, token) {
+        return true;
+    }
+    let Some(route) = route else { return false };
+    scoped.iter().any(|(scoped_token, routes)| routes.contains(&route) && token_matches(authorization, scoped_token))
+}
+
 async fn handle_request(stream: &mut TcpStream, buf: &mut Vec<u8>, head: Head, shared: &Shared) -> Next {
-    let (routes, handler) = match &shared.mode {
-        Mode::Hook { routes, handler } => (routes, handler),
+    let (routes, scoped, handler) = match &shared.mode {
+        Mode::Hook { routes, scoped, handler } => (routes, scoped, handler),
         Mode::Mcp(mcp) => return handle_mcp(stream, buf, head, shared, mcp).await,
     };
-    // ① Host ② 토큰 ③ 메서드·라우트. 거절하면 본문을 읽지 않고 응답한 뒤 닫는다
+    // 라우트는 한 번만 고르고 토큰 확인과 처리기에 같은 번호를 쓴다
+    let matched = route_index(&head.method, &head.target, routes);
+    // ① Host ② 토큰(정한 라우트 토큰은 그 라우트에서만) ③ 메서드·라우트. 거절하면 본문을 읽지 않고 응답한 뒤 닫는다
     let denied = if !host_allowed(head.host.as_deref(), &shared.allowed_hosts) {
         Some(json_reply(403, r#"{"error":"루프백에서만 접근할 수 있습니다"}"#))
-    } else if !token_matches(head.authorization.as_deref(), &shared.token) {
+    } else if !token_allows(head.authorization.as_deref(), &shared.token, scoped, matched) {
         Some(json_reply(401, r#"{"error":"unauthorized"}"#))
-    } else if route_index(&head.method, &head.target, routes).is_none() {
+    } else if matched.is_none() {
         Some(json_reply(404, r#"{"error":"not found"}"#))
     } else {
         None
@@ -500,7 +537,7 @@ async fn handle_request(stream: &mut TcpStream, buf: &mut Vec<u8>, head: Head, s
         write_response(stream, status, Some("application/json"), &body, false, with_body).await;
         return Next::Linger;
     }
-    let route = route_index(&head.method, &head.target, routes).unwrap_or(usize::MAX);
+    let Some(route) = matched else { return Next::Linger };
 
     // ④ 본문. 상한은 읽기 전에(선언된 길이) 그리고 읽는 동안(누적) 본다
     let max = shared.max_body_bytes;
@@ -909,6 +946,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    /// `/pre-tool?x=1`에만 쓰는 토큰(#1887)
+    const SCOPED: &str = "fedcba9876543210fedcba9876543210fedcba9876543210";
 
     fn routes() -> Vec<String> {
         vec!["/stop".to_owned(), "/pre-tool?x=1".to_owned()]
@@ -935,7 +974,16 @@ mod tests {
                 HandlerResponse { status: 200, body: format!("{{\"len\":{length}}}").into_bytes() }
             })
         });
-        let server = LoopbackServer::start(LoopbackConfig { token: TOKEN.to_owned(), allowed_hosts: allowed_hosts.iter().map(|s| (*s).to_owned()).collect(), routes: routes(), handler, max_body_bytes }).await.unwrap();
+        let server = LoopbackServer::start(LoopbackConfig {
+            token: TOKEN.to_owned(),
+            scoped_tokens: vec![ScopedToken { token: SCOPED.to_owned(), routes: vec!["/pre-tool?x=1".to_owned(), "/not-a-route".to_owned()] }],
+            allowed_hosts: allowed_hosts.iter().map(|s| (*s).to_owned()).collect(),
+            routes: routes(),
+            handler,
+            max_body_bytes,
+        })
+        .await
+        .unwrap();
         Fixture { server, calls, last }
     }
 
@@ -1064,6 +1112,42 @@ mod tests {
         assert_eq!((status_of(&missing), body_of(&missing).as_str()), (404, r#"{"error":"not found"}"#));
         assert_eq!(fx.calls.load(Ordering::SeqCst), 0);
         fx.server.close().await;
+    }
+
+    #[tokio::test]
+    async fn 정한_라우트_토큰은_그_라우트만_부르고_다른_라우트는_401이다() {
+        // #1887: 관측 수신에만 쓰는 토큰으로 훅(`/stop`)을 부를 수 없다. 라우트는 처리기에 넘기는 번호와 같은 함수로 고른다
+        let fx = start(&[], MAX_BODY_BYTES, Duration::ZERO).await;
+        let port = fx.server.port;
+        let with = |target: &str, token: &str| format!("POST {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}").into_bytes();
+        let allowed = raw(port, &with("/pre-tool?x=1", SCOPED)).await;
+        assert_eq!(status_of(&allowed), 200);
+        assert_eq!(fx.last.lock().unwrap().clone().map(|(route, _)| route), Some(1));
+        // 정한 라우트가 아닌 라우트, 비슷한 꼴(쿼리만 다른 것·끝 슬래시·대소문자), 없는 라우트(정한 목록에 있어도 routes에 없음)는 모두 401이고 처리기를 부르지 않는다
+        for target in ["/stop", "/pre-tool?x=2", "/pre-tool", "/PRE-TOOL?x=1", "/pre-tool?x=1/", "/stop#/pre-tool?x=1", "/not-a-route"] {
+            let denied = raw(port, &with(target, SCOPED)).await;
+            assert_eq!((status_of(&denied), body_of(&denied).as_str()), (401, r#"{"error":"unauthorized"}"#), "{target}");
+        }
+        assert_eq!(fx.calls.load(Ordering::SeqCst), 1);
+        // 모든 라우트의 토큰은 그대로 두 라우트를 부른다
+        assert_eq!(status_of(&raw(port, &with("/stop", TOKEN)).await), 200);
+        assert_eq!(status_of(&raw(port, &with("/pre-tool?x=1", TOKEN)).await), 200);
+        fx.server.close().await;
+    }
+
+    #[test]
+    fn 정한_라우트_토큰의_판정은_라우트를_모르면_닫힌다() {
+        let scoped = vec![(SCOPED.to_owned(), vec![1])];
+        let bearer = |token: &str| format!("Bearer {token}");
+        assert!(token_allows(Some(&bearer(SCOPED)), TOKEN, &scoped, Some(1)));
+        assert!(!token_allows(Some(&bearer(SCOPED)), TOKEN, &scoped, Some(0)));
+        assert!(!token_allows(Some(&bearer(SCOPED)), TOKEN, &scoped, None));
+        assert!(token_allows(Some(&bearer(TOKEN)), TOKEN, &scoped, None));
+        // 빈 토큰은 어느 쪽으로도 맞지 않는다
+        assert!(!token_allows(Some("Bearer "), TOKEN, &[(String::new(), vec![0, 1])], Some(1)));
+        // 정한 목록의 이름이 routes에 없으면 번호가 없다(아무것도 열지 않는다)
+        let indices = scoped_route_indices(&[ScopedToken { token: SCOPED.to_owned(), routes: vec!["/v1/logs".to_owned(), "/stop ".to_owned()] }], &routes());
+        assert_eq!(indices, vec![(SCOPED.to_owned(), Vec::<usize>::new())]);
     }
 
     #[tokio::test]

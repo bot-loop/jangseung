@@ -11,7 +11,8 @@
 //!   훅 스크립트는 5xx에 CLI를 막지 않으므로(판정은 호스트의 게이트가 한다) 5xx로 두면 한도 확인 없이 요청이 시작된다(#1498).
 //! - 그 밖의 훅은 5xx다. `/ping`(닿는지 확인)만 처리기 없이 답한다. `/startup-check`는 처리기가 없으면 거절이다("확인했고 문제가 없다"만 열린 쪽이다).
 //! - 이 모듈은 어떤 요청도 스스로 "허용"으로 답하지 않는다. 처리기가 늦으면 답을 쓰지 않고(훅 스크립트가 시간이 지나면 스스로 판단한다), 서버를 닫으면 걸린 요청은 답 없이 끊긴다.
-//! - 로컬 토큰 파일(#1850): `/pre-tool`은 처리기를 부르기 전에, `/read-guard`(경로를 받는 읽기 도구)는 처리기 없이 도구 호출이 그 파일을 가리키는지 본다
+//! - 관측 토큰(#1887): CLI 설정의 `env`(OTLP 머리글)에 싣는 토큰은 `/v1/logs`에만 맞는다(`ScopedToken`). 에이전트가 셸 환경에서 읽어도 훅을 부르지 못한다.
+//! - 로컬 토큰 파일(#1850)과 관문 폴더(#1887): `/pre-tool`은 처리기를 부르기 전에, `/read-guard`(경로를 받는 읽기 도구)는 처리기 없이 도구 호출이 그 파일을 가리키는지 본다
 //!   (`jangseung_guard::local_token_guard`, Node 관문과 같은 함수). 걸리면 막는다. `/read-guard`가 "허용"(`{}`)으로 답하는 것은 이 판정이 걸리지 않았을 때뿐이다.
 //!   막을 자리의 기본값만은 실패가 아니라 이 서버 프로세스의 환경이다(`GatewayHandlers::local_token_targets`): 비워 두면 아무것도 막지 않게 되기 때문이다.
 //!   이 판정은 쉬운 길만 막는 이중 방어다. 같은 사용자로 도는 CLI가 스크립트로 그 파일을 읽는 것은 막지 못한다(받아들인 한계).
@@ -34,14 +35,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use jangseung_guard::js_json::{self, JsObject, JsValue};
-use jangseung_io::loopback_server::{HandlerRequest, HandlerResponse, LoopbackConfig, LoopbackServer, McpConfig, MAX_BODY_BYTES, SSE_KEEP_ALIVE};
+use jangseung_io::loopback_server::{HandlerRequest, HandlerResponse, LoopbackConfig, LoopbackServer, McpConfig, ScopedToken, MAX_BODY_BYTES, SSE_KEEP_ALIVE};
 use jangseung_io::mcp_server::ToolReply;
 use jangseung_session::terminal::gateway::hook_response;
 use jangseung_session::terminal::watch::{hook_body_kind, HookBodyKind};
 use tokio::sync::watch;
 
 use crate::auth::{home_dir, Env};
-use jangseung_guard::local_token_guard::{local_token_deny, local_token_targets, LocalTokenTargets, LOCAL_TOKEN_DENY, LOCAL_TOKEN_ENV};
+use jangseung_guard::local_token_guard::{local_token_deny, local_token_targets, LocalTokenTargets, GATEWAY_DIR_ENV, LOCAL_TOKEN_DENY, LOCAL_TOKEN_ENV};
 
 use super::create_run::CatchPanic;
 use super::local_token::random_hex;
@@ -56,6 +57,9 @@ pub const AGENT_GATEWAY_HOST: &str = "host.docker.internal";
 /// 훅 라우트 이름과 순서(Node `terminalHookRoutes`의 키 순서). 이 밖의 이름은 404다
 pub const HOOK_ROUTES: [&str; 13] =
     ["/v1/logs", "/ping", "/session-start", "/prompt", "/pre-tool", "/read-guard", "/stop", "/session-end", "/stop-failure", "/notification", "/activity", "/statusline", "/startup-check"];
+
+/// 관측 토큰으로 부를 수 있는 유일한 라우트(#1887)
+pub const TELEMETRY_ROUTE: &str = "/v1/logs";
 
 /// 처리기가 없을 때(기본 구현) 내는 오류 글. 막는 판정 훅은 이 글 대신 막는 답을 내고, 나머지는 이 글을 `{"error": …}`로 5xx에 싣는다
 pub const NO_HANDLER: &str = "관문의 처리기가 없습니다";
@@ -174,9 +178,10 @@ pub trait GatewayHandlers: Send + Sync {
 }
 
 /// 환경에서 막을 로컬 토큰 자리를 만든다: 서버의 홈(`auth::home_dir`, Node `env.HOME ?? homedir()`)과 `JANGSEUNG_LOCAL_TOKEN_FILE`(옛 이름 포함).
+/// 관문 폴더(#1887)도 더한다: 두 기본 뿌리와 `JANGSEUNG_AGENT_GATEWAY_DIR`(옛 이름 포함, 정리 실행이 관문 뿌리를 정하는 값과 같다).
 /// 판정은 Node 관문과 같은 함수(`jangseung_guard::local_token_guard`)다
 pub fn local_token_targets_for(env: &Env) -> LocalTokenTargets {
-    local_token_targets(home_dir(env).as_deref(), env.get(LOCAL_TOKEN_ENV))
+    local_token_targets(home_dir(env).as_deref(), env.get(LOCAL_TOKEN_ENV)).with_gateway_dirs(env.get(GATEWAY_DIR_ENV))
 }
 
 /// 도구 호출이 로컬 토큰 파일을 가리키면 막는 글(#1850). 처리기의 자리 읽기나 판정이 패닉하면 모르는 것이라 막는다
@@ -386,6 +391,8 @@ fn unit_route(result: Result<(), String>) -> HandlerResponse {
 pub struct GatewayAddress {
     pub hook_url: String,
     pub hook_token: String,
+    /// 관측 수신(`/v1/logs`)에만 쓰는 토큰(#1887). CLI 설정의 `env`(OTLP 머리글)에 싣는 값이라 에이전트의 셸 환경에 보일 수 있다. 훅 라우트는 이 토큰으로 부를 수 없다
+    pub telemetry_token: String,
     pub mcp_url: String,
     pub mcp_token: String,
 }
@@ -451,6 +458,7 @@ where
     let allowed_hosts: Vec<String> = if host == AGENT_GATEWAY_HOST { vec![AGENT_GATEWAY_HOST.to_owned()] } else { Vec::new() };
     // 토큰은 시작마다 새로 만든다. 난수를 받지 못하면 다른 값으로 대신하지 않고 실패한다
     let hook_token = random_hex(24)?;
+    let telemetry_token = random_hex(24)?;
     let mcp_token = random_hex(24)?;
 
     let tool_handlers = handlers.clone();
@@ -460,6 +468,8 @@ where
     });
     let hook = LoopbackServer::start(LoopbackConfig {
         token: hook_token.clone(),
+        // 관측 토큰은 `/v1/logs`에만 쓴다(#1887). CLI의 환경에 실려 에이전트가 읽을 수 있어도 훅(멈춤·요청 시작·쓰기 직전)을 부를 수 없다
+        scoped_tokens: vec![ScopedToken { token: telemetry_token.clone(), routes: vec![TELEMETRY_ROUTE.to_owned()] }],
         allowed_hosts: allowed_hosts.clone(),
         routes: HOOK_ROUTES.iter().map(|route| (*route).to_owned()).collect(),
         handler,
@@ -490,6 +500,7 @@ where
     let address = GatewayAddress {
         hook_url: format!("http://{host}:{}", hook.port),
         hook_token,
+        telemetry_token,
         mcp_url: format!("http://{host}:{}/mcp", tools.port),
         mcp_token,
     };

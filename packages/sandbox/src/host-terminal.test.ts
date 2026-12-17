@@ -67,7 +67,7 @@ async function tempDir(prefix: string): Promise<string> {
   return dir;
 }
 
-const address = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
+const address = { hookUrl: 'http://127.0.0.1:41234', hookToken: 'hook-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://127.0.0.1:41235/mcp', mcpToken: 'mcp-token' };
 const cli = { kind: 'claude' as const, cliPath: '/usr/local/bin/claude', nodePath: '/usr/local/bin/node' };
 const GATEWAY_FILES = ['settings.json', 'mcp.json', HOOK_SCRIPT_NAME, GATEWAY_FILE_NAME, path.join('bin', 'claude'), path.join('shell', 'bashrc'), path.join('shell', 'zsh', '.zshenv'), path.join('shell', 'zsh', '.zprofile'), path.join('shell', 'zsh', '.zshrc'), path.join('shell', 'zsh', '.zlogin')];
 
@@ -234,16 +234,18 @@ describe('hostGatewaySettings', () => {
     expect(stopFailure).toContain(`'${path.join('/gateway', HOOK_SCRIPT_NAME)}'`);
     expect(stopFailure.endsWith(' stop-failure')).toBe(true);
     expect(expectedHostGatewayFiles(address, '/gateway', { kind: 'claude', cliPath: '/usr/local/bin/claude', nodePath: '/n/bin/node' })['settings.json']!.content).toContain(`"${AGENT_NOTIFICATION_MATCHER}"`);
-    // 텔레메트리 env도 같은 관문 주소·토큰으로 보낸다
+    // 텔레메트리 env는 같은 관문 주소로 보내되 관측 토큰을 싣는다(#1887). CLI가 이 env를 셸 도구에 물려주므로 훅 토큰은 설정 파일 어디에도 없다
+    expect(JSON.stringify(settings)).not.toContain(address.hookToken);
     expect(settings.env).toEqual({
       CLAUDE_CODE_ENABLE_TELEMETRY: '1',
       OTEL_LOGS_EXPORTER: 'otlp',
       OTEL_METRICS_EXPORTER: 'none',
       OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: 'http/json',
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${address.hookUrl}/v1/logs`,
-      OTEL_EXPORTER_OTLP_LOGS_HEADERS: `Authorization=Bearer ${address.hookToken}`,
+      OTEL_EXPORTER_OTLP_LOGS_HEADERS: `Authorization=Bearer ${address.telemetryToken}`,
       OTEL_LOGS_EXPORT_INTERVAL: '1000',
     });
+    expect(expectedHostGatewayFiles(address, '/gateway', { kind: 'claude', cliPath: '/usr/local/bin/claude', nodePath: '/n/bin/node' })['settings.json']!.content).not.toContain(address.hookToken);
   });
 });
 

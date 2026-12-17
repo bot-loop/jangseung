@@ -311,7 +311,7 @@ impl EngineApp {
                     let app = weak.upgrade().ok_or_else(|| "서버가 끝나는 중입니다".to_owned())?;
                     let handlers: Arc<dyn GatewayHandlers> = handlers;
                     let address = app.gateways().ensure(&id, start_with_handlers(move || handlers, "127.0.0.1".to_owned())).await?;
-                    Ok(serde_json::json!({ "hookUrl": address.hook_url, "hookToken": address.hook_token, "mcpUrl": address.mcp_url, "mcpToken": address.mcp_token }).to_string())
+                    Ok(serde_json::json!({ "hookUrl": address.hook_url, "hookToken": address.hook_token, "telemetryToken": address.telemetry_token, "mcpUrl": address.mcp_url, "mcpToken": address.mcp_token }).to_string())
                 })
             })
         };

@@ -78,7 +78,7 @@ describe('컨테이너 방식 codex는 관문 없이 열 수 없다', () => {
 });
 
 describe('컨테이너 방식 prepare: 어떤 이미지와 관문 파일로 띄우는가', () => {
-  const address = { hookUrl: 'http://host.docker.internal:1/hook', hookToken: 'h-token', mcpUrl: 'http://host.docker.internal:2/mcp', mcpToken: 'm-token' };
+  const address = { hookUrl: 'http://host.docker.internal:1/hook', hookToken: 'h-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://host.docker.internal:2/mcp', mcpToken: 'm-token' };
   let dir: string | undefined;
   afterEach(async () => {
     vi.unstubAllEnvs();
@@ -123,7 +123,7 @@ describe('컨테이너 방식 api(자체 CLI): 모델 프록시가 설정됐을 
     JANGSEUNG_MODEL_PROXY_API_KEY: KEY,
     JANGSEUNG_MODEL_PROXY_MODELS: 'claude-test-model',
   };
-  const address = { hookUrl: 'http://host.docker.internal:1/hook', hookToken: 'h-token', mcpUrl: 'http://host.docker.internal:2/mcp', mcpToken: 'm-token' };
+  const address = { hookUrl: 'http://host.docker.internal:1/hook', hookToken: 'h-token', telemetryToken: 'telemetry-token', mcpUrl: 'http://host.docker.internal:2/mcp', mcpToken: 'm-token' };
   const proxy = {
     profile: { id: 'x', provider: 'anthropic', model: 'claude-test-model', label: 'X', capabilities: ['tools'], contextWindow: 200000, pricing: { inputPerMillion: 1, outputPerMillion: 2 }, baselineQuality: 0.9, baselineLatencyMs: 100 },
     url: 'http://host.docker.internal:4321/api/model-proxy',

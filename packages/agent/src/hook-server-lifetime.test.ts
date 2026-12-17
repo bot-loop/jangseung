@@ -16,7 +16,7 @@ const { createRequire } = require('node:module');
 const native = createRequire(__filename)(process.argv[2]);
 const mode = process.argv[3];
 (async () => {
-  const { id, port } = await native.startLoopbackServer('t'.repeat(48), [], ['/stop'], async () => ({ status: 200, body: Buffer.from('{}') }));
+  const { id, port } = await native.startLoopbackServer('t'.repeat(48), [], ['/stop'], [], async () => ({ status: 200, body: Buffer.from('{}') }));
   process.stdout.write('port ' + port + '\\n');
   if (mode === 'close') await native.closeLoopbackServer(id);
   if (mode === 'close-twice') { await native.closeLoopbackServer(id); await native.closeLoopbackServer(id); }

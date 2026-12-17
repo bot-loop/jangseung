@@ -159,7 +159,7 @@ describe('호스트 터미널의 호스트 프로세스', () => {
 
   it('probeHostGateway는 스크립트가 0으로 끝나야 참이고, 표준 입력을 닫아 준다', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'probe-gw-'));
-    const address = { hookUrl: 'http://127.0.0.1:1', hookToken: 't', mcpUrl: 'http://127.0.0.1:1/mcp', mcpToken: 'm' };
+    const address = { hookUrl: 'http://127.0.0.1:1', hookToken: 't', telemetryToken: 'telemetry-token', mcpUrl: 'http://127.0.0.1:1/mcp', mcpToken: 'm' };
     const cli = { kind: 'claude' as const, cliPath: '/c', nodePath: process.execPath };
     const dir = await writeHostGatewayConfig('studio-probe-exec', address, cli, root);
     // 기대 파일의 훅 스크립트 자리만 시험용 본문으로 바꾸고, 디스크에도 같은 본문을 둔다(쓴 그대로라서 확인은 통과한다)

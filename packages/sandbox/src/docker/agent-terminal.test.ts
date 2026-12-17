@@ -45,7 +45,7 @@ import {
 } from './agent-terminal';
 import type { MaskVolume } from './git-mask';
 
-const address: AgentGatewayAddress = { hookUrl: 'http://host.docker.internal:41001', hookToken: 'hook-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaa', mcpUrl: 'http://host.docker.internal:41002/mcp', mcpToken: 'mcp-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbbb' };
+const address: AgentGatewayAddress = { hookUrl: 'http://host.docker.internal:41001', hookToken: 'hook-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaa', telemetryToken: 'telemetry-token', mcpUrl: 'http://host.docker.internal:41002/mcp', mcpToken: 'mcp-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbbb' };
 const mask = (source: string, target: string): MaskVolume => ({ type: 'bind', source, target, read_only: true, bind: { create_host_path: false } });
 const plan = {
   name: 'studio-orders-abc123-agent',
@@ -318,13 +318,15 @@ describe('관문 설정 (이슈 #673 2단계)', () => {
       OTEL_METRICS_EXPORTER: 'none',
       OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: 'http/json',
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${address.hookUrl}/v1/logs`,
-      OTEL_EXPORTER_OTLP_LOGS_HEADERS: `Authorization=Bearer ${address.hookToken}`,
+      OTEL_EXPORTER_OTLP_LOGS_HEADERS: `Authorization=Bearer ${address.telemetryToken}`,
       OTEL_LOGS_EXPORT_INTERVAL: '1000',
     });
+    // 훅 토큰은 CLI의 환경에 싣지 않는다(#1887): CLI가 셸 도구에 물려주면 에이전트가 읽어 훅을 스스로 부를 수 있다
+    expect(Object.values(env).join('\n')).not.toContain(address.hookToken);
     // 요청 글·도구 내용을 싣는 설정은 켜지 않는다
     expect(Object.keys(env).some((name) => name.includes('PROMPTS') || name.includes('TOOL_DETAILS'))).toBe(false);
     // 이 컴퓨터 방식(127.0.0.1)에서도 주소 꼴이 그대로 맞는다
-    expect(agentTelemetryEnv({ hookUrl: 'http://127.0.0.1:41001', hookToken: 't' }).OTEL_EXPORTER_OTLP_LOGS_ENDPOINT).toBe('http://127.0.0.1:41001/v1/logs');
+    expect(agentTelemetryEnv({ hookUrl: 'http://127.0.0.1:41001', telemetryToken: 't' }).OTEL_EXPORTER_OTLP_LOGS_ENDPOINT).toBe('http://127.0.0.1:41001/v1/logs');
   });
 
   it('주소와 토큰은 설정 파일에 적는다(CLI의 사용자 설정이 환경을 덮어쓸 수 있다). 스크립트는 파일에서 읽는다', () => {
@@ -334,11 +336,12 @@ describe('관문 설정 (이슈 #673 2단계)', () => {
     expect(agentManagedMcp(address)).toEqual({ mcpServers: { 'b-studio': { type: 'http', url: address.mcpUrl, headers: { Authorization: `Bearer ${address.mcpToken}` } } } });
     // 환경 변수로 푸는 자리(${...})가 없다
     for (const content of Object.values(files)) expect(content).not.toContain('${');
-    // 텔레메트리 env는 훅 주소와 토큰을 싣는다. 이 파일도 600으로 쓴다. mcp 토큰은 여기 없다
+    // 텔레메트리 env는 훅 주소와 관측 토큰을 싣는다(#1887). 이 파일도 600으로 쓴다. 훅 토큰과 mcp 토큰은 여기 없다
     const env = (JSON.parse(files['managed-settings.json']!) as { env: Record<string, string> }).env;
     expect(env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT).toBe(`${address.hookUrl}/v1/logs`);
-    expect(env.OTEL_EXPORTER_OTLP_LOGS_HEADERS).toBe(`Authorization=Bearer ${address.hookToken}`);
+    expect(env.OTEL_EXPORTER_OTLP_LOGS_HEADERS).toBe(`Authorization=Bearer ${address.telemetryToken}`);
     expect(files['managed-settings.json']).not.toContain(address.mcpToken);
+    expect(files['managed-settings.json']).not.toContain(address.hookToken);
     // 스크립트는 환경 변수에서 주소를 읽지 않는다
     expect(files['b-studio-hook.mjs']).not.toContain('process.env');
     expect(files['b-studio-hook.mjs']).toContain("new URL('./b-studio-gateway.json', import.meta.url)");

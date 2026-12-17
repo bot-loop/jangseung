@@ -284,7 +284,7 @@ async function watching(session: Opened, pid: number | null = PTY_PID): Promise<
   const place = await mkdtemp(path.join(tmpdir(), 'b-studio-termwatch-gateway-'));
   const store = globalThis as typeof globalThis & { __bStudioHostGateways?: Map<string, unknown> };
   store.__bStudioHostGateways!.set(place, {
-    address: { hookUrl: 'http://127.0.0.1:1', hookToken: 't', mcpUrl: 'http://127.0.0.1:1/mcp', mcpToken: 't' },
+    address: { hookUrl: 'http://127.0.0.1:1', hookToken: 't', telemetryToken: 'telemetry-token', mcpUrl: 'http://127.0.0.1:1/mcp', mcpToken: 't' },
     cli: { kind: 'claude', cliPath: '/x/fake/claude-real' },
     root: place,
     expected: {},

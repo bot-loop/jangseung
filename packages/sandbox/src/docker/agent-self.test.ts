@@ -22,7 +22,7 @@ import { AGENT_SELF_BUNDLE, AGENT_SELF_TERMINAL_COMMAND, agentSelfFiles, agentSe
  */
 const KEY = 'sk-ant-api03-SERVER-SECRET-KEY-0123456789abcdef';
 const TOKEN = `bsmp_${'ab'.repeat(32)}`;
-const address: AgentGatewayAddress = { hookUrl: 'http://host.docker.internal:41001', hookToken: 'h'.repeat(48), mcpUrl: 'http://host.docker.internal:41002/mcp', mcpToken: 'm'.repeat(48) };
+const address: AgentGatewayAddress = { hookUrl: 'http://host.docker.internal:41001', hookToken: 'h'.repeat(48), telemetryToken: 'telemetry-token', mcpUrl: 'http://host.docker.internal:41002/mcp', mcpToken: 'm'.repeat(48) };
 const profile = { id: 'claude-x', provider: 'anthropic', model: 'claude-test-model', label: 'X', capabilities: ['tools'], contextWindow: 200000, pricing: { inputPerMillion: 1, outputPerMillion: 2 }, baselineQuality: 0.9, baselineLatencyMs: 100 };
 const proxy = { profile, url: 'http://host.docker.internal:4321/api/model-proxy', token: TOKEN };
 const root = path.resolve(__dirname, '../../../..');

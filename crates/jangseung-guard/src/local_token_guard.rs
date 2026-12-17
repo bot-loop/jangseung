@@ -39,6 +39,16 @@ const LOCAL_TOKEN_ENV_LEGACY: &str = "B_STUDIO_LOCAL_TOKEN_FILE";
 /// 도구를 막을 때 에이전트에게 보이는 글. 내부 문서 번호와 경로를 싣지 않는다
 pub const LOCAL_TOKEN_DENY: &str = "[jangseung] 이 도구 호출은 스튜디오의 로컬 토큰 파일을 가리켜 막았습니다. 이 파일은 사람이 쓰는 통로의 열쇠라 에이전트가 읽거나 바꾸지 않습니다.";
 
+/// 관문 폴더 뿌리의 이름(`~/.cache/{이름}/agent-gateway`, #1887). 세션마다 그 아래에 폴더를 두고 훅 토큰이 든 주소 파일과 CLI 설정을 쓴다
+const GATEWAY_DIR_NAME: &str = "agent-gateway";
+/// 관문 폴더 뿌리를 바꾸는 환경 변수(새 이름·옛 이름)
+pub const GATEWAY_DIR_ENV: &str = "JANGSEUNG_AGENT_GATEWAY_DIR";
+const GATEWAY_DIR_ENV_LEGACY: &str = "B_STUDIO_AGENT_GATEWAY_DIR";
+/// 훅 스크립트가 관문 주소와 훅 토큰을 읽는 파일의 이름(셸 명령에서 이름 바늘로 찾는다)
+const GATEWAY_ADDRESS_FILE_NAME: &str = "b-studio-gateway.json";
+/// 관문 폴더를 가리켜 막을 때의 글(#1887). 내부 문서 번호와 경로를 싣지 않는다
+pub const GATEWAY_DIR_DENY: &str = "[jangseung] 이 도구 호출은 에이전트 관문의 설정 폴더를 가리켜 막았습니다. 이 폴더의 파일에는 관문을 부르는 열쇠가 있어 에이전트가 읽거나 바꾸지 않습니다.";
+
 /// 경로로 읽는 칸
 const PATH_KEYS: [&str; 3] = ["file_path", "notebook_path", "path"];
 /// 셸 명령으로 읽는 칸
@@ -57,12 +67,64 @@ pub struct LocalTokenTargets {
     dirs: Vec<String>,
     /// 홈 폴더(정리한 꼴). 모르면 `~`·`$HOME`을 펼치지 않는다
     home: Option<String>,
+    /// 아래를 통째로 막는 폴더(관문 폴더 뿌리, #1887, 절대 경로, 정리한 꼴). 이 폴더와 그 아래 모두, 그리고 그 윗폴더는 토큰 파일의 윗폴더와 같게 본다
+    trees: Vec<String>,
+    /// 관문 폴더의 이름 바늘(접은 꼴: 주소 파일 이름, 설정했으면 그 환경 변수 이름)
+    tree_names: Vec<String>,
+    /// 관문 폴더의 폴더 바늘(접은 꼴, `이름/agent-gateway`)
+    tree_dirs: Vec<String>,
 }
 
 impl LocalTokenTargets {
     /// 막을 토큰 파일 자리(시험·로그용)
     pub fn files(&self) -> &[String] {
         &self.files
+    }
+
+    /// 아래를 통째로 막는 폴더(시험·로그용)
+    pub fn trees(&self) -> &[String] {
+        &self.trees
+    }
+
+    /// 관문 폴더도 막는다(#1887): 두 기본 뿌리(`~/.cache/{jangseung|b-studio}/agent-gateway`)와, 설정했으면 `JANGSEUNG_AGENT_GATEWAY_DIR`의 뿌리.
+    /// 세션의 관문 폴더는 뿌리 아래에 있으므로 뿌리를 막으면 함께 막힌다. 홈은 `local_token_targets`에 준 값을 쓴다(서버가 관문 뿌리를 정하는 홈과 같다).
+    /// 상대 경로로 설정한 뿌리는 어디인지 모르므로 자리로는 넣지 않고 바늘(환경 변수 이름)만 넣는다(서버도 상대 경로의 뿌리를 쓰지 않는다)
+    pub fn with_gateway_dirs(mut self, configured: Option<&str>) -> Self {
+        for data in [crate::data_dir::DATA_NAME, crate::data_dir::LEGACY_DATA_NAME] {
+            self.tree_dirs.push(fold_name(&format!("{data}/{GATEWAY_DIR_NAME}")));
+        }
+        self.tree_names.push(fold_name(GATEWAY_ADDRESS_FILE_NAME));
+        if let Some(home) = self.home.clone() {
+            let (next, legacy) = crate::data_dir::candidates(&node_path::join(&[&home, ".cache"]), GATEWAY_DIR_NAME, false);
+            self.trees.push(next);
+            self.trees.push(legacy);
+        }
+        if let Some(root) = configured.map(crate::js::trim).filter(|root| !root.is_empty()) {
+            for env in [GATEWAY_DIR_ENV, GATEWAY_DIR_ENV_LEGACY] {
+                self.tree_names.push(fold_name(env));
+            }
+            if node_path::is_absolute(root) && !root.contains('\0') {
+                self.trees.push(trimmed_path(root));
+            }
+        }
+        self.trees.dedup();
+        self.tree_names.dedup();
+        self
+    }
+
+    /// 관문 폴더를 뺀 꼴(막는 글을 고를 때 쓴다)
+    fn token_only(&self) -> Self {
+        LocalTokenTargets { trees: Vec::new(), tree_names: Vec::new(), tree_dirs: Vec::new(), ..self.clone() }
+    }
+
+    /// 셸 명령·경로 칸에서 찾는 이름 바늘(토큰과 관문 폴더)
+    fn all_names(&self) -> impl Iterator<Item = &String> {
+        self.names.iter().chain(self.tree_names.iter())
+    }
+
+    /// 셸 명령·경로 칸에서 찾는 폴더 바늘(토큰과 관문 폴더)
+    fn all_dirs(&self) -> impl Iterator<Item = &String> {
+        self.dirs.iter().chain(self.tree_dirs.iter())
     }
 }
 
@@ -107,18 +169,44 @@ pub fn local_token_targets(home: Option<&str>, configured: Option<&str>) -> Loca
     targets
 }
 
-/// 훅 입력(`{tool_name, tool_input, cwd, …}`)이 토큰 파일을 가리키는가. 링크는 이 컴퓨터의 파일 시스템으로 푼다
+/// 훅 입력(`{tool_name, tool_input, cwd, …}`)이 토큰 파일이나 관문 폴더를 가리키는가. 링크는 이 컴퓨터의 파일 시스템으로 풀고,
+/// 있는 경로는 장치·아이노드 번호로도 견준다(링크를 풀어도 이름이 다른 별칭: macOS의 `/System/Volumes/Data/…` 같은 것)
 pub fn reaches_local_token(input: &JsValue, targets: &LocalTokenTargets) -> bool {
-    reaches_local_token_with(input, targets, &real_path)
+    reaches_local_token_identified(input, targets, &real_path, &file_identity)
 }
 
-/// 막을 때의 글. 걸리지 않으면 `None`
+/// 막을 때의 글. 걸리지 않으면 `None`. 토큰 파일에 걸리면 토큰의 글, 관문 폴더에만 걸리면 관문의 글이다
 pub fn local_token_deny(input: &JsValue, targets: &LocalTokenTargets) -> Option<&'static str> {
-    reaches_local_token(input, targets).then_some(LOCAL_TOKEN_DENY)
+    if !reaches_local_token(input, targets) {
+        return None;
+    }
+    if targets.trees.is_empty() && targets.tree_names.is_empty() && targets.tree_dirs.is_empty() {
+        return Some(LOCAL_TOKEN_DENY);
+    }
+    // 막는 것은 정해졌다. 글만 고른다(토큰만 본 판정이 걸리면 토큰의 글)
+    Some(if reaches_local_token(input, &targets.token_only()) { LOCAL_TOKEN_DENY } else { GATEWAY_DIR_DENY })
 }
 
 fn real_path(path: &str) -> Option<String> {
     std::fs::canonicalize(path).ok().map(|real| real.to_string_lossy().into_owned())
+}
+
+/// 경로가 가리키는 파일의 (장치, 아이노드). 링크를 따라간다. 없거나 못 읽으면 `None`
+fn file_identity(path: &str) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+fn no_identity(_: &str) -> Option<(u64, u64)> {
+    None
 }
 
 /// 판정 한 번이 쓰는 일의 양 상한(대략 글자 수·비교 횟수·링크 풀기). 본문은 4MiB 상한 뒤에 오지만, 그 안에서도 글로브 되돌아가기·`cd` 후보 × 낱말 곱이
@@ -192,13 +280,18 @@ fn search_pattern_key(input: &JsValue) -> Option<&'static str> {
     }
 }
 
-/// 판정 본체. `resolve`는 링크를 푼 실제 경로(없거나 못 풀면 `None`)
+/// 판정 본체. `resolve`는 링크를 푼 실제 경로(없거나 못 풀면 `None`). 장치·아이노드로는 견주지 않는다
 pub fn reaches_local_token_with(input: &JsValue, targets: &LocalTokenTargets, resolve: &dyn Fn(&str) -> Option<String>) -> bool {
-    let budget = Budget::new(WORK_BUDGET);
-    judge(input, targets, resolve, &budget) || budget.exhausted()
+    reaches_local_token_identified(input, targets, resolve, &no_identity)
 }
 
-fn judge(input: &JsValue, targets: &LocalTokenTargets, resolve: &dyn Fn(&str) -> Option<String>, budget: &Budget) -> bool {
+/// 판정 본체. `identify`는 경로가 가리키는 파일의 (장치, 아이노드)(없으면 `None`)다. 있는 경로가 막을 자리와 같은 파일이거나 관문 폴더 아래면 걸린다
+pub fn reaches_local_token_identified(input: &JsValue, targets: &LocalTokenTargets, resolve: &dyn Fn(&str) -> Option<String>, identify: &dyn Fn(&str) -> Option<(u64, u64)>) -> bool {
+    let budget = Budget::new(WORK_BUDGET);
+    judge(input, targets, resolve, identify, &budget) || budget.exhausted()
+}
+
+fn judge(input: &JsValue, targets: &LocalTokenTargets, resolve: &dyn Fn(&str) -> Option<String>, identify: &dyn Fn(&str) -> Option<(u64, u64)>, budget: &Budget) -> bool {
     let JsValue::Obj(_) = input else { return true };
     let Some(tool_input) = input.prop("tool_input") else { return false };
     let cwd = match input.prop("cwd") {
@@ -209,7 +302,7 @@ fn judge(input: &JsValue, targets: &LocalTokenTargets, resolve: &dyn Fn(&str) ->
     if !collect(tool_input, None, 0, &mut found) {
         return true;
     }
-    let view = TargetView::new(targets, resolve, budget);
+    let view = TargetView::new(targets, resolve, identify, budget);
     if let Some(pattern_key) = search_pattern_key(input) {
         if search_reaches(tool_input, pattern_key, cwd.as_deref(), targets, &view) {
             return true;
@@ -874,6 +967,17 @@ fn word_reaches(word: &str, shell: &Shell, recursive: bool, view: &TargetView) -
     })
 }
 
+/// 장치·아이노드로 견줄 막을 자리의 종류
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdentityKind {
+    /// 토큰 파일 자체
+    File,
+    /// 관문 폴더 뿌리(그 아래도 막는다)
+    Tree,
+    /// 막을 자리의 윗폴더와 그 정도
+    Ancestor(Reach),
+}
+
 /// 경로가 토큰에 닿는 정도. 순서는 약한 것부터(`max`로 가장 센 것을 고른다)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Reach {
@@ -899,22 +1003,32 @@ fn segments_of(path: &str) -> Vec<&str> {
 struct TargetView<'a> {
     targets: &'a LocalTokenTargets,
     resolve: &'a dyn Fn(&str) -> Option<String>,
+    identify: &'a dyn Fn(&str) -> Option<(u64, u64)>,
     budget: &'a Budget,
     lexical: Vec<String>,
     real: std::cell::OnceCell<Vec<String>>,
+    /// 아래를 통째로 막는 폴더(접은 꼴)와 그 링크를 푼 꼴
+    lexical_trees: Vec<String>,
+    real_trees: std::cell::OnceCell<Vec<String>>,
+    /// 막을 자리와 그 윗폴더의 (장치, 아이노드)와 닿는 정도. 처음 필요할 때 만든다
+    identities: std::cell::OnceCell<Vec<((u64, u64), IdentityKind, String)>>,
     home: Option<String>,
     real_home: std::cell::OnceCell<Vec<String>>,
     names: std::cell::OnceCell<Vec<String>>,
 }
 
 impl<'a> TargetView<'a> {
-    fn new(targets: &'a LocalTokenTargets, resolve: &'a dyn Fn(&str) -> Option<String>, budget: &'a Budget) -> Self {
+    fn new(targets: &'a LocalTokenTargets, resolve: &'a dyn Fn(&str) -> Option<String>, identify: &'a dyn Fn(&str) -> Option<(u64, u64)>, budget: &'a Budget) -> Self {
         TargetView {
             targets,
             resolve,
+            identify,
             budget,
             lexical: targets.files.iter().map(|file| fold_path(file)).collect(),
             real: std::cell::OnceCell::new(),
+            lexical_trees: targets.trees.iter().map(|tree| fold_path(tree)).collect(),
+            real_trees: std::cell::OnceCell::new(),
+            identities: std::cell::OnceCell::new(),
             home: targets.home.as_deref().map(fold_path),
             real_home: std::cell::OnceCell::new(),
             names: std::cell::OnceCell::new(),
@@ -931,9 +1045,18 @@ impl<'a> TargetView<'a> {
 
     /// 토큰 자리의 실제 경로: 있는 가장 깊은 윗폴더의 링크를 풀고 나머지 조각을 붙인다(토큰 파일이 아직 없어도 폴더 링크를 따른다)
     fn real(&self) -> &[String] {
-        self.real.get_or_init(|| {
+        self.real.get_or_init(|| self.resolve_all(&self.targets.files))
+    }
+
+    /// 관문 폴더 뿌리의 실제 경로(토큰 자리와 같은 규칙)
+    fn real_trees(&self) -> &[String] {
+        self.real_trees.get_or_init(|| self.resolve_all(&self.targets.trees))
+    }
+
+    fn resolve_all(&self, list: &[String]) -> Vec<String> {
+        {
             let mut out = Vec::new();
-            for file in &self.targets.files {
+            for file in list {
                 let mut rest: Vec<String> = Vec::new();
                 let mut at = file.clone();
                 loop {
@@ -952,7 +1075,77 @@ impl<'a> TargetView<'a> {
                 }
             }
             out
+        }
+    }
+
+    /// 막을 자리(토큰 파일·관문 폴더 뿌리)와 그 윗폴더의 (장치, 아이노드). 링크를 따라가 읽는다. 없는 자리는 빠진다
+    /// 막을 자리와 그 윗폴더의 (장치, 아이노드), 종류, 접은 경로
+    fn identities(&self) -> &[((u64, u64), IdentityKind, String)] {
+        self.identities.get_or_init(|| {
+            let mut out = Vec::new();
+            let mut note = |path: &str, kind: IdentityKind| {
+                // 값은 치르되 모자라도 읽는다(그때는 판정 전체가 걸린 것이 된다). 자리 수는 막을 자리의 깊이만큼이라 작다
+                let _ = self.budget.spend(RESOLVE_COST + cost(path));
+                if let Some(id) = (self.identify)(path) {
+                    out.push((id, kind, fold_path(&trimmed_path(path))));
+                }
+            };
+            for (list, kind) in [(&self.targets.files, IdentityKind::File), (&self.targets.trees, IdentityKind::Tree)] {
+                for target in list.iter() {
+                    note(target, kind);
+                    let mut at = node_path::dirname(target);
+                    loop {
+                        note(&at, IdentityKind::Ancestor(self.ancestor_reach(&fold_path(&at))));
+                        if at == "/" || at.is_empty() {
+                            break;
+                        }
+                        at = node_path::dirname(&at);
+                    }
+                }
+            }
+            out
         })
+    }
+
+    /// 있는 경로를 (장치, 아이노드)로 견준 닿는 정도(#1887). 토큰 파일과 같은 파일, 관문 폴더 뿌리와 같은 폴더나 그 아래면 `File`,
+    /// 막을 자리의 윗폴더와 같은 폴더면 그 윗폴더의 정도다. 링크를 풀어도 이름이 다른 별칭(macOS의 펌링크 등)을 잡는다
+    fn identity_reach(&self, full: &str) -> Option<Reach> {
+        // 견줄 자리가 하나도 없으면(막을 자리가 아직 없다) 시스템 호출을 하지 않는다
+        let ids = self.identities();
+        if ids.is_empty() {
+            return None;
+        }
+        let mut at = trimmed_path(full);
+        // 일의 양이 모자라면 견주지 않는다(그때는 판정 전체가 걸린 것이 된다)
+        if !self.budget.spend(RESOLVE_COST + cost(&at)) {
+            return None;
+        }
+        let own = (self.identify)(&at)?;
+        let mut best = ids
+            .iter()
+            .filter(|(id, _, _)| *id == own)
+            .map(|(_, kind, _)| match kind {
+                IdentityKind::File | IdentityKind::Tree => Reach::File,
+                IdentityKind::Ancestor(reach) => *reach,
+            })
+            .max();
+        if best == Some(Reach::File) {
+            return best;
+        }
+        // 윗폴더 가운데 관문 폴더 뿌리와 같은 폴더가 있으면 그 아래다
+        while at != "/" && !at.is_empty() {
+            at = node_path::dirname(&at);
+            if !self.budget.spend(RESOLVE_COST + cost(&at)) {
+                return best;
+            }
+            if let Some(id) = (self.identify)(&at) {
+                if ids.iter().any(|(tree, kind, _)| *kind == IdentityKind::Tree && *tree == id) {
+                    best = Some(Reach::File);
+                    break;
+                }
+            }
+        }
+        best
     }
 
     /// 홈의 두 꼴(글자 그대로·링크를 푼 것)
@@ -970,7 +1163,7 @@ impl<'a> TargetView<'a> {
     fn names(&self) -> &[String] {
         self.names.get_or_init(|| {
             let mut names: Vec<String> = Vec::new();
-            for target in self.lexical.iter().chain(self.real().iter()) {
+            for target in self.lexical.iter().chain(self.real().iter()).chain(self.lexical_trees.iter()).chain(self.real_trees().iter()) {
                 let below = self.homes().iter().find_map(|home| target.strip_prefix(&format!("{home}/"))).unwrap_or(target);
                 for part in segments_of(below) {
                     if !names.iter().any(|name| name == part) {
@@ -1006,8 +1199,9 @@ impl<'a> TargetView<'a> {
         }
     }
 
-    fn reach_in(&self, candidate: &str, targets: &[String]) -> Option<Reach> {
-        targets
+    /// 후보가 토큰 파일(`files`)이나 관문 폴더(`trees`)에 닿는 가장 센 정도. 관문 폴더는 그 자신과 그 아래가 모두 `File`이다
+    fn reach_in(&self, candidate: &str, targets: &[String], trees: &[String]) -> Option<Reach> {
+        let files = targets
             .iter()
             .filter_map(|target| {
                 if candidate == target {
@@ -1018,21 +1212,38 @@ impl<'a> TargetView<'a> {
                     None
                 }
             })
-            .max()
+            .max();
+        let trees = trees
+            .iter()
+            .filter_map(|tree| {
+                if candidate == tree || tree == "/" || candidate.starts_with(&format!("{tree}/")) {
+                    Some(Reach::File)
+                } else if candidate == "/" || tree.starts_with(&format!("{candidate}/")) {
+                    Some(self.ancestor_reach(candidate))
+                } else {
+                    None
+                }
+            })
+            .max();
+        files.max(trees)
     }
 
-    /// 경로(글자 그대로, 그리고 링크를 푼 꼴)가 토큰에 닿는 가장 센 정도
+    /// 경로(글자 그대로, 링크를 푼 꼴, 있으면 장치·아이노드)가 토큰이나 관문 폴더에 닿는 가장 센 정도
     fn classify(&self, full: &str) -> Option<Reach> {
         if !self.budget.spend(cost(full)) {
             return None;
         }
-        let lexical = self.reach_in(&fold_path(&trimmed_path(full)), &self.lexical);
+        let lexical = self.reach_in(&fold_path(&trimmed_path(full)), &self.lexical, &self.lexical_trees);
         if lexical == Some(Reach::File) {
             return lexical;
         }
-        let Some(real) = self.resolve(full) else { return lexical };
+        let identity = self.identity_reach(full);
+        if identity == Some(Reach::File) {
+            return identity;
+        }
+        let Some(real) = self.resolve(full) else { return lexical.max(identity) };
         let real = fold_path(&trimmed_path(&real));
-        lexical.max(self.reach_in(&real, &self.lexical)).max(self.reach_in(&real, self.real()))
+        lexical.max(identity).max(self.reach_in(&real, &self.lexical, &self.lexical_trees)).max(self.reach_in(&real, self.real(), self.real_trees()))
     }
 
     /// 글로브(절대 경로 꼴)를 펼쳤을 때 토큰 파일이나 그 윗폴더와 맞는 가장 센 정도. 글로브가 아닌 앞쪽 조각은 링크를 풀어서도 본다
@@ -1044,7 +1255,7 @@ impl<'a> TargetView<'a> {
         let folded = fold_path(&loose);
         let parts = segments_of(&folded);
         let compiled: Vec<GlobSeg> = parts.iter().map(|part| GlobSeg::compile(part)).collect();
-        let mut best = self.glob_in(&compiled, &self.lexical);
+        let mut best = self.glob_in(&compiled, &self.lexical).max(self.glob_tree(&compiled, &self.lexical_trees));
         if best == Some(Reach::File) {
             return best;
         }
@@ -1055,10 +1266,52 @@ impl<'a> TargetView<'a> {
                 let real = fold_path(&trimmed_path(&real));
                 let mut real_compiled: Vec<GlobSeg> = segments_of(&real).iter().map(|part| GlobSeg::compile(part)).collect();
                 real_compiled.extend(parts[fixed..].iter().map(|part| GlobSeg::compile(part)));
-                best = best.max(self.glob_in(&real_compiled, &self.lexical)).max(self.glob_in(&real_compiled, self.real()));
+                best = best
+                    .max(self.glob_in(&real_compiled, &self.lexical))
+                    .max(self.glob_in(&real_compiled, self.real()))
+                    .max(self.glob_tree(&real_compiled, &self.lexical_trees))
+                    .max(self.glob_tree(&real_compiled, self.real_trees()));
+            }
+            // 앞쪽 조각이 링크를 풀어도 이름이 다른 별칭(macOS의 /System/Volumes/Data/…)이면 이름으로는 맞지 않는다(#1887).
+            // 그 폴더가 막을 자리나 그 윗폴더와 (장치, 아이노드)가 같으면 그 자리의 이름으로 바꿔 무늬를 다시 맞춘다
+            if best != Some(Reach::File) {
+                best = best.max(self.glob_alias_reach(&format!("/{}", raw_parts[..fixed].join("/")), &parts[fixed..]));
             }
         }
         best
+    }
+
+    /// 글로브의 고정 앞쪽 `prefix`와 (장치, 아이노드)가 같은 막을 자리·윗폴더마다, 앞쪽을 그 이름으로 바꾼 무늬(`rest`를 잇는다)의 닿는 정도
+    fn glob_alias_reach(&self, prefix: &str, rest: &[&str]) -> Option<Reach> {
+        let ids = self.identities();
+        if ids.is_empty() || !self.budget.spend(RESOLVE_COST + cost(prefix)) {
+            return None;
+        }
+        let own = (self.identify)(prefix)?;
+        ids.iter()
+            .filter(|(id, _, _)| *id == own)
+            .filter_map(|(_, _, same)| {
+                let mut pattern: Vec<GlobSeg> = segments_of(same).iter().map(|part| GlobSeg::compile(part)).collect();
+                pattern.extend(rest.iter().map(|part| GlobSeg::compile(part)));
+                self.glob_in(&pattern, &self.lexical).max(self.glob_tree(&pattern, &self.lexical_trees))
+            })
+            .max()
+    }
+
+    /// 글로브가 관문 폴더 뿌리나 그 아래 어딘가와 맞을 수 있으면 `File`, 뿌리의 윗폴더와만 맞으면 그 정도.
+    /// 무늬가 뿌리 아래의 경로와 맞는 것은 무늬의 앞 몇 조각이 뿌리와 꼭 맞는 것과 같다(`**`가 경계를 넘는 꼴도 그 `**`까지 잘라 맞는다).
+    /// 뿌리 아래 파일의 이름은 모르므로 나머지 조각은 무엇에든 맞는다고 본다(넓게 맞추는 쪽)
+    fn glob_tree(&self, pattern: &[GlobSeg], trees: &[String]) -> Option<Reach> {
+        trees
+            .iter()
+            .filter_map(|tree| {
+                let parts = segments_of(tree);
+                if (0..=pattern.len()).any(|k| glob_segments_match(&pattern[..k], &parts, self.budget)) {
+                    return Some(Reach::File);
+                }
+                (0..parts.len()).filter(|&depth| glob_segments_match(pattern, &parts[..depth], self.budget)).map(|depth| self.ancestor_reach(&format!("/{}", parts[..depth].join("/")))).max()
+            })
+            .max()
     }
 
     fn glob_in(&self, pattern: &[GlobSeg], targets: &[String]) -> Option<Reach> {
@@ -1450,7 +1703,7 @@ fn mentions(text: &str, targets: &LocalTokenTargets, shell: bool, budget: &Budge
         // 접기(호환 분해·보이지 않는 글자 지우기)를 먼저 해서 전각 `／`·`．`도 구분자와 점으로 모은다
         let folded = collapse(&fold_name(plain));
         let forms = [folded.clone(), collapse(&drop_parents(&folded))];
-        forms.iter().any(|form| targets.names.iter().chain(targets.dirs.iter()).any(|needle| contains_bounded(form, needle)))
+        forms.iter().any(|form| targets.all_names().chain(targets.all_dirs()).any(|needle| contains_bounded(form, needle)))
     })
 }
 

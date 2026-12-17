@@ -46,7 +46,10 @@ export interface HookServer {
   /** 뒤에 경로(/stop 등)를 붙여 부른다 */
   url: string;
   port: number;
+  /** 모든 라우트를 부르는 토큰 */
   token: string;
+  /** `scopedRoutes`의 라우트만 부르는 토큰(#1887). `scopedRoutes`를 주지 않았으면 없다 */
+  scopedToken?: string;
   close(): Promise<void>;
 }
 
@@ -56,13 +59,20 @@ export interface HookServerOptions {
    * 넣지 않으면 루프백 이름만 받는다(브라우저가 다른 이름으로 이 포트를 부르게 만드는 DNS 재바인딩을 막는다)
    */
   allowedHosts?: readonly string[];
+  /**
+   * 따로 만든 토큰(`scopedToken`)으로만 부를 수 있는 라우트(#1887). 관측 수신처럼 에이전트의 환경에 실릴 수 있는 값을 훅 토큰과 나눈다.
+   * 그 토큰으로 다른 라우트를 부르면 401이다. 라우트는 Rust가 처리기에 넘기는 번호와 같은 비교로 고른다
+   */
+  scopedRoutes?: readonly string[];
 }
 
-export async function startHookServer(routes: Readonly<Record<string, HookHandler>>, { allowedHosts = [] }: HookServerOptions = {}): Promise<HookServer> {
+export async function startHookServer(routes: Readonly<Record<string, HookHandler>>, { allowedHosts = [], scopedRoutes }: HookServerOptions = {}): Promise<HookServer> {
   const token = randomBytes(24).toString('hex');
+  const scopedToken = scopedRoutes === undefined ? undefined : randomBytes(24).toString('hex');
+  const scopedTokens = scopedToken === undefined ? [] : [{ token: scopedToken, routes: (scopedRoutes ?? []).map(encodeLoneSurrogates) }];
   // 옛 서버는 `Object.hasOwn(routes, url)`로 요청마다 찾았다. 이름은 시작할 때의 것으로 고정하고(Rust가 요청 대상 원문과 견준다), 처리는 부를 때 찾는다
   const names = Object.getOwnPropertyNames(routes);
-  const { id, port } = await native.startLoopbackServer(token, allowedHosts.map(encodeLoneSurrogates), names.map(encodeLoneSurrogates), async ({ route, body }) => {
+  const { id, port } = await native.startLoopbackServer(token, allowedHosts.map(encodeLoneSurrogates), names.map(encodeLoneSurrogates), scopedTokens, async ({ route, body }) => {
     const handler = Object.hasOwn(routes, names[route] ?? '') ? routes[names[route] as string] : undefined;
     if (!handler) return reply(404, { error: 'not found' });
     // 읽지 못한 본문은 입력 `{}`로 처리를 부르되 `meta.body`로 알린다. 막는 판정이 쓰는 훅은 그것을 보고 거절한다
@@ -79,6 +89,7 @@ export async function startHookServer(routes: Readonly<Record<string, HookHandle
     url: `http://127.0.0.1:${port}`,
     port,
     token,
+    ...(scopedToken === undefined ? {} : { scopedToken }),
     async close() {
       if (closed) return;
       closed = true;

@@ -22,7 +22,7 @@ import {
   type AgentGatewayAddress,
 } from './agent-terminal';
 
-const address: AgentGatewayAddress = { hookUrl: 'http://host.docker.internal:4101/hook', hookToken: 'hook-secret-TOKEN', mcpUrl: 'http://host.docker.internal:4102/mcp', mcpToken: 'mcp-secret-TOKEN' };
+const address: AgentGatewayAddress = { hookUrl: 'http://host.docker.internal:4101/hook', hookToken: 'hook-secret-TOKEN', telemetryToken: 'telemetry-token', mcpUrl: 'http://host.docker.internal:4102/mcp', mcpToken: 'mcp-secret-TOKEN' };
 
 describe('컨테이너 방식 codex 감싸개(ADR-245)', () => {
   const wrapper = agentCodexWrapper(address);
