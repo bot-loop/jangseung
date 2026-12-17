@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
@@ -406,6 +406,35 @@ export const createScenarios: CreateScenario[] = [
       await driver.post('한도 설정이 틀림(프로젝트가 없어도 500)', { projectId: 'no-such' });
       await driver.post('백엔드 거절이 설정 거절보다 앞이다', { projectId: 'no-such', backend: 'gemini' });
       await driver.post('본문 거절이 설정 거절보다 앞이다', {});
+    },
+  },
+  {
+    name: 'create-rules-file-refused',
+    covers:
+      '규칙 파일을 쓸 수 없으면(깨진 JSON·형식 오류·허용하지 않는 백엔드·읽지 못하는 자리) 규칙으로 고르는 만들기를 409로 거절한다(#1866): 무엇이 틀렸는지 싣고 서버 경로·모르는 이름은 싣지 않는다. 고친 파일은 다시 읽는다. 프로젝트 404가 앞이고, 직접 고르기는 규칙 파일을 보지 않는다',
+    options: TERMINAL,
+    // 규칙 파일을 단계마다 바꾸므로 사진의 "바뀐 파일"에서 빠지는 bin 폴더에 둔다(기본 자리 찾기는 기준 사진 desk-rules-broken-then-fixed와 Rust 시험이 본다)
+    fixtures: async (world) => {
+      world.env.JANGSEUNG_BACKEND_RULES_FILE = path.join(world.binDir, 'backend-rules.json');
+      await writeFile(world.env.JANGSEUNG_BACKEND_RULES_FILE, '{"rules":[');
+    },
+    run: async (driver) => {
+      const file = driver.world.env.JANGSEUNG_BACKEND_RULES_FILE!;
+      const rules = (step: string, body: Record<string, unknown> = {}) => driver.post(step, { projectId: 'demo', route: 'rules', request: '버튼을 만들어 주세요', terminal: true, ...body });
+      await rules('깨진 JSON');
+      await rules('깨진 JSON(내 폴더 방식)', { workspace: 'local' });
+      await rules('깨진 JSON(질문)', { intent: 'ask' });
+      await rules('없는 프로젝트가 앞이다', { projectId: 'no-such' });
+      await driver.post('직접 고르기는 규칙 파일을 보지 않는다(허용 목록 밖 400)', { projectId: 'demo', route: 'direct', backend: 'gemini', request: '확인', terminal: true });
+      await writeFile(file, JSON.stringify({ rules: [{ backend: 'claude-code' }, { when: { risk: 'low' }, backend: 'claude-code' }] }));
+      await rules('고친 파일을 다시 읽는다: 형식이 틀린 규칙');
+      await writeFile(file, JSON.stringify({ rules: [{ backend: 'claude-code' }], fallback: { backend: 'gemini' } }));
+      await rules('허용 목록에 없는 백엔드(이름을 싣는다)');
+      await writeFile(file, JSON.stringify({ rules: [{ backend: '/home/me/secret-notes' }] }));
+      await rules('모르는 이름의 백엔드(이름을 싣지 않는다)');
+      await rm(file);
+      await mkdir(file);
+      await rules('읽지 못하는 자리(폴더)');
     },
   },
   {
