@@ -627,7 +627,7 @@ Playwright(Chromium)로 데모 세션 화면을 열고 미디어 설정을 바�
 > **지금 상태(2026-11-15): 대체됨.** 웹 화면 탭 줄. ADR-186이 웹 화면과 함께 없앰. [ADR 지도](adr-map.md#바뀌었거나-지나간-adr)
 
 상태: 채택(ADR-186이 대체: 웹 화면을 지우면 탭 줄도 함께 없어진다)
-관련: ADR-069(작업 목록 패널), ADR-166(실험 기능), ADR-177(터미널 격자), ADR-183(studio desk), 이슈 [#848](https://github.com/dj258255/b-studio/issues/848), 추적 [#834](https://github.com/dj258255/b-studio/issues/834)
+관련: ADR-069(작업 목록 패널), ADR-166(실험 기능), ADR-177(터미널 격자), ADR-183(studio desk), 이슈 [#848](https://github.com/dj258255/jangseung/issues/848), 추적 [#834](https://github.com/dj258255/jangseung/issues/834)
 
 ### 맥락
 - 처음 설계(2026-10-22)는 두 층이었다. 아래층은 AI마다 진짜 터미널(studio desk, 웹 격자), 위층은 규칙·AI별 결과·비용·내가 결정할 일을 보는 대시보드다. 셋째 단계로 "흩어진 대시보드 화면을 정리한다"를 적었다.

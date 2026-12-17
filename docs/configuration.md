@@ -704,7 +704,7 @@ workflow:
 
 ### api 값 확인 (`expectFromApi`)
 
-`pageChecks` 항목에 `expectFromApi`를 적으면, 게이트가 **api를 먼저 불러** `jsonPath` 값(문자열·숫자)을 꺼내고, 그 값이 화면 글자에 있는지 확인합니다. 화면이 다른 필드 이름·모양을 읽고 있는 불일치를, 사람이 값을 미리 적지 않고도 잡습니다(E2에서 레인 경계의 필드 이름 불일치가 통합 게이트를 그대로 통과한 것을 보강, [#124](https://github.com/dj258255/b-studio/issues/124)).
+`pageChecks` 항목에 `expectFromApi`를 적으면, 게이트가 **api를 먼저 불러** `jsonPath` 값(문자열·숫자)을 꺼내고, 그 값이 화면 글자에 있는지 확인합니다. 화면이 다른 필드 이름·모양을 읽고 있는 불일치를, 사람이 값을 미리 적지 않고도 잡습니다(E2에서 레인 경계의 필드 이름 불일치가 통합 게이트를 그대로 통과한 것을 보강, [#124](https://github.com/dj258255/jangseung/issues/124)).
 
 **필드 이름을 정한 계약이 있을 때 씁니다.** 요구가 필드 이름을 정하지 않아 api와 화면이 일관되게 다른 이름을 써도 정상인 경우에는, `expectText`·`expectAnyText`로 화면에 보이는 샘플 값을 확인하는 편이 맞습니다(`expectFromApi`는 그 이름의 값이 없으면 실패합니다).
 
