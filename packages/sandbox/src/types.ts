@@ -321,6 +321,12 @@ export interface Sandbox {
   /** 텍스트에 값이 들어 있는 시크릿 이름 (체크포인트에 시크릿이 커밋되지 않게 확인할 때) */
   findSecrets(text: string): string[];
   /**
+   * 가림(`redact`, `logs()`·`exec()` 출력 포함)과 찾기(`findSecrets`)에 값을 더한다(#1879). 세션 중에 studio.yaml에 새로 선언한 시크릿의 값을
+   * 세션이 구해 넘긴다. 거부 목록이라 넓히기만 하고 이미 쥔 값은 빼지 않는다(같은 이름의 다른 값도 함께 가린다). 컨테이너 환경에는 넣지 않는다.
+   * 이미 내보낸 출력에는 소급하지 않는다. 구현하지 않는 제공자는 undefined로 둔다(만들 때의 값만 가린다)
+   */
+  addSecrets?(secrets: Record<string, string>): void;
+  /**
    * 등록한 사내 API를 studio 호출자(에이전트 도구, API 탐색기)로 부른다.
    * 샌드박스 서비스의 호출과 같은 정책·인증·응답 가림·감사 기록을 거친다. via는 감사 기록에 남길 경로다
    */

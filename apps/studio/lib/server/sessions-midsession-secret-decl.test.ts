@@ -232,11 +232,14 @@ describe('세션 중에 새로 선언한 시크릿도 체크포인트의 시크�
     });
     const before = getSnapshot(id)!.checkpoints.length;
     const answer = await stopTerminalTurn(run);
+    // #1879부터는 게이트의 누출 검사가 같은 선언으로 먼저 찾아 돌려보낸다(이름만 알린다). 체크포인트의 찾기는 그 뒤의 두 번째 겹이다
+    expect(JSON.stringify(answer)).toContain('PAYMENT_KEY');
+    expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
+    await failTerminalTurn(run);
     await waitFor(() => events.find((event) => event.type === 'run_finished'));
     expect(await everyCommittedText(path.join(workDir, '.git'))).not.toContain(SECRET_VALUE);
-    // 체크포인트가 시크릿을 찾아 남기지 않았다(이름만 알린다). 바뀐 파일은 보관본을 남기고 되돌렸다
+    // 체크포인트는 남지 않았다. 바뀐 파일은 보관본을 남기고 되돌렸다
     expect(getSnapshot(id)!.checkpoints.length).toBe(before);
-    expect(JSON.stringify(answer)).toContain('PAYMENT_KEY');
     expect(events.some((event) => event.type === 'reverted')).toBe(true);
     unsubscribe();
     await stopSession(id).catch(() => {});
