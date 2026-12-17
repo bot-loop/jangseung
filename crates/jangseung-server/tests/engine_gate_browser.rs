@@ -195,8 +195,9 @@ struct Engine {
     _stop: oneshot::Sender<()>,
 }
 
+/// 사용량 감시는 켠 직후 한 번만 돈다(주기를 길게 둔다): 시험 도중에 다음 주기의 docker 호출이 끼어 `mark` 뒤의 호출 수가 바뀌지 않게 한다(#1878)
 fn fast_options() -> BootOptions {
-    BootOptions { dependency_poll_ms: 20, readiness: ReadinessOverride { interval_ms: Some(50.0), ..ReadinessOverride::default() }, ..BootOptions::default() }
+    BootOptions { dependency_poll_ms: 20, usage_interval: Duration::from_secs(3600), readiness: ReadinessOverride { interval_ms: Some(50.0), ..ReadinessOverride::default() }, ..BootOptions::default() }
 }
 
 async fn start(world: &World, boot_panic: bool) -> Engine {
@@ -352,8 +353,29 @@ async fn booted() -> (World, Engine, Session, EngineGateEffects) {
     let answers = with(success_answers(), &[("exec.app.1.out", BASELINE_SCAN), ("other.sh", SYNC_ANSWER), ("logs.app.out", LOGS)]);
     let session = make_session(&world, &engine, answers).await;
     engine.app.ensure_booted(&session.id).await.expect("켜기");
+    // 켜기가 끝나면 감시 둘이 따로 docker를 부른다: 로그 따라가기(`compose … logs --follow`)와 사용량 감시의 첫 회차(`compose … ps --all --quiet` → `inspect` → `stats`).
+    // 이 호출은 켜기가 돌아온 뒤에 도착할 수 있어, 기다리지 않으면 시험의 `mark` 뒤에 세어져 "docker를 부르지 않았다"가 흔들린다(#1878).
+    // 두 감시의 첫 호출이 모두 끝날 때까지 기다린 뒤에 돌려준다: 그 뒤의 호출은 하나도 빼지 않고 센다
+    watchers_settled(&world, &engine, &session.id).await;
     let fx = engine.app.live_gate_effects(&session.id, "run-1").expect("효과");
     (world, engine, session, fx)
+}
+
+/// 켠 뒤의 두 감시가 첫 docker 호출을 모두 했다: `logs --follow`가 적혔고, 사용량 감시의 첫 회차가 끝나 스냅샷에 `usage`가 있다.
+/// `stats` 호출이 적혔는지로는 보지 않는다: 켜기의 부팅 네트워크 보고도 같은 `ps --all --quiet` → `inspect` → `stats`를 부른다
+async fn watchers_settled(world: &World, engine: &Engine, id: &str) {
+    for _ in 0..800 {
+        let follow = world.calls().iter().any(|call| call.iter().any(|arg| arg == "logs") && call.iter().any(|arg| arg == "--follow"));
+        if follow {
+            let response = send(engine, "GET", &format!("/api/sessions/{id}"), None).await;
+            assert_eq!(response.status(), 200, "{}", String::from_utf8_lossy(&response.body));
+            if json_of(&response)["usage"].is_object() {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("기다리던 일이 일어나지 않았습니다: 감시의 첫 docker 호출(logs --follow, 사용량 첫 회차): {:?}", world.calls());
 }
 
 /// 같은 세션·같은 설정에 답만 바꾼다(번호표는 이어진다)
