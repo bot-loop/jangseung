@@ -185,6 +185,23 @@ pub fn spec_secret_names(text: &str) -> Result<Vec<String>, SpecFailure> {
     }
 }
 
+/// 작업 복사본(`dir`)의 studio.yaml이 **지금** 선언한 시크릿 이름(#1862). `load_project`와 같은 규칙(`read_project_text`: 프로젝트 안 경로·밖을 가리키는 링크 거절·
+/// O_NOFOLLOW·일반 파일·상한은 읽기 전)으로 읽고 `spec_secret_names`로 판정한다. 프로젝트 폴더는 있는데 studio.yaml이 없으면 빈 목록이다(선언이 없다).
+/// 그 밖에 읽지 못하거나 형식이 틀리면 `Err`다(모르는 입력을 선언이 없다고 읽지 않는다)
+pub async fn working_spec_secret_names(dir: &str) -> Result<Vec<String>, SpecFailure> {
+    let cwd = std::env::current_dir().map_err(|_| SpecFailure::message("현재 폴더를 알 수 없습니다"))?;
+    let cwd = cwd.to_string_lossy().into_owned();
+    let root = node_path::resolve(&cwd, &[dir]);
+    if tokio::fs::metadata(&root).await.is_ok_and(|meta| meta.is_dir()) {
+        let file = node_path::resolve(&cwd, &[&root, SPEC_FILE]);
+        if matches!(tokio::fs::symlink_metadata(&file).await, Err(error) if eof_error(&error)) {
+            return Ok(Vec::new());
+        }
+    }
+    let text = read_project_text(&cwd, &root, SPEC_FILE).await?;
+    spec_secret_names(&text)
+}
+
 pub async fn load_project(dir: &str) -> Result<JsValue, SpecFailure> {
     let cwd = std::env::current_dir().map_err(|_| SpecFailure::message("현재 폴더를 알 수 없습니다"))?;
     let cwd = cwd.to_string_lossy().into_owned();
@@ -226,4 +243,65 @@ pub fn result_json(result: Result<JsValue, SpecFailure>) -> String {
         }
     }
     jangseung_guard::js_json::to_native(&JsValue::Obj(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEC: &str = "version: 1\nname: demo\nservices:\n  app: { source: managed, template: nextjs, path: app, port: 3000, preview: browser }\n";
+
+    fn with_secret(name: &str) -> String {
+        format!("{SPEC}secrets:\n  {name}:\n    services: [app]\n")
+    }
+
+    fn dir() -> (tempfile::TempDir, std::path::PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        (temp, root)
+    }
+
+    #[tokio::test]
+    async fn 작업_복사본의_선언을_읽고_없으면_빈_목록이다() {
+        let (_temp, root) = dir();
+        let at = root.to_str().unwrap();
+        assert_eq!(working_spec_secret_names(at).await.unwrap(), Vec::<String>::new(), "studio.yaml이 없으면 선언이 없다");
+        std::fs::write(root.join(SPEC_FILE), SPEC).unwrap();
+        assert_eq!(working_spec_secret_names(at).await.unwrap(), Vec::<String>::new());
+        std::fs::write(root.join(SPEC_FILE), with_secret("PAYMENT_KEY")).unwrap();
+        assert_eq!(working_spec_secret_names(at).await.unwrap(), vec!["PAYMENT_KEY".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn 프로젝트_안을_가리키는_링크는_따라가고_밖을_가리키는_링크는_읽지_않는다() {
+        let (temp, root) = dir();
+        let at = root.to_str().unwrap();
+        std::fs::write(root.join("real.yaml"), with_secret("INSIDE_KEY")).unwrap();
+        std::os::unix::fs::symlink(root.join("real.yaml"), root.join(SPEC_FILE)).unwrap();
+        assert_eq!(working_spec_secret_names(at).await.unwrap(), vec!["INSIDE_KEY".to_owned()], "load_project와 같이 프로젝트 안 링크는 읽는다");
+        std::fs::remove_file(root.join(SPEC_FILE)).unwrap();
+        let outside = std::fs::canonicalize(temp.path()).unwrap().join("outside.yaml");
+        std::fs::write(&outside, SPEC).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(SPEC_FILE)).unwrap();
+        assert!(working_spec_secret_names(at).await.is_err(), "밖을 가리키는 링크는 선언이 없다고 읽지 않는다");
+        // 가리키는 곳이 없는 링크도 없는 파일이 아니다(모르는 입력)
+        std::fs::remove_file(root.join(SPEC_FILE)).unwrap();
+        std::os::unix::fs::symlink(root.join("nowhere.yaml"), root.join(SPEC_FILE)).unwrap();
+        assert!(working_spec_secret_names(at).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn 형식이_틀리거나_일반_파일이_아니거나_너무_크면_모른다() {
+        let (_temp, root) = dir();
+        let at = root.to_str().unwrap();
+        std::fs::write(root.join(SPEC_FILE), format!("{SPEC}secrets:\n  lower_case:\n    services: [app]\n")).unwrap();
+        assert!(working_spec_secret_names(at).await.is_err(), "형식 오류");
+        std::fs::remove_file(root.join(SPEC_FILE)).unwrap();
+        std::fs::create_dir(root.join(SPEC_FILE)).unwrap();
+        assert!(working_spec_secret_names(at).await.is_err(), "폴더");
+        std::fs::remove_dir(root.join(SPEC_FILE)).unwrap();
+        std::fs::write(root.join(SPEC_FILE), format!("{SPEC}#{}\n", "x".repeat(MAX_YAML_BYTES))).unwrap();
+        assert!(working_spec_secret_names(at).await.is_err(), "상한 초과");
+    }
 }

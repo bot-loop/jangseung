@@ -63,7 +63,7 @@ import {
 import { advanceSandboxLink, newSandboxLinkTracker, sameSandboxLink, type SandboxProbe } from '@/lib/sandbox-link';
 import { cleanSessionLabel, sessionLabelProblem } from '@/lib/session-label';
 import { authConfig, PREVIEW_COOKIE, signPreviewGrant, verifyPreviewGrant } from './auth';
-import { CHECKPOINT_SECRETS_UNKNOWN, resumeSecretFinder } from './checkpoint-secrets';
+import { CHECKPOINT_SECRETS_UNKNOWN, resumeSecretFinder, sessionSecretFinder } from './checkpoint-secrets';
 import { readRevocations } from './auth-state';
 import { resolveArtifact, saveArtifact } from './artifacts';
 import { servicesWithPassedGateTests, type DeclaredGateTest } from './gate-test-evidence';
@@ -286,6 +286,11 @@ interface Session {
   home: string;
   project: LoadedProject;
   sandbox: Sandbox;
+  /**
+   * 샌드박스를 만들 때 값을 넘긴 시크릿 이름(`sandbox.findSecrets`가 찾는 이름, #1862). 체크포인트의 시크릿 찾기는 이 이름 밖의 선언(세션 중에 새로 선언한 것)의 값을 따로 구한다.
+   * 없으면 빈 목록으로 읽는다(모든 선언의 값을 다시 구한다: 닫는 쪽)
+   */
+  heldSecretNames?: readonly string[];
   /** 샌드박스를 만든 제공자 이름. 서버가 비정상 종료된 뒤 남은 샌드박스를 정리할 때 쓴다 */
   provider: string;
   /** 원격 미리보기 주소에 넣는 128비트 토큰. 스튜디오에 사용자 인증이 없어 주소를 추측할 수 없게 한다 */
@@ -703,6 +708,7 @@ async function startSession({
   let provider!: ReturnType<typeof providerFromEnv>;
   let initialAssets: EvaluationAssetContent[] = [];
   let sandbox!: Session['sandbox'];
+  let heldSecretNames: string[] = [];
   let session!: Session;
   // 이 호출이 맵·레지스트리에 넣은 것만 치우려고 넣은 만큼만 표시한다(같은 id의 다른 세션을 빼지 않는다)
   let inMap = false;
@@ -797,7 +803,9 @@ async function startSession({
         }
       },
       create_sandbox: async () => {
-        sandbox = await provider.create(project, { secrets: await resolveSecrets(project), ...(initialAssets.length > 0 ? { evaluationAssets: initialAssets } : {}) });
+        const secrets = await resolveSecrets(project);
+        heldSecretNames = Object.keys(secrets);
+        sandbox = await provider.create(project, { secrets, ...(initialAssets.length > 0 ? { evaluationAssets: initialAssets } : {}) });
       },
       register_session: async () => {
         session = newSession({
@@ -826,6 +834,7 @@ async function startSession({
           },
           project,
           sandbox,
+          heldSecretNames,
           provider: provider.name,
           checkpoints,
           history: [],
@@ -910,7 +919,7 @@ type NewSession = Pick<
   | 'lazy'
   | 'serviceSelection'
 > &
-  Partial<Pick<Session, 'agentLedger' | 'terminalConversation' | 'terminalAutoTier'>> & {
+  Partial<Pick<Session, 'agentLedger' | 'terminalConversation' | 'terminalAutoTier' | 'heldSecretNames'>> & {
     /** 저장해 둔 기록(이어받기). 새 세션이면 빈 목록 */
     history: readonly StudioEvent[];
   };
@@ -1351,6 +1360,7 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
       },
       project,
       sandbox,
+      heldSecretNames: Object.keys(secrets),
       provider: provider.name,
       checkpoints,
       history,
@@ -2095,6 +2105,20 @@ function untrustedGit(): boolean {
   }
 }
 
+/**
+ * 세션 중에 남기는 체크포인트(게이트 체크포인트·문서 체크포인트·되돌리기의 문서 지키기·내 폴더 방식의 직접 수정)의 시크릿 찾기(#1862).
+ * `sandbox.findSecrets`는 샌드박스를 만들 때의 선언만 안다. 세션 중에 studio.yaml에 새로 선언한 시크릿도 찾도록 그 시점의 선언(작업 복사본 ∪ 마지막 체크포인트 ∪ 만들 때)으로 찾는다.
+ * 확인하지 못하면 돌려준 찾기가 부르면 던진다(남길 파일이 있을 때만 막는다). 까닭(서버 경로가 들 수 있다)은 서버 로그에만 남긴다
+ */
+async function checkpointFindSecrets(session: Session): Promise<(text: string) => string[]> {
+  const finder = await sessionSecretFinder(session.checkpoints, session.snapshot.checkpoints[0]?.sha, session.project, {
+    names: session.heldSecretNames ?? [],
+    find: (text) => session.sandbox.findSecrets(text),
+  });
+  if (!finder.known) console.error(`[b-studio] 세션 ${session.snapshot.id}의 시크릿 선언을 확인하지 못했습니다:`, finder.reason);
+  return finder.find;
+}
+
 /** 체크포인트를 남길 때 HEAD가 있어야 할 곳(이슈 #706). 이 컴퓨터 방식에서만 기억한 체크포인트를 준다 */
 function expectedHeadFor(session: Session): string | undefined {
   return untrustedGit() ? session.git?.lastCheckpoint : undefined;
@@ -2213,7 +2237,7 @@ async function saveCheckpoint(
   const subject = session.project.spec.checkpoints.conventionalCommits ? generateCommitSubject(request, changes, summary, { requestIsAnswer }) : `요청: ${request}`;
   const checkpoint = await session.checkpoints.commit(subject, body, {
     allowEmpty: dataOnly,
-    findSecrets: (text) => session.sandbox.findSecrets(text),
+    findSecrets: await checkpointFindSecrets(session),
     trailers,
     ...(expectStaged ? { expectStaged } : {}),
     ...(expectExcluded ? { expectExcluded } : {}),
@@ -2333,7 +2357,7 @@ async function revertRunDetailed(
   const { docsCheckpoint, files, patch, backup, restoredRecords } =
     plan.kind === 'already_restored' && realigned.kind === 'restored'
       ? { docsCheckpoint: undefined, files: realigned.files, patch: realigned.patch, backup: realigned.backup, restoredRecords: [] as string[] }
-      : await discardWorkingCopy(session.checkpoints, session.project.root, (text) => session.sandbox.findSecrets(text), expectedHeadFor(session), plan.kind === 'discard' ? plan.protectDocs : false);
+      : await discardWorkingCopy(session.checkpoints, session.project.root, await checkpointFindSecrets(session), expectedHeadFor(session), plan.kind === 'discard' ? plan.protectDocs : false);
   // 변경을 버렸으므로 기억한 "바뀐 파일 수"는 틀린 값이다(이슈 #1711)
   pendingFilesCache.invalidate(session.snapshot.id);
   if (restoredRecords.length > 0) emit(session, { type: 'notice', text: verificationRestoredNotice(restoredRecords), at: new Date().toISOString() });
@@ -2413,7 +2437,7 @@ async function noticeIgnoredChanges(session: Session, since: string, text: strin
  */
 async function saveLocalEdits(session: Session): Promise<Checkpoint | undefined> {
   if (session.snapshot.workspace !== 'local') return undefined;
-  const { checkpoint, kept } = await commitLocalEdits(session.checkpoints, (text) => session.sandbox.findSecrets(text), expectedHeadFor(session), session.keptAgentChanges ?? []);
+  const { checkpoint, kept } = await commitLocalEdits(session.checkpoints, await checkpointFindSecrets(session), expectedHeadFor(session), session.keptAgentChanges ?? []);
   // 지금도 바뀌어 있는 남긴 에이전트 변경만 기억에 둔다(커밋됐거나 사람이 되돌린 파일은 뺀다)
   session.keptAgentChanges = kept.length > 0 ? kept : undefined;
   if (!checkpoint) return undefined;
@@ -2621,7 +2645,7 @@ export async function commitWorkingCopyDocs(sessionId: string, paths: readonly s
   if (bad.length > 0) throw new StudioError(400, `문서 경로가 아니어서 문서 체크포인트로 남기지 않았습니다: ${bad.join(', ')}`);
   if (paths.length === 0) return undefined;
   const checkpoint = await session.checkpoints.commitPaths(paths, message, undefined, {
-    findSecrets: (text) => session.sandbox.findSecrets(text),
+    findSecrets: await checkpointFindSecrets(session),
     trailers: [formatVerifyTrailer('docs')],
     expectedHead: expectedHeadFor(session),
   });
