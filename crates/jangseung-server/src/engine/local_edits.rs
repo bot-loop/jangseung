@@ -118,6 +118,9 @@ pub async fn save_local_edits(boot: &Arc<LiveBoot>, shared: &Shared, id: &str) -
         }
         None => drop(schedule_persist(boot, shared, id)),
     }
+    // 기준(HEAD)이 바뀌었다: desk 목록이 기억한 바뀐 파일 수를 버리고 새로 읽은 값을 기다린다(Node `rememberGit`의 첫 줄, #1895. 상한 2초, 읽지 못해도 풀린다).
+    // Node는 기억하기 앞에서 기다리지만 여기서는 맨 끝에 둔다: 이 함수는 훅 처리기의 spawn 밖(`after_close`)에서도 불려, 기다리는 사이 Future가 버려지면 뒤 단계가 빠진다
+    effects.refresh_pending().await;
     Ok(Some(checkpoint))
 }
 

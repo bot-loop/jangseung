@@ -224,11 +224,18 @@ impl Entry {
 pub struct Engine {
     live: Vec<Entry>,
     archived: Vec<Entry>,
+    /// 세션마다 기억하는 바뀐 파일 수(`pendingFilesCache`, ADR-341). 표마다(서버마다) 하나다. 작업 복사본의 기준을 바꾸는 쪽이 표만 쥐고도 기억을 버릴 수 있게 여기 둔다(#1895)
+    pending_files: std::sync::Arc<super::agents_pending::PendingFiles>,
 }
 
 impl Engine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 바뀐 파일 수의 기억(`agents_pending::of`가 꺼낸다)
+    pub fn pending_files(&self) -> &std::sync::Arc<super::agents_pending::PendingFiles> {
+        &self.pending_files
     }
 
     /// 살아 있는 세션을 넣는다. 같은 id가 이미 있으면 넣지 않고 `false`다(`createSession`의 "세션 id가 이미 쓰이고 있어" 검사)

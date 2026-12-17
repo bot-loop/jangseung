@@ -118,6 +118,10 @@ pub trait SaveEffects: Send + Sync {
     fn reconcile_terminal_git(&self) -> BoxFut<'_, Reconciled>;
     /// 저장하는 동안 접수된 위반(`state.violation`). 접수하는 쪽은 H6e다
     fn violation(&self) -> Option<String>;
+    /// `rememberGit` 앞의 `pendingFilesCache.refresh(id)`: 기준이 바뀌어 desk 목록이 기억한 바뀐 파일 수를 버리고 새로 읽은 값을 기다린다(상한 2초, 읽지 못해도 풀린다, #1895)
+    fn refresh_pending(&self) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// 저장이 통과했다
@@ -211,6 +215,9 @@ async fn after_commit(effects: &dyn SaveEffects, request: &SaveRequest<'_>, outc
         }
         return Ok(None);
     };
+    // 0. 기준(HEAD)이 바뀌었다: desk 목록이 기억한 바뀐 파일 수는 옛 기준으로 센 값이라 버리고, 새로 읽은 값이 들어온 뒤에 이어 간다(Node `rememberGit`의 첫 줄, #1711·#1895).
+    //    상한(2초)이 있고 읽지 못해도 풀린다. 이 함수는 턴 끝 태스크(`tokio::spawn`) 안에서 돈다
+    effects.refresh_pending().await;
     // 1~4. 목록 앞에 더하기·게이트 기록·Git 기억·이벤트를 한 번에(D3). HEAD·브랜치는 잠금 앞에서 읽는다
     let memory = memory_for(effects.head_state().await, &sha);
     let remembered = memory.is_some();
@@ -334,6 +341,8 @@ pub async fn landed_checkpoint(effects: &dyn SaveEffects, run_id: &str, committe
         Err(_) => return none(Landed::Unknown),
     };
     if listed.as_deref() != Some(sha.as_str()) {
+        // `rememberGit`의 앞(Node `landedCheckpoint`): 바뀐 파일 수를 새로 읽은 값을 기다린다(상한 있음)
+        effects.refresh_pending().await;
         let Some(memory) = memory_for(effects.head_state().await, &sha) else { return none(Landed::Unknown) };
         if effects.record_checkpoint(run_id, &checkpoint, &[], Some(memory)).await.is_err() {
             return none(Landed::Unknown);
@@ -466,6 +475,10 @@ impl SaveEffects for EngineSaveEffects {
         if let Some(handle) = spawn_merge_preview(self.merge.world.clone(), self.merge.replay.clone(), self.shared.clone(), self.boot.clone(), &self.id) {
             self.preview_background.lock().unwrap_or_else(PoisonError::into_inner).push(handle);
         }
+    }
+
+    fn refresh_pending(&self) -> BoxFut<'_, ()> {
+        self.reader.refresh_pending()
     }
 
     fn schedule_issue_sync(&self) {
