@@ -24,7 +24,7 @@
 `JANGSEUNG_MODE`는 **기본값**입니다. 아무것도 설정하지 않으면 지금과 한 글자도 다르지 않습니다. `JANGSEUNG_BACKENDS`에 쉼표로 백엔드를 적으면 세션을 만들 때 그중 하나를 고를 수 있습니다(예 `claude-code,codex,commandcode,opencode`). 비우면 서버 모드 하나뿐이고, **목록 밖 백엔드를 요청하면 거부**합니다(HTTP 400). `demo` 서버에서는 백엔드 선택을 끕니다.
 
 - 서버 모드(`JANGSEUNG_MODE`)는 언제나 쓸 수 있습니다(계획 기본·통합 세션의 백엔드).
-- desk의 새 요청(`Ctrl-b n`)이 규칙표로 고르는 AI도 이 목록 안에서만 고릅니다(`route: 'rules'`, 이번만 다른 AI는 `route: 'direct'`, [시작하기](getting-started.md#규칙으로-ai-골라-보내기)). 규칙표는 `JANGSEUNG_BACKEND_RULES_FILE`(기본 `~/.cache/jangseung/backend-rules.json`)에 둡니다.
+- desk의 새 요청(`Ctrl-b n`)이 규칙표로 고르는 AI도 이 목록 안에서만 고릅니다(`route: 'rules'`, 이번만 다른 AI는 `route: 'direct'`, [시작하기](getting-started.md#규칙으로-ai-골라-보내기)). 규칙표는 `JANGSEUNG_BACKEND_RULES_FILE`(기본 `~/.cache/jangseung/backend-rules.json`)에 둡니다. 파일을 쓸 수 없으면(깨진 JSON·형식 오류·허용 목록 밖 AI·읽기 오류) 규칙으로 보내는 요청은 409로 거절하고, 파일을 고치면 다시 시작하지 않아도 다시 읽습니다.
 - 세션을 만들 때 `POST /api/sessions`의 `backend`로 고릅니다. `commandcode`·`opencode` 백엔드일 때는 `modelId`가 그 CLI의 모델 id입니다(서버 모드가 아니라 이 세션의 백엔드를 봅니다).
 - **CLI 백엔드는 세션을 만들기 전에 기존 로그인 사전 확인을 합니다.** 실패하면 샌드박스를 띄우지 않고 이유를 돌려줍니다(요청마다 러너도 한 번 더 확인합니다).
 - 작업 분해(고정 계획, 서버 안에서만)의 레인마다 backend·model을 실을 수 있습니다. 한 레인의 작업은 같은 backend·model이어야 합니다(레인은 한 세션). 모델이 만든 계획(API 모드)은 backend를 쓰지 않습니다.

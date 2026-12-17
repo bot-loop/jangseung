@@ -47,6 +47,9 @@ const MAX_KEYWORDS = 20;
 const MAX_TEXT = 100;
 /** 계정 id의 꼴(lib/server/ai-accounts.ts와 같다) */
 const ACCOUNT_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const NOT_ALLOWED = '이 스튜디오가 허용하지 않는 백엔드입니다';
+/** 거절 글에 그대로 실어도 되는 백엔드 이름(정해 둔 이름뿐). 그 밖의 이름은 규칙 파일에 적힌 글이라 싣지 않는다 */
+const KNOWN_BACKENDS: readonly string[] = ['api', 'claude-code', 'codex', 'commandcode', 'opencode', 'gemini', 'demo'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -61,7 +64,7 @@ function text(value: unknown, name: string, where: string): string | undefined {
 function parseTarget(value: Record<string, unknown>, allowed: readonly string[], where: string): BackendTarget {
   const backend = text(value.backend, 'backend', where);
   if (!backend) throw new Error(`${where}: backend가 필요합니다`);
-  if (!allowed.includes(backend)) throw new Error(`${where}: 이 스튜디오가 허용하지 않는 백엔드입니다: ${backend}`);
+  if (!allowed.includes(backend)) throw new Error(`${where}: ${NOT_ALLOWED}: ${backend}`);
   const model = text(value.model, 'model', where);
   const accountId = text(value.accountId, 'accountId', where);
   if (accountId !== undefined && !ACCOUNT_ID.test(accountId)) throw new Error(`${where}: accountId는 계정 목록의 id여야 합니다`);
@@ -109,6 +112,29 @@ export function parseBackendRules(value: unknown, allowed: readonly string[]): B
   if (value.fallback === undefined || value.fallback === null) return { rules };
   if (!isRecord(value.fallback)) throw new Error('기본값: 객체여야 합니다');
   return { rules, fallback: parseTarget(value.fallback, allowed, '기본값') };
+}
+
+/** 저장한 규칙을 쓸 수 없는 까닭(#1866): 파일을 읽지 못함, JSON이 아님, 형식 검사(`parseBackendRules`)가 던진 글 */
+export type RulesProblem = { kind: 'read' } | { kind: 'json' } | { kind: 'format'; message: string };
+
+/**
+ * 규칙으로 고르는 요청을 거절하는 글(#1866). 사람이 고칠 수 있게 무엇이 틀렸는지 싣되 서버 경로·파일 내용은 싣지 않는다:
+ * 읽기 오류의 글(경로가 든다)과 JSON.parse의 글(파일 조각이 든다)은 정해 둔 글로 바꾸고, 형식 검사의 글 가운데 파일에서 온 값이 드는 것은
+ * "허용하지 않는 백엔드"의 이름뿐이라 정해 둔 이름이 아니면 뺀다. Rust 엔진(`jangseung_guard::backend_rules::refusal`)도 같은 글을 낸다(벡터로 묶었다)
+ */
+export function rulesRefusal(problem: RulesProblem): string {
+  return `저장한 규칙을 쓸 수 없어 요청을 보내지 않았습니다. ${rulesProblemText(problem)}. 규칙을 고쳐 저장한 뒤 다시 보내세요`;
+}
+
+function rulesProblemText(problem: RulesProblem): string {
+  if (problem.kind === 'read') return '규칙 파일을 읽지 못했습니다';
+  if (problem.kind === 'json') return '규칙 파일이 JSON이 아닙니다';
+  const marker = `: ${NOT_ALLOWED}: `;
+  const at = problem.message.indexOf(marker);
+  if (at < 0) return problem.message;
+  const place = problem.message.slice(0, at);
+  const backend = problem.message.slice(at + marker.length);
+  return KNOWN_BACKENDS.includes(backend) ? `${place}: ${NOT_ALLOWED}: ${backend}` : `${place}: ${NOT_ALLOWED}(알 수 없는 백엔드 이름)`;
 }
 
 function matches(when: RuleWhen, input: { request: string; intent: RuleIntent; kind: TaskKind }): boolean {
