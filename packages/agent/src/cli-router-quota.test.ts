@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUTO_TIERS, routeCliTier, routeCliTierWithQuota, type QuotaInput } from './cli-router';
+import { AUTO_TIERS, estimateFiveHourBurn, QUOTA_SAMPLE_LIMIT, routeCliTier, routeCliTierWithQuota, type QuotaInput, type QuotaSample } from './cli-router';
 
 /**
  * 구독 한도를 보는 자동 모델 고르기(#1842). 한도 값과 지금 시각을 인자로 넘겨 순수하게 시험한다(사용량 API·실제 모델을 부르지 않는다).
@@ -243,5 +243,100 @@ describe('routeCliTierWithQuota — 첫 요청이 없을 때(터미널을 요청
 
   it('규칙표(routeCliTier)는 지금처럼 빈 요청을 거절한다', () => {
     expect(() => routeCliTier({ prompt: '', intent: 'build' })).toThrow();
+  });
+});
+
+describe('routeCliTierWithQuota — 최근 소모 속도로 본 5시간 창 바닥 예상(#1864)', () => {
+  const MIN = 60_000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  /** 5시간 창은 마지막 표본 그대로(초기화는 resetIn분 뒤), 주간은 사용 20%·남은 시간 절반. 표본은 [몇 분 전, 사용률] */
+  function burnQuota(resetIn: number, samples: Array<[number, number]>): QuotaInput {
+    const resetsAt = iso(NOW + resetIn * MIN);
+    const list: QuotaSample[] = samples.map(([ago, usedPercent]) => ({ at: iso(NOW - ago * MIN), usedPercent, resetsAt }));
+    const last = samples.at(-1) ?? [1, 20];
+    return { windows: [{ kind: 'five_hour', usedPercent: last[1], resetsAt }, win('weekly', 20, 0.5)], fetchedAt: iso(NOW - last[0] * MIN), fiveHourSamples: list };
+  }
+
+  it('초기화보다 10분 넘게 일찍 바닥나면 한 단계 내리고, 이유에 시간당 속도와 바닥까지 남은 시간을 적는다', () => {
+    const decision = routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, burnQuota(120, [[41, 30], [21, 40], [1, 50]]), NOW);
+    expect(decision.quota.burn).toEqual({ state: 'before_reset', ratePerHour: 30, exhaustsAtMs: NOW + 99 * MIN, resetsAtMs: NOW + 120 * MIN });
+    expect(decision.tier).toBe('sonnet');
+    expect(decision.adjustment).toBe('down');
+    expect(decision.quota.pressure).toBe(true);
+    expect(decision.reason).toContain('5시간 소모 시간당 30%·이 속도면 1시간 39분 뒤 바닥(초기화 21분 전)');
+  });
+
+  it('정확히 10분 전이면 압박이 아니다(경계 제외)', () => {
+    expect(routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, burnQuota(109, [[41, 30], [1, 50]]), NOW)).toMatchObject({ tier: 'opus', quota: { burn: { state: 'near_reset' } } });
+    expect(routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, burnQuota(110, [[41, 30], [1, 50]]), NOW)).toMatchObject({ tier: 'sonnet', quota: { burn: { state: 'before_reset' } } });
+  });
+
+  it('여유가 넉넉해도 바닥 예상이 압박이면 fable로 올리지 않는다', () => {
+    const decision = routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, burnQuota(150, [[16, 5], [1, 20]]), NOW);
+    expect(decision.quota.windows.map((window) => window.margin)).toEqual([0.3, 0.3]);
+    expect(decision.tier).toBe('sonnet');
+    expect(decision.reason).toContain('최근 소모 속도면 5시간 한도가 초기화보다 먼저 바닥나');
+  });
+
+  it('지금의 압박(85% 이상)과 겹쳐도 한 번만 내린다(fable → opus)', () => {
+    const decision = routeCliTierWithQuota({ prompt: RISKY, intent: 'build', stickyTier: 'fable' }, burnQuota(120, [[21, 80], [1, 88]]), NOW);
+    expect(decision.quota.burn?.state).toBe('before_reset');
+    expect(decision.tier).toBe('opus');
+  });
+
+  it('"바닥나지 않음"은 지금의 내리기를 풀지 않는다', () => {
+    const decision = routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, burnQuota(120, [[41, 86], [1, 86]]), NOW);
+    expect(decision.quota.burn).toMatchObject({ state: 'not_exhausting', ratePerHour: 0 });
+    expect(decision.tier).toBe('sonnet');
+  });
+
+  it('표본이 하나뿐·간격이 15분 미만·읽지 못하는 시각이면 모름이다', () => {
+    expect(routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, burnQuota(120, [[1, 50]]), NOW).quota.burn?.state).toBe('unknown');
+    expect(routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, burnQuota(120, [[15, 30], [1, 50]]), NOW).quota.burn?.state).toBe('unknown');
+    const broken = burnQuota(120, [[41, 30], [1, 50]]);
+    const samples = [{ ...broken.fiveHourSamples![0]!, at: '어제' }, broken.fiveHourSamples![1]!];
+    expect(routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, { ...broken, fiveHourSamples: samples }, NOW).quota.burn).toMatchObject({ state: 'unknown', unknownReason: '표본 값이 틀렸습니다' });
+  });
+
+  it('표본은 마지막 24개만 읽는다(앞쪽의 틀린 표본은 잘려 나간다)', () => {
+    expect(QUOTA_SAMPLE_LIMIT).toBe(24);
+    const good = burnQuota(120, Array.from({ length: 24 }, (_, index): [number, number] => [47 - 2 * index, 30 + index]));
+    const bad: QuotaSample[] = Array.from({ length: 6 }, (_, index) => ({ at: iso(NOW - (300 - index) * MIN), usedPercent: 200, resetsAt: iso(NOW + 120 * MIN) }));
+    const decision = routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, { ...good, fiveHourSamples: [...bad, ...good.fiveHourSamples!] }, NOW);
+    expect(decision.quota.burn?.state).toBe('before_reset');
+  });
+
+  it('예상이 모름이면 단계·이유·나머지 결과가 표본 없이 고른 것과 글자까지 같다', () => {
+    const cases: Array<[string, Parameters<typeof routeCliTierWithQuota>[0], QuotaInput]> = [
+      ['올리기 경계', { prompt: RISKY, intent: 'build' }, quota(win('five_hour', 35, 0.5), win('weekly', 35, 0.5))],
+      ['내리기', { prompt: RISKY, intent: 'build' }, quota(win('five_hour', 20, 0.5), win('weekly', 60.01, 0.5))],
+      ['fable 기억과 90%', { prompt: RISKY, intent: 'build', stickyTier: 'fable' }, quota(win('five_hour', 90, 0.05), win('weekly', 20, 0.5))],
+      ['95%', { prompt: RISKY, intent: 'build', stickyTier: 'fable' }, quota(win('five_hour', 95, 0.05), win('weekly', 20, 0.5))],
+      ['stickiness', { prompt: SIMPLE, intent: 'build', stickyTier: 'opus' }, quota(win('five_hour', 50, 0.5), win('weekly', 50, 0.5))],
+      ['질문', { prompt: ASK, intent: 'ask' }, ROOMY()],
+      ['빈 요청', { prompt: '', intent: 'build' }, ROOMY()],
+      ['초기화 지난 창', { prompt: RISKY, intent: 'build' }, quota(win('five_hour', 96, 0), win('weekly', 20, 0.5))],
+      ['30분 넘음', { prompt: RISKY, intent: 'build' }, quota(win('five_hour', 20, 0.5), win('weekly', 20, 0.5), NOW - 30 * 60_000 - 1)],
+    ];
+    for (const [name, request, plain] of cases) {
+      const before = routeCliTierWithQuota(request, plain, NOW);
+      expect(before.quota.burn, name).toBeUndefined();
+      const five = plain.windows.find((window) => window.kind === 'five_hour')!;
+      const one: QuotaSample[] = [{ at: plain.fetchedAt!, usedPercent: five.usedPercent, resetsAt: five.resetsAt! }];
+      for (const samples of [one, []]) {
+        const { quota: withQuota, ...rest } = routeCliTierWithQuota(request, { ...plain, fiveHourSamples: samples }, NOW);
+        const { burn, ...quotaRest } = withQuota;
+        expect(burn?.state, name).toBe('unknown');
+        expect(JSON.stringify({ ...rest, quota: quotaRest }), name).toBe(JSON.stringify(before));
+      }
+    }
+  });
+
+  it('사용량 카드의 예상(estimateFiveHourBurn)은 고르기 결과의 quota.burn과 같다', () => {
+    for (const input of [burnQuota(120, [[41, 30], [21, 40], [1, 50]]), burnQuota(109, [[41, 30], [1, 50]]), burnQuota(99, [[41, 30], [1, 50]]), burnQuota(120, [[41, 50], [1, 50]]), burnQuota(120, [[1, 50]])]) {
+      expect(estimateFiveHourBurn(input, NOW)).toEqual(routeCliTierWithQuota({ prompt: RISKY, intent: 'build' }, input, NOW).quota.burn);
+    }
+    expect(estimateFiveHourBurn({ ...ROOMY() }, NOW).state).toBe('unknown');
   });
 });
