@@ -1439,7 +1439,9 @@ impl Repo {
     }
 
     /// 마지막 체크포인트 이후의 변경을 버린다(옛 `discard`)
-    async fn discard(&mut self) -> Res<Value> {
+    /// 작업 복사본의 변경을 백업한 뒤 버린다. `redact`가 참이면 돌려주는 패치를 자르기 **전에** `redact` 훅으로 가린다(#1879, `patch`와 같다).
+    /// Rust 엔진의 닫기 되돌리기는 시크릿 값을 쥐지 않아 `redact` 없이 부른다
+    async fn discard(&mut self, redact: bool) -> Res<Value> {
         let files = self.pending_files().await?;
         let head = self.head_sha().await?;
         let excluded = self.excluded_diff(&head).await?;
@@ -1452,6 +1454,10 @@ impl Repo {
             self.git(cat(vec![g!["add", "-A"], scope.clone()])).await?;
             let relative = self.relative().await;
             patch = self.git(cat(vec![g!["diff", "--cached", "--no-color"], relative, g!["HEAD"]])).await?;
+            if redact {
+                let answer = self.hook(json!({ "op": "redact", "text": patch })).await?;
+                patch = answer.get("text").and_then(Value::as_str).ok_or(Fail::Hook)?.to_owned();
+            }
         }
         let backup = self.backup_changes(&files, &excluded, "HEAD").await?;
         if !files.is_empty() {
@@ -1870,7 +1876,7 @@ pub(crate) async fn dispatch(repo: &mut Repo, op: &str, input: &Value) -> Option
         "init" => repo.init(&text(input, "message")).await,
         "commit" => repo.commit(input).await,
         "commitPaths" => repo.commit_paths(input).await,
-        "discard" => repo.discard().await,
+        "discard" => repo.discard(input.get("redact").and_then(Value::as_bool) == Some(true)).await,
         "restore" => repo.restore(&text(input, "sha")).await,
         "assertNoNestedRepos" => repo.assert_no_nested_repos().await.map(|()| Value::Null),
         "findNestedGitRepos" => find_nested_git_repos(repo, input).await,
@@ -2212,7 +2218,7 @@ mod tests {
             let commit_error = failure_text(bad.commit(&json!({ "message": "커밋", "expectExcluded": [] })).await);
             assert_decoys(&name, "commit", base.path(), &project, &before_git, &before_hosts);
 
-            let discard_error = failure_text(bad.discard().await);
+            let discard_error = failure_text(bad.discard(false).await);
             assert_decoys(&name, "discard", base.path(), &project, &before_git, &before_hosts);
 
             let restore_error = failure_text(bad.restore(&start).await);
@@ -2288,7 +2294,7 @@ mod tests {
         // 지금 자리가 파일로 바뀌어도 되돌리면 스냅샷의 링크를 다시 만든다
         std::fs::remove_file(project.join("studio.yaml")).unwrap();
         std::fs::write(project.join("studio.yaml"), "changed\n").unwrap();
-        store.discard().await.expect("링크로 되돌린다");
+        store.discard(false).await.expect("링크로 되돌린다");
         assert_eq!(std::fs::read_link(project.join("studio.yaml")).unwrap(), std::path::Path::new("spec/real.yaml"));
         assert_eq!(std::fs::read_to_string(project.join("spec/real.yaml")).unwrap(), "inside\n");
 
@@ -2329,7 +2335,7 @@ mod tests {
         // 링크 대상을 바꾸고 discard: 백업에는 대상 글자만, 바깥 파일은 그대로
         std::fs::remove_file(project.join("studio.yaml")).unwrap();
         std::os::unix::fs::symlink(&two, project.join("studio.yaml")).unwrap();
-        store.discard().await.expect("바깥 링크를 되돌린다");
+        store.discard(false).await.expect("바깥 링크를 되돌린다");
         assert_eq!(std::fs::read_link(project.join("studio.yaml")).unwrap(), one);
         assert_eq!(std::fs::read_to_string(&two).unwrap(), "outside-two\n");
         assert!(!tree_has_bytes(&project.join(".git/b-studio"), b"outside-two\n"), "바깥 내용이 백업에 들어갔다");
@@ -2363,7 +2369,7 @@ mod tests {
 
         std::fs::remove_file(project.join("studio.yaml")).unwrap();
         std::os::unix::fs::symlink(&leak, project.join("studio.yaml")).unwrap();
-        store.discard().await.expect("파일로 되돌린다");
+        store.discard(false).await.expect("파일로 되돌린다");
         assert_eq!(std::fs::read_to_string(&leak).unwrap(), "outside\n");
         let info = std::fs::symlink_metadata(project.join("studio.yaml")).unwrap();
         assert!(info.is_file() && !info.file_type().is_symlink());

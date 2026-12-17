@@ -93,6 +93,11 @@ export interface VerifyOptions {
   start?: StartOptions;
   /** 바뀐 파일과 무관하게 함께 다시 띄울 서비스(#765, 게이트가 검사 전에 모르는 프로세스를 찾은 서비스) */
   alsoRestart?: readonly string[];
+  /**
+   * 바뀐 파일의 시크릿 누출 검사가 쓸 찾기(#1879). 없으면 `sandbox.findSecrets`(샌드박스를 만들 때의 선언)다.
+   * 세션은 그 시점의 선언(만들 때 ∪ 작업 복사본 ∪ 마지막 체크포인트)으로 찾는 함수를 넘긴다. 확인하지 못했으면 던지는 함수를 넘겨 검증이 끝나지 않게 한다
+   */
+  findSecrets?: (text: string) => string[];
 }
 
 /**
@@ -115,13 +120,13 @@ export async function verifyChanges(options: VerifyOptions): Promise<Verificatio
  * 재시작이 다시 읽은 선언을 든 처리기(`declared`)는 부를 때마다 새로 만든다(옛 코드가 `verifyChanges`를 부를 때마다 새로 만들던 것과 같다)
  */
 export function verifyChangesSetup(options: VerifyOptions): { input: Record<string, unknown>; handlers: Record<string, HookHandler> } {
-  const { sandbox, project, changedFiles, baselines, allowBreaking, fetcher = fetchContract, start, alsoRestart } = options;
+  const { sandbox, project, changedFiles, baselines, allowBreaking, fetcher = fetchContract, start, alsoRestart, findSecrets = (text: string) => sandbox.findSecrets(text) } = options;
   const restart = restartHooks(sandbox, project, changedFiles, start);
   return {
     input: { ...verifyInput(sandbox, project, changedFiles), ...(alsoRestart ? { alsoRestart } : {}), allowBreaking },
     handlers: {
       ...restart.handlers,
-      ...secretHandlers(sandbox),
+      ...secretHandlers(findSecrets),
       contract: ({ service }) =>
         attempt(async () => {
           const spec = project.managed.find(([name]) => name === service)?.[1];
@@ -156,7 +161,7 @@ export function platformFailureOf(sync: VerificationReport['sync'], restarted: r
  * 파일을 읽는 순서는 Rust(verify_io.rs)가 하고, 값이 들어 있는지는 `sandbox.findSecrets`(콜백)가 본다
  */
 export async function findSecretLeaks(sandbox: Sandbox, root: string, files: readonly string[]): Promise<SecretLeak[]> {
-  return runVerify<SecretLeak[]>('findSecretLeaks', { root, files, offServices: null, managed: [], specFile: SPEC_FILE, composeChanged: false, hasEnsureInfra: false }, secretHandlers(sandbox));
+  return runVerify<SecretLeak[]>('findSecretLeaks', { root, files, offServices: null, managed: [], specFile: SPEC_FILE, composeChanged: false, hasEnsureInfra: false }, secretHandlers((text) => sandbox.findSecrets(text)));
 }
 
 export interface RestartReport {
@@ -272,9 +277,9 @@ function verifyInput(sandbox: Sandbox, project: LoadedProject, files: readonly s
   };
 }
 
-function secretHandlers(sandbox: Sandbox): Record<string, HookHandler> {
+function secretHandlers(findSecrets: (text: string) => string[]): Record<string, HookHandler> {
   // `findSecrets`가 던지면 옛 코드도 그대로 던졌다(Promise.all이 거절한다) — 던지게 둔다(runVerify가 fatal로 바꾼다)
-  return { findSecrets: ({ content }) => ({ ok: true, secrets: sandbox.findSecrets(String(content)) }) };
+  return { findSecrets: ({ content }) => ({ ok: true, secrets: findSecrets(String(content)) }) };
 }
 
 function restartHooks(sandbox: Sandbox, project: LoadedProject, files: readonly string[], start?: StartOptions): { handlers: Record<string, HookHandler> } {

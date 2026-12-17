@@ -73,9 +73,10 @@ export function parseDotenv(text: string): Record<string, string> {
 export class Redactor {
   readonly #native: NativeRedactor;
 
-  constructor(secrets: Record<string, string>) {
+  /** `secrets`는 이름 → 값, 또는 (이름, 값) 목록이다. 목록이면 같은 이름에 값이 여럿일 수 있다(세션 중에 더한 값, `Sandbox.addSecrets`) */
+  constructor(secrets: Record<string, string> | ReadonlyArray<readonly [string, string]>) {
     // 같은 길이의 값끼리는 넘긴 순서를 지킨다. JS 객체의 순서(Object.entries)를 그대로 넘긴다
-    const entries = Object.entries(secrets);
+    const entries = Array.isArray(secrets) ? (secrets as ReadonlyArray<readonly [string, string]>) : Object.entries(secrets);
     this.#native = new native.NativeRedactor(
       entries.map(([name]) => name),
       entries.map(([, value]) => value),
@@ -86,8 +87,8 @@ export class Redactor {
     return this.#native.redact(text);
   }
 
-  /** 텍스트에 값이 들어 있는 시크릿 이름 */
+  /** 텍스트에 값이 들어 있는 시크릿 이름(같은 이름은 한 번만) */
   find(text: string): string[] {
-    return this.#native.find(text);
+    return [...new Set(this.#native.find(text))];
   }
 }
