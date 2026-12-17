@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        보안 취약점은 여기에 올리지 말고 [SECURITY.md](https://github.com/dj258255/b-studio/blob/main/SECURITY.md)의 비공개 절차를 따릅니다.
+        보안 취약점은 여기에 올리지 말고 [SECURITY.md](https://github.com/dj258255/jangseung/blob/main/SECURITY.md)의 비공개 절차를 따릅니다.
         로그에서 토큰·개인정보·내부 주소를 지우고 붙입니다.
   - type: textarea
     id: observed

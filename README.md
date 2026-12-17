@@ -1,6 +1,6 @@
 # jangseung
 
-[![CI](https://github.com/dj258255/b-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/dj258255/b-studio/actions/workflows/ci.yml)
+[![CI](https://github.com/dj258255/jangseung/actions/workflows/ci.yml/badge.svg)](https://github.com/dj258255/jangseung/actions/workflows/ci.yml)
 
 > 에이전트의 완료 선언을 믿지 않는 멀티에이전트 개발 런타임. 후보마다 독립 Git 작업 공간과 샌드박스에서 실행하고 재시작·API 계약·화면·테스트로 검증한 변경만 체크포인트로 남깁니다.
 
@@ -130,8 +130,8 @@ jangseung update      # 새 판으로 올리기(brew upgrade --cask dj258255/jan
 준비물은 Node.js 22 이상, pnpm 10.29.3, Rust 툴체인(cargo, [rustup](https://rustup.rs)), Docker Desktop 또는 Colima입니다. `pnpm install`이 막는 검사 판정의 Rust 모듈을 함께 빌드하고, `pnpm studio`는 뜨기 전에 공개 포트를 여는 Rust 앞단(`cargo build --release -p jangseung-server`, 미리 빌드하려면 `pnpm build:server`)을 빌드합니다. 에이전트를 실행하려면 `ANTHROPIC_API_KEY` 또는 로그인된 Claude Code CLI가 필요합니다.
 
 ```bash
-git clone https://github.com/dj258255/b-studio.git
-cd b-studio
+git clone https://github.com/dj258255/jangseung.git
+cd jangseung
 corepack enable
 pnpm install
 pnpm studio up examples/orders
