@@ -378,6 +378,8 @@ interface NativeGuard {
   terminalHostFallbackCommand(dir: string, kind: string): string;
   /** 관문의 훅 답 꼴(JSON 글자). `kind`: `none`·`message`·`block`·`session_start`·`prompt_note`·`pre_tool_deny` */
   terminalHookResponse(kind: string, text?: string | null): string;
+  /** 훅 입력(JSON 글)이 로컬 토큰 파일을 가리키면 막는 글(#1850). Rust 관문과 같은 판정이다 */
+  terminalLocalTokenDeny(hookInputJson: string, home?: string | null, configured?: string | null): string | null | undefined;
   /** 관문 폴더 자리를 준비하고 링크를 푼 진짜 경로를 돌려준다 */
   terminalPrepareHostGateway(root: string, sandboxId: string): Promise<string>;
   /** 관문 폴더에 기대하는 파일을 쓴다(내용이 같으면 그대로 두고 권한만 다시 조인다) */
@@ -500,6 +502,7 @@ interface NativeGuard {
   validateModelProfiles(inputJson: string, urlFactsJson: string): string;
   routeCliTier(prompt: string, intent: string, stickyTier?: string | null): string;
   routeCliTierWithQuota(prompt: string, intent: string, stickyTier: string | null | undefined, quotaJson: string | null | undefined, nowMs: number): string;
+  estimateFiveHourBurn(quotaJson: string, nowMs: number): string;
   // ── agent: coordination·escalation(3단계 3i). 객체는 JSON 문자열(encodeNative·decodeNative). 선언한 모양이 어긋난 입력은 던진다
   coordNormalizeMessage(text: string): string;
   coordSignatureKey(signatureJson: string): string;

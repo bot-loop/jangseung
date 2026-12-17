@@ -268,8 +268,10 @@ describe('모델 "자동" 세션은 CLI에 auto를 넘기지 않고 띄울 때 �
     const key = Symbol.for('b-studio.usage-limits');
     const savedLimits = holder[key];
     let current: AccountLimits | undefined;
+    let samples: Array<{ at: string; usedPercent: number; resetsAt: string }> = [];
     const asked: unknown[] = [];
-    // 사용량 API를 부르지 않는 가짜: 캐시된 값만 돌려주고, read가 불리면 실패로 남긴다
+    const samplesAsked: unknown[] = [];
+    // 사용량 API를 부르지 않는 가짜: 캐시된 값과 표본만 돌려주고, read가 불리면 실패로 남긴다
     holder[key] = {
       read: async () => {
         throw new Error('띄울 때 사용량 API를 새로 부르면 안 됩니다');
@@ -277,6 +279,10 @@ describe('모델 "자동" 세션은 CLI에 auto를 넘기지 않고 띄울 때 �
       cached: (account: unknown) => {
         asked.push(account);
         return current;
+      },
+      fiveHourSamples: (account: unknown) => {
+        samplesAsked.push(account);
+        return samples;
       },
     };
     try {
@@ -304,6 +310,17 @@ describe('모델 "자동" 세션은 CLI에 auto를 넘기지 않고 띄울 때 �
       // 압박이면 한 단계 내린다
       current = limits(20, 88);
       expect((await target.resolveModel!(undefined)).model).toBe('opus');
+      // 여유는 넉넉해도 최근 소모 속도면 초기화보다 일찍 바닥나면 한 단계 내린다(#1864): 15분에 15% → 80분 뒤 바닥, 초기화는 150분 뒤
+      current = limits(20, 20);
+      const five = current.windows[0]!;
+      samples = [
+        { at: new Date(Date.parse(current.fetchedAt!) - 15 * 60_000).toISOString(), usedPercent: 5, resetsAt: five.resetsAt! },
+        { at: current.fetchedAt!, usedPercent: 20, resetsAt: five.resetsAt! },
+      ];
+      expect((await target.resolveModel!(undefined)).model).toBe('opus');
+      expect(samplesAsked.at(-1)).toMatchObject({ id: 'claude-code', backend: 'claude-code' });
+      samples = [];
+      expect((await target.resolveModel!(undefined)).model).toBe('fable');
       // 같은 세션의 다른 CLI 호출(탐색 QA)도 auto를 넘기지 않는다. 이 경로는 한도를 보지 않으므로(모름) 앞서 고른 fable을 이어 쓰지 않고 규칙표 단계(sonnet)다
       const explore = exploreQaBackendFor(id).backend;
       expect(explore).toMatchObject({ kind: 'claude-code', model: 'sonnet' });

@@ -16,7 +16,7 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AGENT_HOOK_SCRIPT } from '../../../../packages/sandbox/src/index';
-import { FAILED_PRE_TOOL_DENY, FAILED_PROMPT_BLOCK, terminalHookRoutes, UNREADABLE_PRE_TOOL_DENY, UNREADABLE_PROMPT_BLOCK, type TerminalGatewayHandlers } from '../../../../apps/studio/lib/server/terminal-gateway';
+import { FAILED_PRE_TOOL_DENY, FAILED_PROMPT_BLOCK, terminalHookRoutes, UNREADABLE_PRE_TOOL_DENY, UNREADABLE_PROMPT_BLOCK, UNREADABLE_READ_DENY, type TerminalGatewayHandlers } from '../../../../apps/studio/lib/server/terminal-gateway';
 
 const DIR = import.meta.dirname;
 const OUT = process.env.VECTOR_OUT ?? path.join(DIR, 'terminal-gateway-vectors.json');
@@ -106,7 +106,7 @@ const handlerSets: Record<string, HandlerConfig> = {
 };
 
 const KINDS = ['object', 'empty', 'not_object', 'invalid'] as const;
-const ROUTES = ['/ping', '/session-start', '/prompt', '/pre-tool', '/stop', '/notification', '/session-end', '/stop-failure', '/activity', '/statusline', '/v1/logs', '/startup-check'] as const;
+const ROUTES = ['/ping', '/session-start', '/prompt', '/pre-tool', '/read-guard', '/stop', '/notification', '/session-end', '/stop-failure', '/activity', '/statusline', '/v1/logs', '/startup-check'] as const;
 
 function unwrap<T>(value: Ret<T>): Promise<T> {
   return 'throw' in value ? Promise.reject(new Error(value.throw)) : Promise.resolve(value.ret);
@@ -179,7 +179,7 @@ writeFileSync(
     {
       generatedBy: 'gen-terminal-gateway-vectors.ts',
       missingMessage: MISSING,
-      constants: { FAILED_PRE_TOOL_DENY, FAILED_PROMPT_BLOCK, UNREADABLE_PRE_TOOL_DENY, UNREADABLE_PROMPT_BLOCK },
+      constants: { FAILED_PRE_TOOL_DENY, FAILED_PROMPT_BLOCK, UNREADABLE_PRE_TOOL_DENY, UNREADABLE_PROMPT_BLOCK, UNREADABLE_READ_DENY },
       routeNames: Object.keys(terminalHookRoutes(toHandlers(handlerSets.empty, []))),
       handlerSets,
       cases,

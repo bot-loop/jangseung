@@ -310,6 +310,22 @@ export interface DeskAccountLimits {
   /** 읽지 못한 까닭 */
   error?: string;
   recommended?: boolean;
+  /** 최근 소모 속도로 본 5시간 창 바닥 예상(#1864). 모델 자동 고르기와 같은 계산이다. Claude 계정만, 옛 서버는 주지 않는다 */
+  fiveHourBurn?: DeskFiveHourBurn;
+}
+
+/**
+ * 5시간 창 바닥 예상: unknown 모름 · not_exhausting 바닥나지 않음 · after_reset 초기화 뒤에 바닥 · near_reset 초기화 전 10분 안쪽에 바닥 ·
+ * before_reset 초기화보다 10분 넘게 일찍 바닥(모델 자동 고르기가 한 단계 내린다)
+ */
+export interface DeskFiveHourBurn {
+  state: 'unknown' | 'not_exhausting' | 'after_reset' | 'near_reset' | 'before_reset';
+  unknownReason?: string;
+  /** 시간당 사용률(%) */
+  ratePerHour?: number;
+  /** 이 속도면 바닥나는 시각(ISO) */
+  exhaustsAt?: string;
+  resetsAt?: string;
 }
 
 /** 한 기간 동안 CLI·모델 하나가 쓴 양(GET /api/usage/spend, #925) */

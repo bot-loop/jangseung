@@ -2,6 +2,7 @@
  * 사용량 화면(#889, #936): 맨 위에 제목과 요약 한 줄(CLI마다 읽은 계정 수, 주간 평균, 기준 시각)과 오늘·7일 합계,
  * 그 아래 계정마다 한 줄인 표(이름·CLI·요금제·5시간·주간·다시 차는 때·상태)를 두어 계정끼리 한눈에 견준다.
  * 고른 계정 하나만 표 아래에 그림 카드로 자세히 보인다(막대, 다시 차는 시각, 바닥나는 때 추정, 그 CLI의 오늘·7일).
+ * Claude 계정의 5시간 창 바닥 추정은 서버가 최근 소모 속도로 셈해 준 값(모델 자동 고르기와 같은 계산, #1864)이다
  * 세션 카드(스페이스 화면)의 사용량 막대도 여기서 잇는다: 세션의 계정, 없으면 그 CLI의 기본 계정(id가 CLI 이름)이다
  */
 import { ART_NARROW, artSize, resetText } from './cards';
@@ -12,7 +13,7 @@ import { fit, fitAnsi, stringWidth, stripAnsi, type Rect } from './screen';
 import { backendLabel, compactTokens } from './sidebar';
 import { defaultSprite, frameAt, spriteLines, type Sprite } from './sprite';
 import { bg, BOLD, DEFAULT_THEME, fg, RESET, type ColorToken, type Theme } from './theme';
-import type { DeskAccountLimits, DeskItem, DeskLimits, DeskLimitWindow, DeskSpend, DeskSpendRow, DeskSpendTotals } from './types';
+import type { DeskAccountLimits, DeskFiveHourBurn, DeskItem, DeskLimits, DeskLimitWindow, DeskSpend, DeskSpendRow, DeskSpendTotals } from './types';
 import { badge, bar, box, spread, wrapWords } from './widgets';
 
 /** 카드 폭의 상한(넓은 화면에서 막대가 너무 길어지지 않게) */
@@ -157,9 +158,41 @@ export function exhaustAt(window: Window, now: number): number | undefined {
   return at < reset ? at : undefined;
 }
 
-function projectionText(window: Window, now: number): string | undefined {
+/** 창 아래에 붙이는 바닥 추정 한 줄과 그 색 */
+interface Projection {
+  text: string;
+  color: ColorToken;
+}
+
+function projectionText(window: Window, now: number): Projection | undefined {
   const at = exhaustAt(window, now);
-  return at === undefined ? undefined : `이 속도면 ${whenText(at, now)}에 다 씀(추정)`;
+  return at === undefined ? undefined : { text: `이 속도면 ${whenText(at, now)}에 다 씀(추정)`, color: 'yellow' };
+}
+
+/** 시각을 "HH:MM"으로. 시간대를 주지 않으면 이 기계의 시간대다 */
+function clockText(at: number, timeZone: string | undefined): string {
+  const parts = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(timeZone ? { timeZone } : {}) }).formatToParts(new Date(at));
+  return `${parts.find((part) => part.type === 'hour')?.value ?? '??'}:${parts.find((part) => part.type === 'minute')?.value ?? '??'}`;
+}
+
+/**
+ * 서버가 준 5시간 창 바닥 예상(#1864, 모델 자동 고르기와 같은 계산)의 한 줄. 초기화 전에 바닥날 때만 보인다:
+ * 초기화보다 10분 넘게 이르면(고르기가 한 단계 내리는 때) 빨강, 10분 안쪽이면 노랑. 모름·바닥나지 않음·초기화 뒤에 바닥은 없다
+ */
+export function burnProjection(burn: DeskFiveHourBurn, now: number, timeZone?: string): Projection | undefined {
+  if (burn.state !== 'before_reset' && burn.state !== 'near_reset') return undefined;
+  const at = burn.exhaustsAt ? Date.parse(burn.exhaustsAt) : NaN;
+  if (!Number.isFinite(at) || at <= now) return undefined;
+  return { text: `이 속도면 ${clockText(at, timeZone)}에 바닥`, color: burn.state === 'before_reset' ? 'red' : 'yellow' };
+}
+
+/**
+ * 창의 바닥 추정. 서버가 5시간 창 예상(`fiveHourBurn`)을 주면 5시간 창은 그것만 쓴다 — 창 평균 속도의 추정을 섞으면 같은 창을 고르기와 다르게 읽는다.
+ * 예상을 주지 않는 계정(Codex·옛 서버)과 주간 창은 지금처럼 창 평균 속도로 추정한다
+ */
+function projectionOf(account: DeskAccountLimits, window: Window, now: number, timeZone: string | undefined): Projection | undefined {
+  if (window.kind === 'five_hour' && account.fiveHourBurn !== undefined) return burnProjection(account.fiveHourBurn, now, timeZone);
+  return projectionText(window, now);
 }
 
 /** 80%를 넘었고 아직 다 쓰지 않은 창의 경고 칩 */
@@ -170,7 +203,7 @@ function warnChip(window: Window, theme: Theme): { text: string; width: number }
 }
 
 /** 창 하나의 줄들: 이름과 %(오른쪽 맞춤), 막대, 다시 차는 때, 그리고 바닥날 것 같으면 그 추정 */
-function windowBlock(window: Window, width: number, theme: Theme, now: number): string[] {
+function windowBlock(window: Window, projection: Projection | undefined, width: number, theme: Theme, now: number): string[] {
   const muted = fg(theme, 'muted');
   const label = WINDOW_LABEL[window.kind as 'five_hour' | 'weekly'] ?? `${window.minutes ?? '?'}분`;
   const percent = `${Math.round(Math.max(0, Math.min(100, window.usedPercent)))}%`;
@@ -178,13 +211,12 @@ function windowBlock(window: Window, width: number, theme: Theme, now: number): 
   const left = `${muted}${label}${RESET}${chip && stringWidth(label) + chip.width + percent.length + 2 <= width ? ` ${chip.text}` : ''}`;
   const head = spread(left, `${BOLD}${fg(theme, 'text')}${percent}${RESET}`, width, percent.length);
   const lines = [head, bar(window.usedPercent, width, theme), fitAnsi(`${muted}${resetLine(window.resetsAt, now)}${RESET}`, width)];
-  const projection = projectionText(window, now);
-  if (projection) lines.push(fitAnsi(`${fg(theme, 'yellow')}${projection}${RESET}`, width));
+  if (projection) lines.push(fitAnsi(`${fg(theme, projection.color)}${projection.text}${RESET}`, width));
   return lines;
 }
 
 /** 창 줄들: 넓으면 5시간·주간을 나란히, 좁으면 창마다 "이름 막대 %" 한 줄과 다시 차는 때 한 줄(바닥날 것 같으면 그 추정 한 줄) */
-function windowLines(account: DeskAccountLimits, width: number, theme: Theme, now: number): string[] {
+function windowLines(account: DeskAccountLimits, width: number, theme: Theme, now: number, timeZone?: string): string[] {
   const muted = fg(theme, 'muted');
   const windows = account.windows.filter((window) => window.kind !== 'other').sort((a, b) => (a.kind === 'five_hour' ? -1 : b.kind === 'five_hour' ? 1 : 0));
   if (account.status === 'unsupported') return [`${muted}5시간·주간 한도가 없는 CLI입니다(해당 없음)${RESET}`];
@@ -198,7 +230,7 @@ function windowLines(account: DeskAccountLimits, width: number, theme: Theme, no
   if (windows.length === 1 || width >= SIDE_BY_SIDE_MIN) {
     const gap = 3;
     const each = Math.floor((width - gap * (windows.length - 1)) / windows.length);
-    const blocks = windows.map((window) => windowBlock(window, each, theme, now));
+    const blocks = windows.map((window) => windowBlock(window, projectionOf(account, window, now, timeZone), each, theme, now));
     const rows = Math.max(...blocks.map((block) => block.length));
     for (let row = 0; row < rows; row++) lines.push(blocks.map((block) => block[row] ?? ' '.repeat(each)).join(' '.repeat(gap)));
   } else {
@@ -211,8 +243,8 @@ function windowLines(account: DeskAccountLimits, width: number, theme: Theme, no
       const barWidth = Math.max(1, room - (withChip ? withChip.width + 1 : 0));
       lines.push(`${muted}${label}${RESET} ${withChip ? `${withChip.text} ` : ''}${bar(window.usedPercent, barWidth, theme)} ${BOLD}${percent}${RESET}`);
       lines.push(`${muted}${resetLine(window.resetsAt, now)}${RESET}`);
-      const projection = projectionText(window, now);
-      if (projection) lines.push(`${fg(theme, 'yellow')}${projection}${RESET}`);
+      const projection = projectionOf(account, window, now, timeZone);
+      if (projection) lines.push(`${fg(theme, projection.color)}${projection.text}${RESET}`);
     }
   }
   if (account.error) lines.push(`${muted}${account.error}${RESET}`);
@@ -270,6 +302,8 @@ export interface UsageCardInput {
   kitty?: KittyImages;
   /** 오늘·7일 쓴 양. 있으면 그 계정 CLI의 합계와 모델 줄을 카드 끝에 붙인다 */
   spend?: DeskSpend;
+  /** 5시간 창 바닥 예상의 "HH:MM"을 쓸 시간대(IANA 이름). 없으면 이 기계의 시간대(시험이 주입한다) */
+  timeZone?: string;
 }
 
 /** 계정 카드 한 장(테두리 포함). 줄마다 정확히 width칸이다 */
@@ -283,7 +317,7 @@ export function usageCardLines(card: UsageCardInput, width: number, theme: Theme
   const title = `${BOLD}${fg(theme, 'text')}${account.name ?? account.id}${RESET} ${badge(backendLabel(account.backend), theme)}${recommended}`;
   const muted = fg(theme, 'muted');
   const plan = [account.plan, account.stale ? '지난 값' : undefined].filter(Boolean).join(' · ');
-  const body = [spread(title, statusText, text, stringWidth(`${status.mark} ${status.label}`)), plan ? `${muted}${plan}${RESET}` : '', ...windowLines(account, text, theme, now)];
+  const body = [spread(title, statusText, text, stringWidth(`${status.mark} ${status.label}`)), plan ? `${muted}${plan}${RESET}` : '', ...windowLines(account, text, theme, now, card.timeZone)];
   if (card.spend) body.push(...backendSpendLines(card.spend, account.backend, text, theme));
   while (body.length < art.rows) body.push('');
   const frame = card.frame ?? 0;

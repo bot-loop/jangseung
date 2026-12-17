@@ -1304,10 +1304,16 @@ pub fn route_cli_tier(prompt: String, intent: String, sticky_tier: Option<String
     fail(cli_router::route_cli_tier(&prompt, &intent, sticky_tier.as_deref()))
 }
 
-/// 구독 한도를 보는 자동 고르기(#1842). `quota_json`은 `{windows:[{kind, usedPercent, resetsAtMs?}], fetchedAtMs?}` 또는 없음(모름)
+/// 구독 한도를 보는 자동 고르기(#1842). `quota_json`은 `{windows:[{kind, usedPercent, resetsAtMs?}], fetchedAtMs?, fiveHourSamples?:[{atMs, usedPercent, resetsAtMs}]}` 또는 없음(모름)
 #[napi]
 pub fn route_cli_tier_with_quota(prompt: String, intent: String, sticky_tier: Option<String>, quota_json: Option<String>, now_ms: f64) -> Result<String> {
     fail(cli_router::route_cli_tier_with_quota(&prompt, &intent, sticky_tier.as_deref(), quota_json.as_deref(), now_ms))
+}
+
+/// 5시간 창 바닥 예상(#1864). 자동 고르기와 같은 입력(`fiveHourSamples` 포함)·같은 계산이다. 결과는 `{state, unknownReason?, ratePerHour?, exhaustsAtMs?, resetsAtMs?}`
+#[napi]
+pub fn estimate_five_hour_burn(quota_json: String, now_ms: f64) -> Result<String> {
+    fail(cli_router::estimate_five_hour_burn(&quota_json, now_ms))
 }
 
 // ── agent: coordination(3단계 3i). 객체는 JSON 문자열(encodeNative·decodeNative). 선언한 모양이 어긋난 입력은 던진다
@@ -7100,6 +7106,17 @@ pub fn terminal_host_fallback_command(dir: String, kind: String) -> String {
 #[napi]
 pub fn terminal_hook_response(kind: String, text: Option<String>) -> String {
     session_terminal::gateway::hook_response(&kind, text.as_deref())
+}
+
+/// 훅 입력(JSON 글)이 이 서버의 로컬 토큰 파일을 가리키면 막는 글, 아니면 없음(#1850). Rust 관문과 같은 판정(`local_token_guard`)이다.
+/// `home`·`configured`는 Node가 토큰 자리를 정할 때 쓰는 값(`env.HOME ?? homedir()`, `JANGSEUNG_LOCAL_TOKEN_FILE`)이다. 입력을 읽지 못하면 막는다(모르면 걸린 것)
+#[napi]
+pub fn terminal_local_token_deny(hook_input_json: String, home: Option<String>, configured: Option<String>) -> Option<String> {
+    let targets = jangseung_guard::local_token_guard::local_token_targets(home.as_deref(), configured.as_deref());
+    match jangseung_guard::js_json::parse(&hook_input_json) {
+        Ok(input) => jangseung_guard::local_token_guard::local_token_deny(&input, &targets).map(str::to_owned),
+        Err(_) => Some(jangseung_guard::local_token_guard::LOCAL_TOKEN_DENY.to_owned()),
+    }
 }
 
 #[napi(object)]
