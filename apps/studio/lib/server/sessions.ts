@@ -167,6 +167,7 @@ import { modelProxyReady, modelProxyResolution, type ModelProxyConfig } from './
 import { ensureModelProxyListener, modelProxyContainerUrl } from './model-proxy-listener';
 import { closeAllServicePreviewProxies, closeServicePreviewProxies, ensureServicePreviewProxy } from './service-preview-proxy';
 import { cachedRepositoryToken, localFolderAllowed, resolveRepositoryToken } from './repo-token';
+import { measureRealFolder, readPinnedFolder, writePinnedFolder } from './local-folder-pin';
 import { commandCodeTerminalReason, geminiTerminalReason, openCodeTerminalReason, sessionTerminalAllowed, terminalClosedMessage, terminalHomeUser } from './terminal-allowed';
 import { noteModReloading, noteModStarted } from './session-terminal-mod';
 import { collectHumanResolvedFindings, runReviewRounds, type ReviewFixResult, type ReviewRoundDeps } from './review-round';
@@ -747,9 +748,12 @@ async function startSession({
           // 체크포인트 저장소와 세션 상태는 사용자 폴더의 .git과 섞이지 않게 세션 폴더에 둔다
           workDir = source.root;
           stateDir = sessionDir;
-          // pinWorkTree: 만들 때 폴더의 실제 경로를 기억해, 자리가 링크·파일로 바뀌면 되돌리기·버리기가 그 너머를 건드리지 않는다(#1885)
-          checkpoints = new CheckpointStore(workDir, { author, gitDir: path.join(stateDir, '.git'), pinWorkTree: true });
+          // pinWorkTree: 만들 때 폴더의 실제 경로를 기억해, 자리가 링크·파일로 바뀌면 되돌리기·버리기가 그 너머를 건드리지 않는다(#1885).
+          // 이어서 작업할 때 다시 재지 않도록 같은 값을 상태 폴더에 남긴다
+          const pinnedReal = await measureRealFolder(workDir);
+          checkpoints = new CheckpointStore(workDir, { author, gitDir: path.join(stateDir, '.git'), pinWorkTree: { real: pinnedReal } });
           firstCheckpoint = await checkpoints.init('세션 시작 (내 폴더)');
+          if (pinnedReal !== null) await writePinnedFolder(stateDir, pinnedReal);
           return;
         }
         // 에이전트가 원본을 바꾸지 않도록 세션마다 작업 복사본을 만든다. Docker가 마운트할 수 있는 홈 아래에 둔다(세션 폴더는 코어가 이미 만들었다)
@@ -1282,9 +1286,11 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     }
     if (local) release = claimFolder(workDir, id);
 
+    // 내 폴더 방식: 만들 때 남긴 실제 경로를 읽어 쓴다(지금 다시 재면 꺼진 사이 바뀐 링크 너머를 믿는다, #1885)
+    const pinnedReal = local ? await readPinnedFolder(stateDirOf(data.snapshot), workDir) : null;
     const checkpoints = new CheckpointStore(workDir, {
       author: gitAuthor(),
-      ...(local ? { gitDir: path.join(stateDirOf(data.snapshot), '.git'), pinWorkTree: true } : { excludedFiles: generatedFilePaths }),
+      ...(local ? { gitDir: path.join(stateDirOf(data.snapshot), '.git'), pinWorkTree: { real: pinnedReal } } : { excludedFiles: generatedFilePaths }),
     });
     const projectRoot = await checkpoints.projectRoot();
     // 이른 거절: 아무것도 바꾸기 전에 작업 복사본의 프로젝트·시크릿을 읽어 상태 코드를 정한다. 복사 모드는 이 값으로 샌드박스·세션을 만들지 않는다:

@@ -236,9 +236,10 @@ export interface CheckpointStoreOptions {
    * 내 폴더 방식: 만들 때 작업 폴더의 실제 경로(링크를 푼 경로)를 기억하고, 지우거나 되돌리거나 커밋하는 효과(discard·restore·
    * restoreRememberedHead·commit·commitPaths)를 부르기 전에 지금 그 자리의 실제 경로가 같은 폴더인지 본다(#1885, Rust 엔진의 `local_folder_unchanged`와 같은 판정).
    * 링크로 바뀌어 다른 폴더를 가리키거나, 파일로 바뀌었거나, 없어졌거나, 읽지 못하면 git을 부르지 않고 던진다(**막는 쪽**: 모르면 거절).
-   * 만들 때 실제 경로를 읽지 못했으면 늘 던진다. 작업 복사본 방식은 주지 않는다
+   * 만들 때 실제 경로를 읽지 못했으면 늘 던진다. 작업 복사본 방식은 주지 않는다.
+   * `{ real }`를 주면 생성자가 재지 않고 그 값을 만들 때의 실제 경로로 쓴다(이어서 작업할 때, 값이 `null`이면 늘 거절)
    */
-  pinWorkTree?: boolean;
+  pinWorkTree?: boolean | { real: string | null };
   /**
    * 커밋에서 뺀 생성 파일(폴더 열기가 만든 studio.yaml 등, ADR-067) 후보 목록을 돌려준다. 체크포인트를 남길 때마다
    * 이 중 실제로 이 저장소가 무시하는(git status --ignored) 파일의 지금 내용을 사이드카로 함께 보관해, discard()·
@@ -366,7 +367,9 @@ export class CheckpointStore {
 
   constructor(root: string, { gitBin = 'git', author = DEFAULT_AUTHOR, gitDir, excludedFiles, pinWorkTree = false }: CheckpointStoreOptions = {}) {
     this.root = path.resolve(root);
-    if (pinWorkTree) {
+    if (typeof pinWorkTree === 'object') {
+      this.#pinnedRealRoot = pinWorkTree.real;
+    } else if (pinWorkTree) {
       try {
         this.#pinnedRealRoot = realpathSync(this.root);
       } catch {
