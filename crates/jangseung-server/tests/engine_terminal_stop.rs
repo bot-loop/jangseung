@@ -401,8 +401,8 @@ impl GateEffects for FakeGate {
     fn stats(&self) -> jangseung_io::gate_host::SandboxFuture<Vec<jangseung_io::gate_host::ServiceUsage>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    fn find_secrets(&self, _content: &str) -> Result<Vec<String>, jangseung_io::gate_host::SandboxFailure> {
-        Ok(Vec::new())
+    fn find_secrets(&self, _content: &str) -> jangseung_io::gate_host::SandboxFuture<Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     fn logs(&self, _service: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = jangseung_io::gate_host::ServiceLogs> + Send>> {
         Box::pin(async { jangseung_io::gate_host::ServiceLogs { lines: Vec::new(), failure: None } })

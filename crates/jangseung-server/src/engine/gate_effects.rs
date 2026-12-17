@@ -12,6 +12,11 @@
 //! - 폴더 읽기는 항목을 **읽는 도중에** 센다(상한 + 1개째에서 멈추고 `Err`). 파일은 열린 서술자의 크기를 읽기 전에 본다. 읽는 동안 바뀐 파일은 `Irregular`다.
 //! - 시크릿: 이 엔진의 세션은 시크릿 값을 쥐지 않는다(만들기·켜기가 거절). 쥔 세션이면 "없음"이라 답하지 않는다: `find_secrets`는 `Err`, `redact`는 원문을 돌려주지 않고 고정 글을 돌려준다.
 //!   가림은 호스트가 자르기 전에·찾기 전에 부른다(이 효과는 받은 글을 그대로 가린다).
+//!   켜기 거름은 만들 때·다시 켤 때만 보므로 세션 중에 studio.yaml에 선언이 들어올 수 있다(#1879, ADR-356). `find_secrets`는 부를 때마다 **그 시점의 선언**(만들 때 쥔 시크릿 ∪
+//!   기억한 마지막 체크포인트의 커밋 판·생성 파일 스냅샷 ∪ 작업 복사본의 studio.yaml, `close_revert::secrets_undeclared_now`)이 없음을 확인했을 때만 빈 목록이다.
+//!   선언이 있거나 확인하지 못하면 `Err`(모름)이고 호스트는 그것을 통과가 아니라 검증을 끝내지 못한 것으로 닫는다. 바뀐 파일이 없으면 호스트가 부르지 않아 막지 않는다.
+//!   예외 하나(Node와 같다): 확인하지 못한 까닭이 작업 복사본 studio.yaml의 **형식 오류 하나뿐**이면 빈 목록을 돌려주고 판정은 게이트의 선언 오류("읽을 수 없게 바꿨습니다")에 맡긴다.
+//!   이때도 체크포인트는 예외 없이 거절한다(`checkpoint_commit`). 가림은 값을 몰라 가릴 수 없으므로 원문을 그대로 돌려주고, 확인하지 못한 사실을 세션에 한 번 알린다(이름·경로·값 없음).
 //!
 //! Node와 다른 것(시험으로 고정): ① `emit`은 표에 세션이 없으면 오류다(Node는 빠진 세션에도 이벤트를 쌓는다). ② 자동 읽기는 숨긴 이름이 낀 경로를 `Err`로 닫는다(Node `workspace.lstat`도 던진다).
 //! ③ 폴더 상한은 숨긴 이름까지 센다. ④ UTF-8이 아닌 이름은 손실 변환하지 않고 `Err`다. ⑤ 모든 읽기 앞에 프로젝트 루트와 작업 복사본이 같은 폴더인지 본다(Node는 같은 값을 두 번 따로 쥔다).
@@ -39,6 +44,9 @@ use super::serve::{locked, EngineApp, Shared, State};
 use super::terminal_prompt::fail_text;
 use super::terminal_run::ActiveRun;
 use super::terminal_verification::{check_same_folder, last_checkpoint_sha};
+
+/// 그 시점의 studio.yaml이 시크릿을 선언했거나 그 선언을 확인하지 못해 바뀐 파일의 시크릿 검사를 끝내지 못했다(#1879). 서버 경로와 이름을 싣지 않는다(까닭은 서버 로그에)
+pub const GATE_SECRETS_UNKNOWN: &str = "작업 복사본이나 마지막 체크포인트의 studio.yaml이 시크릿을 선언했거나 그 선언을 확인하지 못해 바뀐 파일의 시크릿 검사를 끝내지 못했습니다(까닭은 서버 로그에 있습니다)";
 
 /// 시크릿 값을 쥔 세션이 가릴 수 없을 때 `redact`가 돌려주는 글(원문을 내보내지 않는다)
 pub const REDACT_REFUSED: &str = "[가림 불가: 시크릿 값을 쥔 세션이라 글을 내보내지 않습니다]";
@@ -196,8 +204,19 @@ impl GateEffects for EngineGateEffects {
         })
     }
 
-    fn find_secrets(&self, _content: &str) -> Result<Vec<String>, SandboxFailure> {
-        find_secrets_rule(self.has_secrets()).ok_or_else(|| SandboxFailure::new("시크릿 값을 쥔 세션이라 바뀐 파일에서 시크릿을 찾지 못했습니다"))
+    fn find_secrets(&self, _content: &str) -> SandboxFuture<Vec<String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            find_secrets_rule(this.has_secrets()).ok_or_else(|| SandboxFailure::new("시크릿 값을 쥔 세션이라 바뀐 파일에서 시크릿을 찾지 못했습니다"))?;
+            // 그 시점의 선언(#1879). 서버가 아는 마지막 체크포인트(Node `snapshot.checkpoints[0]`)의 선언을 본다. 커밋은 이것과 기억한 Git이 같을 때만 남는다(`MemoryDisagrees`)
+            let sha = this.checkpoint_sha().ok().flatten();
+            match this.reader.check_secrets_now(sha.as_deref()).await {
+                Ok(()) => Ok(Vec::new()),
+                // 까닭이 작업 복사본 studio.yaml의 형식 오류 하나뿐이면 게이트가 같은 파일을 다시 읽다 선언 오류로 돌려보낸다(에이전트가 고칠 수 있다). 체크포인트는 따로 거절한다
+                Err(unconfirmed) if unconfirmed.only_working_spec_invalid => Ok(Vec::new()),
+                Err(_) => Err(SandboxFailure::new(GATE_SECRETS_UNKNOWN)),
+            }
+        })
     }
 
     fn stray_processes(&self, services: Vec<String>) -> SandboxFuture<Vec<jangseung_io::readiness_io::StrayReport>> {

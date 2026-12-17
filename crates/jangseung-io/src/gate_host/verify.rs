@@ -304,10 +304,11 @@ impl Core {
             }
             "findSecrets" => {
                 let Some(JsValue::Str(content)) = request.prop("content") else { return Err(hook_error("findSecrets의 content가 글이 아닙니다")) };
-                // 찾기는 원문에서 한다. 효과가 시크릿을 쥐는지 모르면 빈 답이 아니라 fatal이다
-                match self.effects.find_secrets(content) {
-                    Ok(found) => Ok(ok(vec![("secrets", JsValue::Arr(found.iter().map(|name| JsValue::Str(self.redacted(name))).collect()))])),
-                    Err(failure) => Err(hook_error(failure.message)),
+                // 찾기는 원문에서 한다. 효과가 시크릿을 쥐는지 모르면 빈 답이 아니라 fatal이다. 취소되면 찾지 않은 것이다(통과가 아니다)
+                match self.guarded(|| self.effects.find_secrets(content)).await {
+                    Err(kind) => Err(GateRunError::Aborted(kind)),
+                    Ok(Ok(found)) => Ok(ok(vec![("secrets", JsValue::Arr(found.iter().map(|name| JsValue::Str(self.redacted(name))).collect()))])),
+                    Ok(Err(failure)) => Err(hook_error(failure.message)),
                 }
             }
             other => Err(hook_error(format!("이 엔진이 구현하지 않은 서비스 확인 콜백입니다: {other}"))),

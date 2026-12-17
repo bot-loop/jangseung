@@ -1398,6 +1398,8 @@ async fn studio_yaml이_바뀐_저장은_체크포인트를_남기고_프로젝�
     stop(&engine, &session.id).await;
 }
 
+/// ADR-324 결정 8의 F3 거름 갈래(다시 읽은 값이 켜기 거름에 걸리면 값은 갈아 끼우고 알리고 다음 실행 열기가 막는다). 시크릿 선언은 이제 저장 자체가 거절하므로(ADR-356)
+/// 거름에 걸리는 다른 선언(계약)으로 본다
 #[tokio::test]
 async fn 다시_읽은_값이_켜기_거름에_걸리면_값은_갈아_끼우고_알리고_다음_실행_열기가_막는다() {
     use save_body::*;
@@ -1408,20 +1410,135 @@ async fn 다시_읽은_값이_켜기_거름에_걸리면_값은_갈아_끼우고
     let effects = effects(&ctx, &engine, ok_reconcile());
     let dir = world.work_dir(&session.id);
     std::fs::write(dir.join("note.txt"), "메모\n").unwrap();
-    std::fs::write(dir.join("studio.yaml"), format!("{STUDIO_YAML}secrets:\n  API_KEY:\n    services: [app]\n")).unwrap();
-    std::fs::write(dir.join("compose.yaml"), "services:\n  app:\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    environment:\n      API_KEY: \"${API_KEY}\"\n").unwrap();
+    std::fs::write(dir.join("studio.yaml"), STUDIO_YAML.replace("    port: 3000\n", "    port: 3000\n    contract: { extract: /openapi.json }\n")).unwrap();
     assert!(screen_project(&ctx.boot.project(), &BootRequest { services: None }).is_ok(), "시험의 전제: 처음 값은 거름을 지난다");
-    let tracked = tracked(&ctx, &world, &["note.txt", "studio.yaml", "compose.yaml"]).await;
+    let tracked = tracked(&ctx, &world, &["note.txt", "studio.yaml"]).await;
     let tap = EventTap::open(&engine, &session.id).await;
     let SaveResult::Passed(passed) = save(&effects, &tracked).await else { panic!("저장 자체는 통과다") };
     assert!(passed.checkpoint.is_some());
     // 값은 갈아 끼웠고 거름에는 걸린다
-    assert!(screen_project(&ctx.boot.project(), &BootRequest { services: None }).is_err());
+    let reasons = screen_project(&ctx.boot.project(), &BootRequest { services: None }).expect_err("거름에 걸려야 한다");
+    assert!(reasons.iter().any(|reason| reason.contains("계약")), "{reasons:?}");
     // 알렸다
     wait_until("거름 알림", || tap.notices().iter().any(|text| text.contains("다음 요청부터 막힙니다"))).await;
     // 다음 실행 열기가 거름을 다시 봐 막는다: 켜기 진입이 `Unsupported`로 거절한다
     let refused = engine.app.ensure_booted(&session.id).await;
     assert!(matches!(refused, Err(BootRunError::Unsupported(_))), "{refused:?}");
+    stop(&engine, &session.id).await;
+}
+
+/// 가짜 시크릿 값(진짜 값이 아니다)
+const FAKE_SECRET: &str = "pk_test_fake_1879_checkpoint_zxcvbn";
+
+fn declaring_yaml() -> String {
+    format!("{STUDIO_YAML}secrets:\n  API_KEY:\n    services: [app]\n")
+}
+
+/// 시크릿 선언으로 저장이 거절됐을 때 아무것도 남지 않았는지 본다: 목록·Git 기억·HEAD·커밋 수·게이트 기록·체크포인트 이벤트·프로젝트 값
+async fn assert_refused_for_secrets(result: SaveResult, before: &(Vec<String>, Option<jangseung_server::engine::create_reads::GitMemory>, String, usize), world: &World, engine: &Engine, cx: &save_body::Ctx, tap: &EventTap) {
+    use jangseung_server::engine::checkpoint_commit::{CommitFailure, OtherFailure, CHECKPOINT_SECRETS_REFUSED};
+    use jangseung_server::engine::close_revert::SECRETS_UNREDACTED_NOTICE;
+    use save_body::*;
+    let SaveResult::Failed(failed) = result else { panic!("시크릿을 선언한 저장이 통과했습니다: {result:?}") };
+    let error = failed.commit_error.expect("커밋 오류");
+    assert_eq!(error.failure, CommitFailure::Other(OtherFailure::SecretsUnconfirmed));
+    assert_eq!(error.committed_sha, None, "update-ref 앞에서 멈춰야 한다");
+    assert!(!error.to_string().contains(FAKE_SECRET) && !error.to_string().contains("API_KEY"));
+    assert_eq!(error.to_string(), CHECKPOINT_SECRETS_REFUSED);
+    assert_eq!(list_shas(engine, &cx.id), before.0);
+    assert_eq!(cx.boot.git_memory(), before.1);
+    assert_eq!((head(world, &cx.id), commits(world, &cx.id)), (before.2.clone(), before.3));
+    assert!(cx.boot.gated_checkpoints().is_empty());
+    wait_until("가림 알림", || tap.notices().iter().any(|text| text == SECRETS_UNREDACTED_NOTICE)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!tap.frames().iter().any(|frame| frame["type"] == "checkpoint"), "체크포인트 이벤트가 나갔다");
+    assert_eq!(tap.notices().iter().filter(|text| text.as_str() == SECRETS_UNREDACTED_NOTICE).count(), 1, "{:?}", tap.notices());
+    assert!(!tap.text().contains(FAKE_SECRET), "이벤트에 값이 실렸다");
+}
+
+/// ADR-324 결정 8은 "시크릿 선언을 담은 studio.yaml을 저장하면 체크포인트는 남고 다음 실행 열기가 막는다"였다. ADR-356이 바꿨다: 이 엔진은 시크릿 값을 쥐지 않아
+/// 값으로 찾을 수 없으므로 그 시점에 선언이 있으면 커밋하지 않는다(값이 든 파일이 체크포인트에 들어가지 않는다)
+#[tokio::test]
+async fn 작업_복사본_studio_yaml에_시크릿을_선언한_저장은_체크포인트를_남기지_않고_값도_커밋되지_않는다() {
+    use save_body::*;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let ctx = ctx(&engine, &session.id);
+    let effects = effects(&ctx, &engine, ok_reconcile());
+    let dir = world.work_dir(&session.id);
+    let old = ctx.boot.project();
+    let before = (list_shas(&engine, &session.id), ctx.boot.git_memory(), head(&world, &session.id), commits(&world, &session.id));
+    std::fs::write(dir.join("note.txt"), format!("API_KEY={FAKE_SECRET}\n")).unwrap();
+    std::fs::write(dir.join("studio.yaml"), declaring_yaml()).unwrap();
+    std::fs::write(dir.join("compose.yaml"), "services:\n  app:\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    environment:\n      API_KEY: \"${API_KEY}\"\n").unwrap();
+    let tracked = tracked(&ctx, &world, &["note.txt", "studio.yaml", "compose.yaml"]).await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    let result = save(&effects, &tracked).await;
+    assert_refused_for_secrets(result, &before, &world, &engine, &ctx, &tap).await;
+    // 커밋하지 않았으니 프로젝트 값도 다시 읽지 않았다(F3는 커밋 뒤다). 작업 복사본은 그대로다
+    assert!(Arc::ptr_eq(&old, &ctx.boot.project()));
+    assert_eq!(std::fs::read_to_string(dir.join("note.txt")).unwrap(), format!("API_KEY={FAKE_SECRET}\n"));
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 마지막_체크포인트의_생성_파일_스냅샷이_시크릿을_선언하면_바뀐_파일을_저장하지_않는다() {
+    use save_body::*;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let ctx = ctx(&engine, &session.id);
+    let effects = effects(&ctx, &engine, ok_reconcile());
+    let dir = world.work_dir(&session.id);
+    let before = (list_shas(&engine, &session.id), ctx.boot.git_memory(), head(&world, &session.id), commits(&world, &session.id));
+    // 작업 복사본의 studio.yaml은 그대로이고 기억한 마지막 체크포인트의 생성 파일 스냅샷(git 추적 밖의 studio.yaml)만 선언한다
+    let snapshot = dir.join(".git/b-studio/excluded").join(&before.2).join("files/studio.yaml");
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    std::fs::write(&snapshot, declaring_yaml()).unwrap();
+    std::fs::write(dir.join("note.txt"), format!("API_KEY={FAKE_SECRET}\n")).unwrap();
+    let tracked = tracked(&ctx, &world, &["note.txt"]).await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    let result = save(&effects, &tracked).await;
+    assert_refused_for_secrets(result, &before, &world, &engine, &ctx, &tap).await;
+    stop(&engine, &session.id).await;
+}
+
+/// 게이트의 누출 검사는 형식 오류 하나뿐이면 판정을 선언 오류에 맡기지만 체크포인트는 예외 없이 거절한다(ADR-356)
+#[tokio::test]
+async fn 작업_복사본_studio_yaml이_형식_오류면_체크포인트는_예외_없이_거절한다() {
+    use save_body::*;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let ctx = ctx(&engine, &session.id);
+    let effects = effects(&ctx, &engine, ok_reconcile());
+    let dir = world.work_dir(&session.id);
+    let before = (list_shas(&engine, &session.id), ctx.boot.git_memory(), head(&world, &session.id), commits(&world, &session.id));
+    std::fs::write(dir.join("studio.yaml"), "version: [\n").unwrap();
+    std::fs::write(dir.join("note.txt"), "메모\n").unwrap();
+    let tracked = tracked(&ctx, &world, &["note.txt", "studio.yaml"]).await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    let result = save(&effects, &tracked).await;
+    assert_refused_for_secrets(result, &before, &world, &engine, &ctx, &tap).await;
+    stop(&engine, &session.id).await;
+}
+
+/// 커밋은 바뀐 파일이 있을 때만 시크릿을 찾는다: 바뀐 파일이 없으면 선언이 있어도 막지 않는다(Node와 같은 규칙)
+#[tokio::test]
+async fn 바뀐_파일이_없으면_시크릿_선언이_있어도_저장을_막지_않는다() {
+    use save_body::*;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let ctx = ctx(&engine, &session.id);
+    let effects = effects(&ctx, &engine, ok_reconcile());
+    let dir = world.work_dir(&session.id);
+    let sha = head(&world, &session.id);
+    let snapshot = dir.join(".git/b-studio/excluded").join(&sha).join("files/studio.yaml");
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    std::fs::write(&snapshot, declaring_yaml()).unwrap();
+    let tracked = tracked(&ctx, &world, &[]).await;
+    let result = save(&effects, &tracked).await;
+    let SaveResult::Passed(passed) = result else { panic!("바뀐 파일이 없는데 막았습니다: {result:?}") };
+    assert!(passed.checkpoint.is_none());
+    assert_eq!(head(&world, &session.id), sha);
     stop(&engine, &session.id).await;
 }
 

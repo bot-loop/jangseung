@@ -45,6 +45,11 @@ use crate::auth::Env;
 
 /// 훅 처리가 끝나면(실패해도) 에이전트 목록이 바뀌었을 수 있다고 알린다(`pulseAfterCalls`). 텔레메트리의 토큰·에이전트 내역처럼 세션 이벤트 없이 바뀌는 사실이 있다.
 /// 훅 연결이 끊겨 Future가 버려지면 알리지 못한다: 목록 통로가 5초마다 다시 보므로 늦을 뿐이다
+/// 훅 입구의 시크릿 선언 다시 읽기(#1879): 작업 복사본 studio.yaml의 지문이 바뀌었을 때만 읽고 확인하지 못했으면 세션에 한 번 알린다(Node `refreshSessionSecretsIfSpecChanged`)
+async fn refresh_secrets(boot: &Arc<super::boot_run::LiveBoot>, shared: &super::serve::Shared, id: &str) {
+    super::close_revert::EngineRevertEffects::new(boot.clone(), shared.clone(), id).refresh_secrets_if_spec_changed().await;
+}
+
 async fn pulsed<T>(work: impl std::future::Future<Output = T>) -> T {
     let out = work.await;
     super::agents_pulse::notify();
@@ -296,6 +301,8 @@ impl GatewayHandlers for TerminalHooks {
             let effects: Arc<dyn PreToolEffects> = Arc::new(EnginePreToolEffects::new(self.app.clone(), live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             let host: Arc<dyn PreToolHost> = host;
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
+            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             // 화면의 "지금 하는 일"(#920): 도구를 쓰기 시작했다. 판정 앞에서 남긴다(읽기 도구도 이 훅으로 온다). 세션이 비밀 값을 쥐면 대상을 싣지 않는다
             live.boot.activity().note_tool_use(input, at_ms(), live.boot.has_secrets());
             let outcome = match tokio::spawn(pre_tool_decision(host, effects, usage, PreToolInput::from_hook(input))).await {
@@ -347,6 +354,8 @@ impl GatewayHandlers for TerminalHooks {
             if live.mode != TerminalMode::Host {
                 return Ok(ToolOutcome { ok: false, content: format!("[jangseung] {name}: 컨테이너 방식 터미널의 도구는 이 엔진이 옮기지 않았습니다") });
             }
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
+            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
             let effects: Arc<dyn PreToolEffects> = Arc::new(EnginePreToolEffects::new(self.app.clone(), live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
@@ -405,6 +414,8 @@ impl GatewayHandlers for TerminalHooks {
             // 게이트 시간 상한은 훅이 도착한 때부터 센다(`serial`을 기다리는 시간도 센다)
             let arrived = Instant::now();
             let live = self.session()?;
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
+            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             // 화면의 "지금 하는 일"을 지우고 마지막 답을 남긴다(#920). 검증 여부와 상관없다
             live.boot.activity().note_turn_ended(input, at_ms(), live.boot.has_secrets());
             let host = EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode);
@@ -436,6 +447,8 @@ impl GatewayHandlers for TerminalHooks {
     fn stop_failure<'a>(&'a self, input: &'a HookInput) -> BoxFut<'a, Result<(), String>> {
         Box::pin(pulsed(async move {
             let live = self.session()?;
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
+            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             note_prompt_arrived(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
             // 화면의 "지금 하는 일"을 지운다. 마지막 답에는 오류 글이 남는다
             live.boot.activity().note_turn_ended(input, at_ms(), live.boot.has_secrets());
@@ -462,6 +475,8 @@ impl GatewayHandlers for TerminalHooks {
                 note_prompt_busy(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
             }
             let live = self.session()?;
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
+            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             live.boot.activity().note_hook(input, at_ms(), live.boot.has_secrets());
             Ok(())
         }))

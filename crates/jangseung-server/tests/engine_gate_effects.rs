@@ -375,7 +375,8 @@ fn snapshot_first_sha(engine: &Engine, id: &str) -> String {
 use jangseung_guard::js_json::{object, JsValue};
 use jangseung_io::checkpoint_changes::BaselineSnapshot;
 use jangseung_io::gate_host::{AutoFileRead, AutoNode, GateEffects};
-use jangseung_server::engine::gate_effects::{EngineGateEffects, REDACT_REFUSED};
+use jangseung_server::engine::close_revert::SECRETS_UNREDACTED_NOTICE;
+use jangseung_server::engine::gate_effects::{EngineGateEffects, GATE_SECRETS_UNKNOWN, REDACT_REFUSED};
 
 fn effects(engine: &Engine, session: &Session) -> EngineGateEffects {
     let (boot, shared) = engine.app.live_session(&session.id).expect("세션");
@@ -430,7 +431,7 @@ async fn 시크릿을_쥐지_않는_세션은_원문_그대로_가리고_빈_목
     let (_world, engine, session) = fresh().await;
     let fx = effects(&engine, &session);
     assert_eq!(fx.redact("sk_test_abcdef 그대로"), "sk_test_abcdef 그대로");
-    assert_eq!(fx.find_secrets("아무 내용").unwrap(), Vec::<String>::new());
+    assert_eq!(fx.find_secrets("아무 내용").await.unwrap(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -438,12 +439,107 @@ async fn 시크릿을_쥔_세션은_없다고_답하지_않고_원문도_내보�
     let _serial = SERIAL.lock().await;
     let (_world, engine, session) = fresh().await;
     let fx = effects(&engine, &session).with_secrets_held();
-    let error = fx.find_secrets("sk_test_abcdef").unwrap_err();
+    let error = fx.find_secrets("sk_test_abcdef").await.unwrap_err();
     assert!(!error.missing, "이은 적 없는 효과가 아니라 찾지 못한 것이다");
     assert!(!error.message.contains("sk_test_abcdef"));
     let redacted = fx.redact("토큰 sk_test_abcdef 입니다");
     assert_eq!(redacted, REDACT_REFUSED);
     assert!(!redacted.contains("sk_test_abcdef"));
+}
+
+// ═════════════════════════ 세션 중에 선언한 시크릿(#1879, ADR-356) ═════════════════════════
+
+/// 가짜 시크릿 값(진짜 값이 아니다)
+const FAKE_SECRET: &str = "pk_test_fake_1879_gate_zxcvbn";
+
+fn declaring_yaml() -> String {
+    format!("{STUDIO_YAML}secrets:\n  PAYMENT_KEY:\n    services: [app]\n")
+}
+
+/// 마지막 체크포인트(기억한 Git)의 생성 파일 스냅샷 자리에 studio.yaml을 둔다(ADR-141: git 추적 밖의 studio.yaml)
+fn write_snapshot_spec(world: &World, engine: &Engine, session: &Session, text: &str) {
+    let (boot, _) = engine.app.live_session(&session.id).expect("세션");
+    let sha = boot.git_memory().expect("기억한 Git").last_checkpoint;
+    write(&world.work_dir(&session.id).join(".git/b-studio/excluded").join(sha).join("files/studio.yaml"), text);
+}
+
+fn unredacted_notices(tap: &EventTap) -> usize {
+    tap.notices().iter().filter(|text| text.as_str() == SECRETS_UNREDACTED_NOTICE).count()
+}
+
+#[tokio::test]
+async fn 세션_중에_작업_복사본에_선언한_시크릿이_있으면_누출_검사는_없음이_아니라_모르고_알림은_한_번이다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    let fx = effects(&engine, &session);
+    let dir = world.work_dir(&session.id);
+    write(&dir.join("studio.yaml"), &declaring_yaml());
+    write(&dir.join("app/key.txt"), &format!("KEY={FAKE_SECRET}\n"));
+    let content = format!("KEY={FAKE_SECRET}\n");
+    // 값을 쥐지 않아 찾을 수 없다: 빈 목록(없음)이 아니라 모름이다
+    let error = fx.find_secrets(&content).await.expect_err("선언이 있는데 없음으로 답했다");
+    assert_eq!(error.message, GATE_SECRETS_UNKNOWN);
+    assert!(!error.missing);
+    for leaked in [FAKE_SECRET, "PAYMENT_KEY", dir.to_str().unwrap()] {
+        assert!(!error.message.contains(leaked), "까닭 글에 {leaked}가 실렸다");
+    }
+    // 파일마다 부르므로 두 번 불러도 알림은 한 번이다
+    assert!(fx.find_secrets("다른 파일").await.is_err());
+    wait_until("가림 알림", || unredacted_notices(&tap) >= 1).await;
+    // 가림은 값을 몰라 가릴 수 없다(원문 그대로다). 그 사실은 위 알림 한 번으로 알린다
+    assert_eq!(fx.redact(&content), content);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(unredacted_notices(&tap), 1, "{:?}", tap.notices());
+    for text in tap.notices() {
+        for leaked in [FAKE_SECRET, "PAYMENT_KEY", dir.to_str().unwrap()] {
+            assert!(!text.contains(leaked), "알림에 {leaked}가 실렸다: {text}");
+        }
+    }
+    // 선언을 지우면 다시 없음이고, 다시 선언하면 알림을 한 번 더 낸다
+    write(&dir.join("studio.yaml"), STUDIO_YAML);
+    assert_eq!(fx.find_secrets(&content).await.unwrap(), Vec::<String>::new());
+    write(&dir.join("studio.yaml"), &declaring_yaml());
+    assert!(fx.find_secrets(&content).await.is_err());
+    wait_until("두 번째 가림 알림", || unredacted_notices(&tap) == 2).await;
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 마지막_체크포인트의_생성_파일_스냅샷이_시크릿을_선언하면_누출_검사는_모른다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let fx = effects(&engine, &session);
+    assert_eq!(fx.find_secrets("x").await.unwrap(), Vec::<String>::new(), "시험의 전제: 처음에는 선언이 없다");
+    // 작업 복사본의 studio.yaml은 그대로이고 마지막 체크포인트 쪽만 선언한다
+    write_snapshot_spec(&world, &engine, &session, &declaring_yaml());
+    assert_eq!(fx.find_secrets(&format!("KEY={FAKE_SECRET}")).await.unwrap_err().message, GATE_SECRETS_UNKNOWN);
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 작업_복사본_studio_yaml의_형식_오류_하나뿐이면_누출_검사는_빈_목록이고_다른_까닭이_겹치면_모른다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let tap = EventTap::open(&engine, &session.id).await;
+    let fx = effects(&engine, &session);
+    let dir = world.work_dir(&session.id);
+    // 형식 오류 하나뿐: 게이트가 같은 파일을 다시 읽다 선언 오류로 돌려보낸다(에이전트가 고칠 수 있다). 누출 검사가 실행을 실패로 닫지 않는다
+    write(&dir.join("studio.yaml"), "version: [\n");
+    assert_eq!(fx.find_secrets("아무 내용").await.unwrap(), Vec::<String>::new());
+    // 확인하지 못한 것은 맞으니 가림 알림은 낸다(Node와 같다)
+    wait_until("가림 알림", || unredacted_notices(&tap) == 1).await;
+    // 마지막 체크포인트도 선언하면 형식 오류 하나뿐이 아니다
+    write_snapshot_spec(&world, &engine, &session, &declaring_yaml());
+    assert_eq!(fx.find_secrets("아무 내용").await.unwrap_err().message, GATE_SECRETS_UNKNOWN);
+    // 형식 오류가 아니라 읽지 못한 것(밖을 가리키는 링크)은 예외가 아니다
+    std::fs::remove_dir_all(dir.join(".git/b-studio/excluded")).unwrap();
+    let outside = other_dir();
+    write(&outside.path().join("studio.yaml"), STUDIO_YAML);
+    std::fs::remove_file(dir.join("studio.yaml")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("studio.yaml"), dir.join("studio.yaml")).unwrap();
+    assert_eq!(fx.find_secrets("아무 내용").await.unwrap_err().message, GATE_SECRETS_UNKNOWN);
+    stop(&engine, &session.id).await;
 }
 
 // ═════════════════════════ test_changes ═════════════════════════

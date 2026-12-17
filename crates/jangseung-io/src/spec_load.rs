@@ -168,28 +168,61 @@ fn path_text(issue: &jangseung_guard::spec_schema::Issue) -> String {
 /// studio.yaml **글**이 선언한 시크릿 이름(#1859). 파일을 읽지 않는다: 체크포인트에 커밋된 판·생성 파일 스냅샷처럼 작업 복사본이 아닌 곳의 글을 읽을 때 쓴다.
 /// `load_project`와 같은 YAML·스키마 판정(`StudioSpecSchema`)을 지나야 한다. 상한을 넘거나 형식이 틀리면 `Err`다(모르는 입력을 선언이 없다고 읽지 않는다)
 pub fn spec_secret_names(text: &str) -> Result<Vec<String>, SpecFailure> {
+    secret_names_of(text).map_err(WorkingSpecError::into_failure)
+}
+
+/// `spec_secret_names`의 몸. 실패를 형식 오류(YAML·스키마, `load_project`도 같은 글에서 실패한다)와 그 밖(상한 초과·스키마를 지난 뒤의 모르는 모양)으로 나눈다
+fn secret_names_of(text: &str) -> Result<Vec<String>, WorkingSpecError> {
     if text.len() > MAX_YAML_BYTES {
-        return Err(SpecFailure::message(format!("{SPEC_FILE}: 파일이 너무 큽니다({MAX_YAML_BYTES}바이트까지)")));
+        return Err(WorkingSpecError::Unread(SpecFailure::message(format!("{SPEC_FILE}: 파일이 너무 큽니다({MAX_YAML_BYTES}바이트까지)"))));
     }
-    let value = parse_yaml(text, SPEC_FILE, false)?;
+    let value = parse_yaml(text, SPEC_FILE, false).map_err(WorkingSpecError::Invalid)?;
     let spec = jangseung_guard::spec_schema::validate("StudioSpecSchema", Some(&value));
     if !spec.issues.is_empty() {
         let issues = spec.issues.iter().map(|issue| format!("{}: {}", path_text(issue), issue.message)).collect();
-        return Err(SpecFailure::issues(format!("{SPEC_FILE} 형식이 올바르지 않습니다"), issues));
+        return Err(WorkingSpecError::Invalid(SpecFailure::issues(format!("{SPEC_FILE} 형식이 올바르지 않습니다"), issues)));
     }
-    let value = spec.value.ok_or_else(|| SpecFailure::message(format!("{SPEC_FILE} 형식이 올바르지 않습니다")))?;
+    let value = spec.value.ok_or_else(|| WorkingSpecError::Unread(SpecFailure::message(format!("{SPEC_FILE} 형식이 올바르지 않습니다"))))?;
     match value.prop("secrets") {
         None => Ok(Vec::new()),
         Some(JsValue::Obj(secrets)) => Ok(secrets.entries_js_order().into_iter().map(|(name, _)| name.to_owned()).collect()),
-        Some(_) => Err(SpecFailure::message(format!("{SPEC_FILE}의 secrets를 읽지 못했습니다"))),
+        Some(_) => Err(WorkingSpecError::Unread(SpecFailure::message(format!("{SPEC_FILE}의 secrets를 읽지 못했습니다")))),
+    }
+}
+
+/// 작업 복사본의 studio.yaml이 선언한 시크릿을 확인하지 못한 까닭(#1879)
+#[derive(Debug, Clone)]
+pub enum WorkingSpecError {
+    /// 끝까지 읽지 못했거나(밖을 가리키는 링크·일반 파일이 아님·상한 초과·열기 오류) 스키마를 지난 뒤의 모양을 알아보지 못했다
+    Unread(SpecFailure),
+    /// 끝까지 읽었지만 YAML·스키마 형식이 틀렸다. 게이트는 같은 파일을 `load_project`로 다시 읽다 같은 까닭으로 실패해 선언 오류로 돌려보낸다
+    Invalid(SpecFailure),
+}
+
+impl WorkingSpecError {
+    pub fn failure(&self) -> &SpecFailure {
+        match self {
+            WorkingSpecError::Unread(failure) | WorkingSpecError::Invalid(failure) => failure,
+        }
+    }
+
+    pub fn into_failure(self) -> SpecFailure {
+        match self {
+            WorkingSpecError::Unread(failure) | WorkingSpecError::Invalid(failure) => failure,
+        }
+    }
+
+    /// 형식 오류인가(끝까지 읽은 글의 YAML·스키마 오류)
+    pub fn is_invalid(&self) -> bool {
+        matches!(self, WorkingSpecError::Invalid(_))
     }
 }
 
 /// 작업 복사본(`dir`)의 studio.yaml이 **지금** 선언한 시크릿 이름(#1862). `load_project`와 같은 규칙(`read_project_text`: 프로젝트 안 경로·밖을 가리키는 링크 거절·
 /// O_NOFOLLOW·일반 파일·상한은 읽기 전)으로 읽고 `spec_secret_names`로 판정한다. 프로젝트 폴더는 있는데 studio.yaml이 없으면 빈 목록이다(선언이 없다).
-/// 그 밖에 읽지 못하거나 형식이 틀리면 `Err`다(모르는 입력을 선언이 없다고 읽지 않는다)
-pub async fn working_spec_secret_names(dir: &str) -> Result<Vec<String>, SpecFailure> {
-    let cwd = std::env::current_dir().map_err(|_| SpecFailure::message("현재 폴더를 알 수 없습니다"))?;
+/// 그 밖에 읽지 못하거나 형식이 틀리면 `Err`다(모르는 입력을 선언이 없다고 읽지 않는다). 형식 오류(`Invalid`)와 읽지 못함(`Unread`)을 나눠 돌려준다(#1879)
+pub async fn working_spec_secret_names(dir: &str) -> Result<Vec<String>, WorkingSpecError> {
+    let cwd = std::env::current_dir().map_err(|_| WorkingSpecError::Unread(SpecFailure::message("현재 폴더를 알 수 없습니다")))?;
     let cwd = cwd.to_string_lossy().into_owned();
     let root = node_path::resolve(&cwd, &[dir]);
     if tokio::fs::metadata(&root).await.is_ok_and(|meta| meta.is_dir()) {
@@ -198,8 +231,8 @@ pub async fn working_spec_secret_names(dir: &str) -> Result<Vec<String>, SpecFai
             return Ok(Vec::new());
         }
     }
-    let text = read_project_text(&cwd, &root, SPEC_FILE).await?;
-    spec_secret_names(&text)
+    let text = read_project_text(&cwd, &root, SPEC_FILE).await.map_err(WorkingSpecError::Unread)?;
+    secret_names_of(&text)
 }
 
 pub async fn load_project(dir: &str) -> Result<JsValue, SpecFailure> {
@@ -284,7 +317,7 @@ mod tests {
         let outside = std::fs::canonicalize(temp.path()).unwrap().join("outside.yaml");
         std::fs::write(&outside, SPEC).unwrap();
         std::os::unix::fs::symlink(&outside, root.join(SPEC_FILE)).unwrap();
-        assert!(working_spec_secret_names(at).await.is_err(), "밖을 가리키는 링크는 선언이 없다고 읽지 않는다");
+        assert!(!working_spec_secret_names(at).await.unwrap_err().is_invalid(), "밖을 가리키는 링크는 선언이 없다고 읽지 않고, 형식 오류로도 읽지 않는다");
         // 가리키는 곳이 없는 링크도 없는 파일이 아니다(모르는 입력)
         std::fs::remove_file(root.join(SPEC_FILE)).unwrap();
         std::os::unix::fs::symlink(root.join("nowhere.yaml"), root.join(SPEC_FILE)).unwrap();
@@ -296,12 +329,14 @@ mod tests {
         let (_temp, root) = dir();
         let at = root.to_str().unwrap();
         std::fs::write(root.join(SPEC_FILE), format!("{SPEC}secrets:\n  lower_case:\n    services: [app]\n")).unwrap();
-        assert!(working_spec_secret_names(at).await.is_err(), "형식 오류");
+        assert!(working_spec_secret_names(at).await.unwrap_err().is_invalid(), "스키마 형식 오류");
+        std::fs::write(root.join(SPEC_FILE), "version: [\n").unwrap();
+        assert!(working_spec_secret_names(at).await.unwrap_err().is_invalid(), "YAML 형식 오류");
         std::fs::remove_file(root.join(SPEC_FILE)).unwrap();
         std::fs::create_dir(root.join(SPEC_FILE)).unwrap();
-        assert!(working_spec_secret_names(at).await.is_err(), "폴더");
+        assert!(!working_spec_secret_names(at).await.unwrap_err().is_invalid(), "폴더는 형식 오류가 아니라 읽지 못한 것이다");
         std::fs::remove_dir(root.join(SPEC_FILE)).unwrap();
         std::fs::write(root.join(SPEC_FILE), format!("{SPEC}#{}\n", "x".repeat(MAX_YAML_BYTES))).unwrap();
-        assert!(working_spec_secret_names(at).await.is_err(), "상한 초과");
+        assert!(!working_spec_secret_names(at).await.unwrap_err().is_invalid(), "상한 초과는 형식 오류가 아니다");
     }
 }
