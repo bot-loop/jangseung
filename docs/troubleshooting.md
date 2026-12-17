@@ -11998,3 +11998,22 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 - 고침: `unicodedata.normalize('NFD', …)`로 만든 글자와 원래 글자가 다른지(`assert_ne!`) 확인하고 다시 돌렸다. 두 판정 모두 막았다. 사례표의 분해형 사례는 처음부터 스크립트로 만들어 영향이 없었다.
 - 교훈: 정규화 시험의 입력은 정규화 함수로 만들고 원래 꼴과 다른지 먼저 확인한다.
 
+## 1120. 이 컴퓨터 방식 세션에서 CLI 자동 업데이트가 띄운 자식 claude를 감시가 훅 없는 CLI로 보아 첫 요청을 실패로 닫았다(#1898)
+- 증상: 2026-12-18 진짜 claude QA. 새 프로젝트에서 `jangseung new` → 폴더 신뢰 창에 `jangseung keys Down Enter`로 답함 → 첫 요청이 바로 게이트 실패로 닫혔다. 사유는 "검증이 붙지 않은 CLI가 터미널에서 돌고 있습니다(pid 49491)"였다. 에이전트의 첫 Bash 호출은 "요청을 닫아 도구를 쓰지 않았습니다"로 거절됐고, CLI 화면에는 `✔ Update installed · /restart to apply`가 떠 있었다.
+- 원인(시각으로 맞춘 추정):
+  - 세션 CLI(pid 48300, 우리 `--settings`가 붙음)는 06:37:22에 떴다.
+  - `~/.local/share/claude/versions/2.1.352`와 `~/.local/bin/claude` 링크는 06:37:56에 바뀌었다(2.1.348 → 2.1.352).
+  - 걸린 pid 49491은 그 사이에 떠서 짧게 살았다.
+  - CLI의 자동 업데이트가 띄운 자식 claude 프로세스를 감시(`find_unhooked_cli`)가 "우리 설정이 붙지 않은 claude"로 봤다.
+  - 이미 최신이라 업데이트를 다시 일으켜 재현하지는 않았다.
+- 고침:
+  - 두 엔진이 함께 쓰는 터미널 환경(`jangseung-session::terminal::gateway::host_terminal_env`)에 `DISABLE_AUTOUPDATER=1`을 넣었다. Claude Code가 문서로 둔 변수다.
+  - 사용자가 `JANGSEUNG_TERMINAL_ENV`로 같은 이름을 넘기며 다른 값을 줘도 이 값이 이긴다.
+  - 감시는 고치지 않았다. 에이전트가 직접 띄운 claude(`claude update` 포함)는 그대로 걸린다. "업데이트처럼 보이는 프로세스는 빼 준다"는 여는 쪽 예외를 두지 않으려는 것이다.
+- 확인:
+  - 고치기 전: 새 시험 둘이 실패했다. Rust는 `left: [] right: ["1"]`(관문 폴더 `Some("/gw")`), vitest는 `expected undefined to be '1'`였다.
+  - 고친 뒤: `engine_terminal_host` 43, `jangseung-session` 터미널 155, vitest 26파일 480이 통과했다.
+  - 고친 줄을 빼는 변이에서는 새 시험과 벡터 시험(`pty_띄우기_값은_진짜_ts와_순서까지_같다`)이 실패했다.
+  - 기대값 벡터: Rust `terminal-host-vectors.json`의 PTY 띄우기 26건, Node `host-terminal-text-vectors.json`의 `hostTerminalEnv` 16건에 이 값을 더했다.
+- 남는 것: jangseung 세션 안에서만 쓰면 CLI가 업데이트되지 않는다. 평소처럼 jangseung 밖에서 `claude`를 쓰거나 `claude update`로 올린다.
+- 교훈: 자기 프로세스를 띄우는 CLI 기능(업데이트 등)은 "훅 없는 CLI" 감시와 부딪친다. 예외를 넓히지 말고 그 기능을 끈다.

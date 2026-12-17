@@ -19,7 +19,7 @@ use std::time::Duration;
 use jangseung_server::engine::terminal_core::{clamp_size, Foreground, OpenOptions, TerminalBackend, TerminalSize, TerminalTarget};
 use jangseung_server::engine::terminal_host::{find_host_cli, first_absolute_line, host_foreground, user_status_line_command, HostBackendConfig, HostTerminalBackend};
 use jangseung_session::terminal::gateway::CliKind;
-use jangseung_session::terminal::host_files::{expected_host_gateway_files, host_shell_job_control, pty_launch, GatewayAddress, HostCliFiles, AGENT_HOOK_SCRIPT};
+use jangseung_session::terminal::host_files::{expected_host_gateway_files, host_shell_job_control, pty_launch, GatewayAddress, HostCliFiles, PtyLaunch, AGENT_HOOK_SCRIPT};
 use common::write_executable;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -188,6 +188,21 @@ fn 서버_환경의_비밀은_pty로_내려가지_않는다() {
         assert!(!names.contains(&hidden), "{hidden}가 내려갔다: {names:?}");
     }
     assert!(names.contains(&"HOME"));
+}
+
+#[test]
+fn 터미널의_cli는_세션_도중_스스로_업데이트하지_않는다() {
+    // #1898: 업데이트가 띄운 자식 claude를 감시가 훅 없는 CLI로 보아 요청을 실패로 닫았다. 감시는 그대로 두고 업데이트를 끈다
+    let pairs_of = |items: &[(&str, &str)]| items.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect::<Vec<(String, String)>>();
+    let value = |launch: &PtyLaunch| launch.env.iter().filter(|(key, _)| key == "DISABLE_AUTOUPDATER").map(|(_, value)| value.clone()).collect::<Vec<_>>();
+    for gateway in [Some("/gw"), None] {
+        let launch = pty_launch(gateway, CliKind::Claude, &pairs_of(&[("HOME", "/h"), ("SHELL", "/bin/zsh")]), None, None, None, &[]).unwrap();
+        assert_eq!(value(&launch), vec!["1".to_owned()], "관문 폴더 {gateway:?}");
+    }
+    // 사용자가 넘길 이름으로 적고 다른 값을 줘도 우리 값이 이긴다(한 번만 들어간다)
+    let env = pairs_of(&[("HOME", "/h"), ("JANGSEUNG_TERMINAL_ENV", "DISABLE_AUTOUPDATER"), ("DISABLE_AUTOUPDATER", "0")]);
+    let launch = pty_launch(Some("/gw"), CliKind::Claude, &env, None, None, None, &[]).unwrap();
+    assert_eq!(value(&launch), vec!["1".to_owned()]);
 }
 
 // ───────────────────────── 사용자 상태 줄 ─────────────────────────

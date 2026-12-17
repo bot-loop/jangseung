@@ -281,6 +281,9 @@ pub fn host_terminal_env(
     }
     set("TERM", "xterm-256color", &mut result);
     set("COLORTERM", "truecolor", &mut result);
+    // CLI가 세션 도중 스스로 업데이트하지 않게 한다(#1898). 업데이트는 자식 claude 프로세스를 띄우는데, 감시(`find_unhooked_cli`)가 그것을
+    // 훅 없는 CLI로 보아 요청을 실패로 닫았다. 감시는 그대로 두고(에이전트가 띄운 claude는 계속 걸린다) 업데이트를 끈다. 사용자가 넘길 이름으로 적어도 이 값이 이긴다
+    set("DISABLE_AUTOUPDATER", "1", &mut result);
     let path = match gateway_dir.filter(|dir| !dir.is_empty()) {
         Some(dir) => {
             let mut parts = vec![Path::new(dir)
