@@ -468,6 +468,32 @@ async fn 시크릿을_선언했거나_확인하지_못하면_직접_수정을_�
     }
 }
 
+/// #1879: 선언을 읽기 전에 잡은 studio.yaml의 지문이 커밋 직전에 달라졌으면(내용이 같아도 다시 쓰였으면) 직접 수정을 커밋하지 않는다. 그대로면 커밋한다
+#[tokio::test]
+async fn 선언을_읽기_전에_잡은_지문이_달라졌으면_직접_수정을_커밋하지_않는다() {
+    use jangseung_io::checkpoint_local::BASIS_CHANGED_REFUSED;
+    use jangseung_server::engine::local_edits::save_local_edits_with_basis;
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let (engine, id) = local_session(&world).await;
+    let user = world.project_dir();
+    let first = session_head(&world, &id);
+    let (boot, shared) = engine.app.live_session(&id).expect("세션");
+    let effects = EngineRevertEffects::new(boot.clone(), shared.clone(), &id);
+    write(&user.join("app/human.txt"), "사람\n");
+    let (print, stamp) = effects.spec_basis().await.expect("지문");
+    std::fs::write(user.join("studio.yaml"), std::fs::read(user.join("studio.yaml")).unwrap()).unwrap();
+    let error = save_local_edits_with_basis(&boot, &shared, &id, &effects, print, stamp).await.expect_err("지문이 달라졌다");
+    assert_eq!(error, BASIS_CHANGED_REFUSED);
+    assert_eq!(session_head(&world, &id), first, "체크포인트를 만들지 않았다");
+    assert_eq!(snapshot_shas(&engine, &id), [first.clone()]);
+    // 지문을 새로 잡으면(그대로면) 같은 저장이 커밋된다
+    let (print, stamp) = effects.spec_basis().await.expect("지문");
+    let done = save_local_edits_with_basis(&boot, &shared, &id, &effects, print, stamp).await.expect("저장");
+    assert!(done.is_some());
+    assert_ne!(session_head(&world, &id), first);
+}
+
 #[tokio::test]
 async fn 사용자_폴더_자리가_바뀌면_직접_수정을_커밋하지_않는다() {
     let _serial = SERIAL.lock().await;

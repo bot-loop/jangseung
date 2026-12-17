@@ -38,6 +38,43 @@ afterEach(() => {
 const write = (file: string, content: string) => writeFile(path.join(root, file), content);
 const read = (file: string) => readFile(path.join(root, file), 'utf8');
 
+/** #1879 ③: 시크릿 찾기를 만든 근거가 커밋 직전에 그대로인가(`SecretFinder.basisUnchanged`). 거짓이거나 던지면 커밋하지 않고 아무것도 스테이징해 두지 않는다 */
+describe('CheckpointStore 커밋 직전 확인(#1879)', () => {
+  const finderWith = (basisUnchanged: (() => Promise<boolean>) | undefined) => Object.assign((_text: string): string[] => [], basisUnchanged ? { basisUnchanged } : {});
+
+  async function staged(store: CheckpointStore): Promise<string> {
+    return (await execFileAsync('git', ['-C', root, 'diff', '--cached', '--name-only'])).stdout.trim();
+  }
+
+  for (const [name, call] of [
+    ['commit', (store: CheckpointStore, findSecrets: ReturnType<typeof finderWith>) => store.commit('요청: 메모', undefined, { findSecrets })],
+    ['commitPaths', (store: CheckpointStore, findSecrets: ReturnType<typeof finderWith>) => store.commitPaths(['api/src/Order.java'], '요청: 메모', undefined, { findSecrets })],
+  ] as const) {
+    it(`${name}: 근거가 달라졌거나 확인하지 못하면 커밋하지 않고 스테이징도 남기지 않는다`, async () => {
+      const store = new CheckpointStore(root);
+      await store.init();
+      await write('api/src/Order.java', 'class Order { int n = 1; }\n');
+      const head = (await execFileAsync('git', ['-C', root, 'rev-parse', 'HEAD'])).stdout.trim();
+      for (const basisUnchanged of [async () => false, async () => Promise.reject(new Error('읽지 못함')), async () => undefined as unknown as boolean]) {
+        await expect(call(store, finderWith(basisUnchanged))).rejects.toThrow(/studio\.yaml이 바뀌었거나|훅이 답하지 못했/);
+        expect((await execFileAsync('git', ['-C', root, 'rev-parse', 'HEAD'])).stdout.trim()).toBe(head);
+        expect(await staged(store)).toBe('');
+      }
+    });
+
+    it(`${name}: 근거가 그대로면 지금처럼 커밋하고, 근거를 주지 않은 찾기는 확인하지 않는다`, async () => {
+      const store = new CheckpointStore(root);
+      await store.init();
+      await write('api/src/Order.java', 'class Order { int n = 1; }\n');
+      let asked = 0;
+      expect(await call(store, finderWith(async () => (asked++, true)))).toMatchObject({ files: ['api/src/Order.java'] });
+      expect(asked).toBe(1);
+      await write('api/src/Order.java', 'class Order { int n = 2; }\n');
+      expect(await call(store, finderWith(undefined))).toMatchObject({ files: ['api/src/Order.java'] });
+    });
+  }
+});
+
 describe('CheckpointStore', () => {
   it('시크릿 값이 들어간 파일이나 메시지는 커밋하지 않고, 값을 에러에 넣지 않는다', async () => {
     const store = new CheckpointStore(root);

@@ -52,6 +52,10 @@ const MAX_PATCH_CHARS: usize = 200_000;
 const GIT_MAX_BUFFER: usize = 64 * 1024 * 1024;
 /// 샌드박스가 프로젝트 폴더에 만드는 생성물. 사용자 프로젝트의 .gitignore를 건드리지 않고 이 저장소에서만 제외한다
 const GENERATED: [&str; 9] = ["node_modules/", ".next/", "build/", ".gradle/", ".venv/", "__pycache__/", "*.tsbuildinfo", "next-env.d.ts", "*.b-studio-relay-*"];
+/// 커밋 직전 확인(`beforeCommit` 훅)이 "찾기를 만든 근거가 바뀌었다"거나 확인하지 못했다고 답했을 때의 글(#1879). 서버 경로·이름·값을 싣지 않는다.
+/// 두 엔진이 같은 글을 쓰도록 여기 한 곳에 둔다
+pub const BASIS_CHANGED_REFUSED: &str = "시크릿 검사를 하는 동안 studio.yaml이 바뀌었거나 다시 확인하지 못해 체크포인트를 남기지 않았습니다. 다시 요청하세요";
+
 /// 중첩 저장소를 찾을 때의 상한. 닿으면 "확인하지 못함"(fail-closed)이다
 const NESTED_LIMIT: usize = 100;
 
@@ -1188,6 +1192,18 @@ impl Repo {
         Ok(leaks)
     }
 
+    /// 커밋 직전 확인(#1879, **막는 쪽**): 시크릿 찾기를 만든 근거(작업 복사본 studio.yaml의 지문)가 그대로인지 훅에 묻는다.
+    /// 훅이 없거나 답하지 못하거나 `current`가 정확히 `true`가 아니면 커밋하지 않는다(모르는 입력은 닫는다). 찾기를 만든 뒤 이 자리까지 선언이 바뀌면
+    /// 새로 선언된 시크릿의 값이 검사 없이 커밋될 수 있다. 훅은 찾기를 만든 쪽이 준 것이라 찾는 쪽과 확인하는 쪽이 같은 파일·같은 지문을 본다
+    async fn assert_basis_current(&self) -> Res<()> {
+        let answer = self.hook(json!({ "op": "beforeCommit" })).await?;
+        if answer.get("current").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            fail(BASIS_CHANGED_REFUSED)
+        }
+    }
+
     /// 트리와 부모를 정해 커밋을 만들고, HEAD가 아직 그 부모일 때만 HEAD를 옮긴다(이슈 #706, 옛 `#commitTree`)
     async fn commit_tree(&self, tree: &str, parent: &str, message: &str, allow_empty: bool) -> Res<String> {
         if !allow_empty {
@@ -1221,6 +1237,7 @@ impl Repo {
         let expected_head = opt_text(input, "expectedHead");
         let has_find_secrets = input.get("hasFindSecrets").and_then(Value::as_bool).unwrap_or(false);
         let has_on_committed = input.get("hasOnCommitted").and_then(Value::as_bool).unwrap_or(false);
+        let has_before_commit = input.get("hasBeforeCommit").and_then(Value::as_bool).unwrap_or(false);
 
         let pending = self.pending_files().await?; // pendingFiles가 중첩 저장소 검사를 겸한다
         if !allow_empty && pending.is_empty() {
@@ -1275,7 +1292,13 @@ impl Repo {
         let text_body = body.as_deref().map(|value| js::trim(value).to_owned());
         let tree = trim(&self.git(g!["write-tree"]).await?);
         let message_text = cg::commit_message(&message, text_body.as_deref(), &trailers);
-        let sha = match self.commit_tree(&tree, &parent, &message_text, allow_empty).await {
+        // 커밋 직전에 찾기를 만든 근거가 그대로인지 본다(#1879). 트리는 위에서 정해졌으니 이 뒤의 변경은 이 커밋에 들지 않는다
+        let basis = if has_before_commit { self.assert_basis_current().await } else { Ok(()) };
+        let committed = match basis {
+            Ok(()) => self.commit_tree(&tree, &parent, &message_text, allow_empty).await,
+            Err(error) => Err(error),
+        };
+        let sha = match committed {
             Ok(sha) => sha,
             Err(error) => {
                 let _ = self.git(cat(vec![g!["reset", "-q"], scope])).await;
@@ -1380,6 +1403,7 @@ impl Repo {
         let trailers = string_array(input.get("trailers"));
         let expected_head = opt_text(input, "expectedHead");
         let has_find_secrets = input.get("hasFindSecrets").and_then(Value::as_bool).unwrap_or(false);
+        let has_before_commit = input.get("hasBeforeCommit").and_then(Value::as_bool).unwrap_or(false);
         let temp_id = text(input, "tempIndexId");
 
         let subdir = dec(&self.subdir().await);
@@ -1427,9 +1451,16 @@ impl Repo {
         if !outside.is_empty() {
             return fail(format!("지정한 경로 밖의 파일이 함께 담겨 체크포인트를 남기지 않았습니다: {}", outside.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
         }
-        self.run_git_env(cat(vec![g!["add", "-A", "--"], scoped]), &literal).await?;
+        self.run_git_env(cat(vec![g!["add", "-A", "--"], scoped.clone()]), &literal).await?;
         let text_body = body.as_deref().map(|value| js::trim(value).to_owned());
         let message_text = cg::commit_message(&message, text_body.as_deref(), &trailers);
+        // 커밋 직전에 찾기를 만든 근거가 그대로인지 본다(#1879). 거절하면 방금 스테이징한 이 경로들을 되돌려 둔다
+        if has_before_commit {
+            if let Err(error) = self.assert_basis_current().await {
+                let _ = self.run_git_env(cat(vec![g!["reset", "-q", "--"], scoped]), &literal).await;
+                return Err(error);
+            }
+        }
         let sha = self.commit_tree(&tree, &parent, &message_text, false).await?;
         let checkpoint = self.checkpoint(&sha).await?;
         let checkpoint_sha = checkpoint.get("sha").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -2105,6 +2136,128 @@ mod tests {
         assert_eq!(unb64(changes[0]["after"].as_str().unwrap()).unwrap(), b"one\n");
         repo.apply_excluded_diff(&changes).await.expect("apply");
         assert_eq!(std::fs::read_to_string(dir.path().join("studio.yaml")).unwrap(), "one\n");
+    }
+
+    /// #1879: 찾기를 만든 뒤 커밋 전에 studio.yaml이 바뀌는 틈을 시험하는 훅. 파일을 보는 `findSecrets`(둘째 부름부터)가 선언을 바꾸고 값이 든 파일을 만든다.
+    /// `beforeCommit`은 찾기를 만들 때(첫 부름) 잡은 studio.yaml의 내용과 지금을 견준다. `answer_before_commit`이 거짓이면 그 훅에 답하지 않는다
+    fn race_hook(dir: &std::path::Path, mutate: bool, answer_before_commit: bool) -> Hook {
+        let dir = dir.to_path_buf();
+        let seen = Arc::new(std::sync::Mutex::new((0usize, None::<Vec<u8>>)));
+        Arc::new(move |request: String| {
+            let (dir, seen) = (dir.clone(), seen.clone());
+            Box::pin(async move {
+                let parsed: Value = serde_json::from_str(&request).ok()?;
+                let spec = || std::fs::read(dir.join("studio.yaml")).unwrap_or_default();
+                match parsed.get("op").and_then(Value::as_str)? {
+                    "findSecrets" => {
+                        let mut seen = seen.lock().unwrap();
+                        seen.0 += 1;
+                        if seen.1.is_none() {
+                            seen.1 = Some(spec());
+                        }
+                        if mutate && seen.0 == 2 {
+                            std::fs::write(dir.join("studio.yaml"), "secrets:\n  K:\n    from: env\n").unwrap();
+                            std::fs::write(dir.join("leak.txt"), "K=sk_fake_1879_race\n").unwrap();
+                        }
+                        Some(json!({ "ok": true, "secrets": [] }).to_string())
+                    }
+                    "beforeCommit" if answer_before_commit => {
+                        let basis = seen.lock().unwrap().1.clone()?;
+                        Some(json!({ "ok": true, "current": basis == spec() }).to_string())
+                    }
+                    _ => None,
+                }
+            })
+        })
+    }
+
+    fn race_repo(dir: &std::path::Path, mutate: bool, answer: bool) -> Repo {
+        init(dir);
+        std::fs::write(dir.join("studio.yaml"), "name: a\n").unwrap();
+        sh(dir, &["add", "-A"]);
+        sh(dir, &["commit", "-q", "-m", "spec"]);
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+        Repo { hook: Some(race_hook(dir, mutate, answer)), ..repo(dir) }
+    }
+
+    fn assert_not_committed(dir: &std::path::Path, before: &str) {
+        assert_eq!(git_text(dir, &["rev-parse", "HEAD"]), before, "HEAD가 움직였다");
+        assert_eq!(git_text(dir, &["diff", "--cached", "--name-only"]), "", "스테이징이 남았다");
+        assert!(!git_text(dir, &["log", "--all", "-p"]).contains("sk_fake_1879_race"), "값이 커밋에 들었다");
+    }
+
+    #[tokio::test]
+    async fn 찾기를_만든_뒤_선언이_바뀌면_커밋하지_않고_스테이징도_남기지_않는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = race_repo(dir.path(), true, true);
+        let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
+        let result = repo.commit(&json!({ "message": "m", "hasFindSecrets": true, "hasBeforeCommit": true })).await;
+        assert!(matches!(&result, Err(Fail::Checkpoint(message)) if message == BASIS_CHANGED_REFUSED), "{result:?}");
+        assert_not_committed(dir.path(), &before);
+    }
+
+    #[tokio::test]
+    async fn 선언이_그대로면_같은_훅으로_커밋된다() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = race_repo(dir.path(), false, true);
+        let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
+        let checkpoint = repo.commit(&json!({ "message": "m", "hasFindSecrets": true, "hasBeforeCommit": true })).await.expect("커밋된다");
+        assert_ne!(checkpoint.get("sha").and_then(Value::as_str).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn 커밋_직전_확인에_훅이_답하지_못하면_커밋하지_않는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = race_repo(dir.path(), false, false);
+        let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
+        let result = repo.commit(&json!({ "message": "m", "hasFindSecrets": true, "hasBeforeCommit": true })).await;
+        assert!(matches!(result, Err(Fail::Hook)), "{result:?}");
+        assert_not_committed(dir.path(), &before);
+    }
+
+    /// `current`가 없거나 참이 아닌 답은 "그대로"가 아니다(모르는 답은 닫는다)
+    #[tokio::test]
+    async fn 커밋_직전_확인의_답에_current가_참이_아니면_커밋하지_않는다() {
+        for answer in [json!({ "ok": true }), json!({ "ok": true, "current": "true" }), json!({ "ok": true, "current": null })] {
+            let dir = tempfile::tempdir().unwrap();
+            init(dir.path());
+            std::fs::write(dir.path().join("a.txt"), "b\n").unwrap();
+            let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
+            let reply = answer.to_string();
+            let hook: Hook = Arc::new(move |request: String| {
+                let reply = reply.clone();
+                Box::pin(async move {
+                    match serde_json::from_str::<Value>(&request).ok()?.get("op").and_then(Value::as_str)? {
+                        "findSecrets" => Some(json!({ "ok": true, "secrets": [] }).to_string()),
+                        "beforeCommit" => Some(reply),
+                        _ => None,
+                    }
+                })
+            });
+            let mut repo = Repo { hook: Some(hook), ..repo(dir.path()) };
+            let result = repo.commit(&json!({ "message": "m", "hasFindSecrets": true, "hasBeforeCommit": true })).await;
+            assert!(matches!(&result, Err(Fail::Checkpoint(message)) if message == BASIS_CHANGED_REFUSED), "{answer}: {result:?}");
+            assert_not_committed(dir.path(), &before);
+        }
+    }
+
+    #[tokio::test]
+    async fn 경로_범위_커밋도_찾기를_만든_뒤_선언이_바뀌면_커밋하지_않는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = race_repo(dir.path(), true, true);
+        let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
+        let input = json!({ "paths": ["a.txt", "leak.txt", "studio.yaml"], "message": "m", "hasFindSecrets": true, "hasBeforeCommit": true, "tempIndexId": "t1" });
+        let result = repo.commit_paths(&input).await;
+        assert!(matches!(&result, Err(Fail::Checkpoint(message)) if message == BASIS_CHANGED_REFUSED), "{result:?}");
+        assert_not_committed(dir.path(), &before);
+    }
+
+    #[tokio::test]
+    async fn 경로_범위_커밋은_선언이_그대로면_커밋된다() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = race_repo(dir.path(), false, true);
+        let input = json!({ "paths": ["a.txt"], "message": "m", "hasFindSecrets": true, "hasBeforeCommit": true, "tempIndexId": "t1" });
+        assert!(!repo.commit_paths(&input).await.expect("커밋된다").is_null());
     }
 
     #[tokio::test]

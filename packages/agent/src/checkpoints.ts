@@ -336,6 +336,20 @@ const EXCLUDED_DIRNAME = 'b-studio/excluded';
 // 백업·제외 스냅샷의 나머지 모양(한도 10개/200MB·스냅샷 200개, staging 폴더 이름)은 Rust(`crates/jangseung-io/src/checkpoint_local.rs`)가 안다.
 // TS는 `excludedSnapshotFile`이 읽는 폴더 이름만 안다.
 
+/** `beforeCommit` 훅(#1879): 근거가 그대로일 때만 `current: true`. 던지면 훅 실패라 커밋하지 않는다(코어가 같은 글로 닫는다) */
+function beforeCommitHook(basisUnchanged: () => Promise<boolean>): (request: Record<string, unknown>) => Promise<unknown> {
+  return async () => ({ current: (await basisUnchanged().catch(() => false)) === true });
+}
+
+/**
+ * 시크릿 찾기(#1879). 찾기를 만든 근거가 있으면 `basisUnchanged`로 함께 준다: 커밋 직전(스테이징·트리 쓰기 뒤, 커밋을 만들기 전)에 부르고,
+ * `true`일 때만 커밋한다. `false`이거나 던지면(근거를 다시 보지 못했다) 커밋하지 않고 "모른다"(통과가 아님)로 닫는다.
+ * 찾기와 그 근거를 한 값으로 묶어 찾는 쪽과 확인하는 쪽이 같은 근거를 보게 한다
+ */
+export type SecretFinder = ((text: string) => string[]) & {
+  basisUnchanged?: () => Promise<boolean>;
+};
+
 /**
  * 세션 작업 복사본의 Git 기록으로 체크포인트를 관리한다.
  * 게이트를 통과한 변경만 남기고, 통과하지 못한 변경은 되돌릴 수 있게 하는 것이 목적이다.
@@ -656,7 +670,7 @@ export class CheckpointStore {
       onCommitted,
     }: {
       allowEmpty?: boolean;
-      findSecrets?: (text: string) => string[];
+      findSecrets?: SecretFinder;
       trailers?: readonly string[];
       /** 검증한 내용의 지문. 다르면 StagedMismatchError */
       expectStaged?: ReadonlyMap<string, string>;
@@ -673,6 +687,7 @@ export class CheckpointStore {
     const staged = expectStaged ? [...expectStaged].map(([file, print]) => [encodeLoneSurrogates(file), encodeLoneSurrogates(print)] as [string, string]) : null;
     const hooks: Record<string, (request: Record<string, unknown>) => Promise<unknown>> = {};
     if (findSecrets) hooks.findSecrets = async (request) => ({ secrets: findSecrets(String(request.text ?? '')) });
+    if (findSecrets?.basisUnchanged) hooks.beforeCommit = beforeCommitHook(findSecrets.basisUnchanged);
     if (onCommitted) hooks.onCommitted = async (request) => void onCommitted(String(request.sha ?? ''));
     const checkpoint = await this.#remote<Checkpoint | null>(
       'commit',
@@ -685,6 +700,7 @@ export class CheckpointStore {
         expectExcluded: expectExcluded ? [...expectExcluded] : null,
         expectedHead: expectedHead ?? null,
         hasFindSecrets: findSecrets !== undefined,
+        hasBeforeCommit: findSecrets?.basisUnchanged !== undefined,
         hasOnCommitted: onCommitted !== undefined,
       },
       { ...this.#excludedFilesHooks(), ...hooks },
@@ -744,11 +760,12 @@ export class CheckpointStore {
       findSecrets,
       trailers = [],
       expectedHead,
-    }: { findSecrets?: (text: string) => string[]; trailers?: readonly string[]; expectedHead?: string } = {},
+    }: { findSecrets?: SecretFinder; trailers?: readonly string[]; expectedHead?: string } = {},
   ): Promise<Checkpoint | undefined> {
     await this.#assertNoHiddenIndexChanges();
     const hooks: Record<string, (request: Record<string, unknown>) => Promise<unknown>> = {};
     if (findSecrets) hooks.findSecrets = async (request) => ({ secrets: findSecrets(String(request.text ?? '')) });
+    if (findSecrets?.basisUnchanged) hooks.beforeCommit = beforeCommitHook(findSecrets.basisUnchanged);
     const checkpoint = await this.#remote<Checkpoint | null>(
       'commitPaths',
       {
@@ -758,6 +775,7 @@ export class CheckpointStore {
         trailers: [...trailers],
         expectedHead: expectedHead ?? null,
         hasFindSecrets: findSecrets !== undefined,
+        hasBeforeCommit: findSecrets?.basisUnchanged !== undefined,
         // 임시 인덱스 이름. 옛 코드처럼 TS의 backupId()를 한 번 소비한다
         tempIndexId: paths.length > 0 ? backupId() : '',
       },

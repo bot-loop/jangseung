@@ -933,9 +933,13 @@ mod save_body {
     }
 
     pub async fn save(effects: &dyn SaveEffects, tracked: &BTreeMap<String, String>) -> SaveResult {
+        save_with(effects, &|| tracked.clone()).await
+    }
+
+    /// `save`와 같되 게이트가 본 지문을 주는 함수(`provide`)를 갈아 끼운다. 커밋 안에서 시크릿 찾기를 만들기 **전에** 불린다(#1879의 시험이 선언을 바꾸는 자리)
+    pub async fn save_with(effects: &dyn SaveEffects, provide: &(dyn Fn() -> BTreeMap<String, String> + Sync)) -> SaveResult {
         let facts = commit_facts();
-        let provide = || tracked.clone();
-        let request = SaveRequest { run_id: "run-1", request: "메모를 남겨 줘", request_is_answer: false, facts: &facts, tracked: &provide, on_committed: None, gate_checks: Some(vec![js_json::object(vec![("name", Some(JsValue::str("run")))])]) };
+        let request = SaveRequest { run_id: "run-1", request: "메모를 남겨 줘", request_is_answer: false, facts: &facts, tracked: provide, on_committed: None, gate_checks: Some(vec![js_json::object(vec![("name", Some(JsValue::str("run")))])]) };
         save_checkpoint(effects, &request).await
     }
 
@@ -1499,6 +1503,57 @@ async fn 마지막_체크포인트의_생성_파일_스냅샷이_시크릿을_�
     let tap = EventTap::open(&engine, &session.id).await;
     let result = save(&effects, &tracked).await;
     assert_refused_for_secrets(result, &before, &world, &engine, &ctx, &tap).await;
+    stop(&engine, &session.id).await;
+}
+
+/// #1879의 틈: 선언을 읽기 전에 잡은 studio.yaml의 지문이 커밋 직전에 달라졌으면 커밋하지 않는다. 내용이 같아도 다시 쓰였으면 막는다
+/// (`tracked`는 시크릿 확인보다 먼저 불리므로 거기서 바꾸면 "확인한 뒤 바뀐" 것과 같은 지문 차이다)
+#[tokio::test]
+async fn 선언을_읽기_전에_잡은_지문이_커밋_직전에_달라지면_체크포인트를_남기지_않는다() {
+    use jangseung_server::engine::checkpoint_commit::{CommitFailure, OtherFailure};
+    use jangseung_io::checkpoint_local::BASIS_CHANGED_REFUSED;
+    use save_body::*;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let ctx = ctx(&engine, &session.id);
+    let effects = effects(&ctx, &engine, ok_reconcile());
+    let dir = world.work_dir(&session.id);
+    let before = (list_shas(&engine, &session.id), ctx.boot.git_memory(), head(&world, &session.id), commits(&world, &session.id));
+    std::fs::write(dir.join("note.txt"), "메모\n").unwrap();
+    let tracked = tracked(&ctx, &world, &["note.txt"]).await;
+    let spec = dir.join("studio.yaml");
+    let result = save_with(&effects, &|| {
+        // 내용은 그대로 두고 다시 쓴다: 선언을 바꿨다 되돌려도 변경 시각은 남는다(내용만 견주면 놓친다). 내용이 달랐다면 스테이징 대조가 먼저 걸린다
+        std::fs::write(&spec, std::fs::read(&spec).unwrap()).unwrap();
+        tracked.clone()
+    })
+    .await;
+    let SaveResult::Failed(failed) = result else { panic!("지문이 달라졌는데 저장이 통과했습니다: {result:?}") };
+    let error = failed.commit_error.expect("커밋 오류");
+    assert_eq!(error.failure, CommitFailure::Other(OtherFailure::Checkpoint(BASIS_CHANGED_REFUSED.to_owned())));
+    assert_eq!(error.committed_sha, None, "update-ref 앞에서 멈춰야 한다");
+    assert_eq!(list_shas(&engine, &session.id), before.0);
+    assert_eq!(ctx.boot.git_memory(), before.1);
+    assert_eq!((head(&world, &session.id), commits(&world, &session.id)), (before.2.clone(), before.3));
+    assert!(ctx.boot.gated_checkpoints().is_empty());
+    stop(&engine, &session.id).await;
+}
+
+/// 같은 저장이라도 선언 파일이 그대로면 지금처럼 커밋된다(오탐 없음)
+#[tokio::test]
+async fn 선언_파일이_그대로면_같은_저장이_커밋된다() {
+    use save_body::*;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let ctx = ctx(&engine, &session.id);
+    let effects = effects(&ctx, &engine, ok_reconcile());
+    let dir = world.work_dir(&session.id);
+    let before = commits(&world, &session.id);
+    std::fs::write(dir.join("note.txt"), "메모\n").unwrap();
+    let tracked = tracked(&ctx, &world, &["note.txt"]).await;
+    let result = save(&effects, &tracked).await;
+    assert!(matches!(result, SaveResult::Passed(_)), "{result:?}");
+    assert_eq!(commits(&world, &session.id), before + 1);
     stop(&engine, &session.id).await;
 }
 
