@@ -284,7 +284,9 @@ class LocalDockerSandbox implements Sandbox {
   readonly #readiness: Partial<ReadinessPolicy>;
   /** docker 명령의 프로세스 환경으로만 넘긴다. override 파일에는 이름만 있다 */
   readonly #secrets: Record<string, string>;
-  readonly #redactor: Redactor;
+  /** 가림·찾기에 쓰는 (이름, 값): 만들 때 받은 값 뒤에 세션 중에 더한 값(`addSecrets`, #1879). 넓히기만 한다 */
+  readonly #redactEntries: Array<[string, string]>;
+  #redactor: Redactor;
   readonly #edgeScript: string;
   /** 컨테이너를 만드는 up 직전마다 compose 파일에서 다시 계산한다(#refreshGitMask) */
   #gitMask: Record<string, MaskVolume[]>;
@@ -335,7 +337,8 @@ class LocalDockerSandbox implements Sandbox {
     this.#statsTimeoutMs = options.statsTimeoutMs ?? STATS_TIMEOUT_MS;
     this.#dependencyPollMs = options.dependencyPollMs ?? DEPENDENCY_POLL_MS;
     this.#secrets = secrets;
-    this.#redactor = new Redactor(secrets);
+    this.#redactEntries = Object.entries(secrets);
+    this.#redactor = new Redactor(this.#redactEntries);
   }
 
   /**
@@ -574,6 +577,17 @@ class LocalDockerSandbox implements Sandbox {
 
   findSecrets(text: string): string[] {
     return this.#redactor.find(text);
+  }
+
+  addSecrets(secrets: Record<string, string>): void {
+    let added = false;
+    for (const [name, value] of Object.entries(secrets)) {
+      if (!value || this.#redactEntries.some(([held, known]) => held === name && known === value)) continue;
+      this.#redactEntries.push([name, value]);
+      added = true;
+    }
+    // 바꿔 끼우기만 한다: 이미 쥔 값은 빼지 않는다. 가리는 자리는 모두 부를 때마다 이 필드를 읽는다
+    if (added) this.#redactor = new Redactor(this.#redactEntries);
   }
 
   /**

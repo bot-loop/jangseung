@@ -26,6 +26,13 @@ export const CHECKPOINT_SECRETS_UNKNOWN = '마지막 체크포인트의 studio.y
 /** 세션 중의 찾기(#1862)가 확인하지 못했을 때 `find`가 던지는 글. 서버 경로와 값을 싣지 않는다 */
 export const SESSION_SECRETS_UNKNOWN = '작업 복사본이나 마지막 체크포인트의 studio.yaml이 선언한 시크릿을 확인하지 못해 시크릿 검사 없이 체크포인트로 남기지 않았습니다(까닭은 서버 로그에 있습니다)';
 
+/** 게이트의 누출 검사(#1879)가 같은 까닭으로 바뀐 파일을 확인하지 못했을 때 던지는 글. 서버 경로와 값을 싣지 않는다 */
+export const GATE_SECRETS_UNKNOWN = '작업 복사본이나 마지막 체크포인트의 studio.yaml이 선언한 시크릿을 확인하지 못해 바뀐 파일의 시크릿 검사를 끝내지 못했습니다(까닭은 서버 로그에 있습니다)';
+
+/** 세션 중에 선언된 시크릿을 확인하지 못해 출력에서 다 가리지 못할 수 있을 때 세션에 한 번 남기는 알림(#1879). 서버 경로·이름·값을 싣지 않는다 */
+export const SECRETS_UNREDACTED_NOTICE =
+  'studio.yaml이 선언한 시크릿 중 확인하지 못한 것이 있어, 그 값은 화면·기록에서 가려지지 않을 수 있습니다. 확인할 때까지 바뀐 파일은 검증을 통과하지 못하고 체크포인트로 남지 않습니다(까닭은 서버 로그에 있습니다)';
+
 type Declared = { ok: true; secrets: Array<[string, SecretSpec]> } | { ok: false; reason: string };
 
 function declaredIn(source: string, where: string): Declared {
@@ -179,59 +186,98 @@ export interface HeldSecrets {
   find: (text: string) => string[];
 }
 
+/** 세션 중의 시크릿 찾기(#1862)와, 그 시점의 선언 중 세션이 쥐지 않은 이름의 값(#1879) */
+export interface SessionSecretFinder extends ResumeSecretFinder {
+  /**
+   * 쥐지 않은 이름 중 값을 구한 것(이름 → 값). 출력 가림에 더한다(`Sandbox.addSecrets`). `known`이 거짓이어도 구한 만큼은 든다:
+   * 선언 하나를 읽지 못해도 나머지 선언에서 구한 값은 가린다
+   */
+  added: Record<string, string>;
+  /**
+   * 확인하지 못한 까닭이 **작업 복사본 studio.yaml의 형식 오류 하나뿐**인가(파일은 끝까지 읽었고, 다른 선언은 모두 읽고 그 값도 모두 구했다).
+   * 이때 게이트는 같은 파일을 다시 읽다 선언 오류로 돌려보내므로, 누출 검사는 `known`(구한 값)으로 찾고 판정은 게이트의 선언 오류에 맡긴다(#1879).
+   * 체크포인트의 찾기는 이 값과 상관없이 던진다(두 번째 겹)
+   */
+  onlyWorkingSpecInvalid: boolean;
+  /** 구한 값(쥔 값 ∪ `added`)으로 찾는다. `known`이 거짓이어도 던지지 않는다 */
+  findKnown: (text: string) => string[];
+}
+
 /**
  * 세션 중에 남기는 체크포인트(게이트 체크포인트·문서 체크포인트·되돌리기의 문서 지키기·내 폴더 방식의 직접 수정)의 시크릿 찾기(#1862).
+ * 게이트의 시크릿 누출 검사와 출력 가림도 같은 선언으로 찾고 가린다(#1879).
  * 찾는 선언은 **그 시점의 선언**이다: 세션이 쥔 시크릿(샌드박스를 만들 때의 선언) ∪ 작업 복사본의 지금 studio.yaml ∪ 마지막 체크포인트의 선언(커밋 판과 생성 파일 스냅샷).
  * 마지막 체크포인트는 세션이 기억한 것(`remembered`)과 지금 git HEAD **둘 다**다(커밋은 HEAD 위에 놓인다. 둘이 다르면 둘 다 읽는다).
  * 거부 목록(찾아서 막는 쪽)이라 넓혀도 더 막을 뿐이다. 쥐지 않은 이름의 값은 만들 때와 같은 곳(서버 환경 변수·시크릿 파일)에서 지금 다시 구한다.
  * 선언을 읽지 못했거나 쥐지 않은 이름의 값을 구하지 못하면 `known: false`이고 `find`는 부르면 던진다(#1859와 같은 규칙):
- * 남길 파일이 없어 찾기를 부르지 않으면 아무것도 막지 않고, 남길 파일이 있으면 그 체크포인트를 만들지 않는다. 이 함수 자신은 던지지 않는다
+ * 남길 파일이 없어 찾기를 부르지 않으면 아무것도 막지 않고, 남길 파일이 있으면 그 체크포인트를 만들지 않는다.
+ * 한 곳에서 실패해도 나머지 곳은 끝까지 읽고 구할 수 있는 값은 모두 구한다(`added`, 가림에 쓴다). 이 함수 자신은 던지지 않는다
  */
 export async function sessionSecretFinder(
   checkpoints: CheckpointStore,
   remembered: string | undefined,
   project: LoadedProject,
   held: HeldSecrets,
-): Promise<ResumeSecretFinder> {
-  const unknown = (reason: string): ResumeSecretFinder => ({
-    known: false,
-    reason,
-    find: () => {
-      throw new CheckpointError(SESSION_SECRETS_UNKNOWN);
-    },
-  });
+): Promise<SessionSecretFinder> {
+  const secrets = new Map<string, SecretSpec>();
+  let failure: string | undefined;
+  let failures = 0;
+  let workingSpecInvalid = false;
+  const fail = (reason: string) => {
+    failure ??= reason;
+    failures += 1;
+  };
+  const add = (declared: Declared) => {
+    if (!declared.ok) return fail(declared.reason);
+    for (const [name, spec] of declared.secrets) if (!secrets.has(name)) secrets.set(name, spec);
+  };
   try {
-    const secrets = new Map<string, SecretSpec>();
-    const add = (declared: Array<[string, SecretSpec]>) => {
-      for (const [name, spec] of declared) if (!secrets.has(name)) secrets.set(name, spec);
-    };
     const working = await readWorkingSpec(project.root);
-    if (!working.ok) return unknown(working.reason);
-    if (working.text !== undefined) {
+    if (!working.ok) fail(working.reason);
+    else if (working.text !== undefined) {
       const declared = declaredIn(working.text, '작업 복사본');
-      if (!declared.ok) return unknown(declared.reason);
-      add(declared.secrets);
+      if (!declared.ok) workingSpecInvalid = true;
+      add(declared);
     }
-    const head = (await checkpoints.list(1))[0]?.sha;
-    for (const sha of new Set([remembered, head].filter((sha): sha is string => sha !== undefined))) {
-      const declared = await checkpointDeclaredSecrets(checkpoints, sha);
-      if (!declared.ok) return unknown(declared.reason);
-      add(declared.secrets);
-    }
-    const heldNames = new Set(held.names);
-    const extra = [...secrets].filter(([name]) => !heldNames.has(name));
-    if (extra.length === 0) return { known: true, find: held.find };
-    let extraValues: Record<string, string>;
-    try {
-      extraValues = await resolveSecrets({ ...project, secrets: extra });
-    } catch (error) {
-      // SecretError의 글에는 이름과 까닭만 있고 값은 없다
-      return unknown(`세션을 만든 뒤 선언된 시크릿의 값을 구하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const extraRedactor = new Redactor(extraValues);
-    return { known: true, find: (text) => [...new Set([...held.find(text), ...extraRedactor.find(text)])] };
   } catch (error) {
     // 예상하지 못한 실패도 확인하지 못한 것이다(통과시키지 않는다)
-    return unknown(`시크릿 선언을 확인하다 실패했습니다: ${error instanceof Error ? error.message : String(error)}`);
+    fail(`시크릿 선언을 확인하다 실패했습니다: ${error instanceof Error ? error.message : String(error)}`);
   }
+  try {
+    const head = (await checkpoints.list(1))[0]?.sha;
+    for (const sha of new Set([remembered, head].filter((sha): sha is string => sha !== undefined))) add(await checkpointDeclaredSecrets(checkpoints, sha));
+  } catch (error) {
+    fail(`시크릿 선언을 확인하다 실패했습니다: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const heldNames = new Set(held.names);
+  const extra = [...secrets].filter(([name]) => !heldNames.has(name));
+  let added: Record<string, string> = {};
+  if (extra.length > 0) {
+    try {
+      added = await resolveSecrets({ ...project, secrets: extra });
+    } catch (error) {
+      // SecretError의 글에는 이름과 까닭만 있고 값은 없다
+      fail(`세션을 만든 뒤 선언된 시크릿의 값을 구하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+      // 가림에 쓸 값은 이름마다 따로 구한다(값이 없는 이름 하나 때문에 구할 수 있는 값까지 가리지 못하지 않게)
+      for (const entry of extra) {
+        const one = await resolveSecrets({ ...project, secrets: [entry] }).catch(() => ({}) as Record<string, string>);
+        added = { ...added, ...one };
+      }
+    }
+  }
+  const extraRedactor = Object.keys(added).length > 0 ? new Redactor(added) : undefined;
+  const findKnown = extraRedactor ? (text: string) => [...new Set([...held.find(text), ...extraRedactor.find(text)])] : held.find;
+  if (failure !== undefined) {
+    return {
+      known: false,
+      reason: failure,
+      added,
+      onlyWorkingSpecInvalid: workingSpecInvalid && failures === 1,
+      findKnown,
+      find: () => {
+        throw new CheckpointError(SESSION_SECRETS_UNKNOWN);
+      },
+    };
+  }
+  return { known: true, added, onlyWorkingSpecInvalid: false, findKnown, find: findKnown };
 }

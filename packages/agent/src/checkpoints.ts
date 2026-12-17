@@ -772,8 +772,13 @@ export class CheckpointStore {
    * 이 메서드의 책임이 아니다(어떤 경로가 "문서"인지는 studio 쪽 정책이다) — 부르는 쪽이 discard() 전에
    * 문서만 먼저 체크포인트로 남겨야 한다.
    */
-  async discard(): Promise<{ files: string[]; patch: string; backup?: DiscardBackup }> {
-    const result = await this.#remote<{ files: string[]; patch: string; backup: DiscardBackup | null }>('discard', {}, { ...this.#excludedFilesHooks(), ...this.#backupIdentityHooks() });
+  /** `redact`를 주면 돌려주는 패치(되돌림 이벤트에 실린다)를 자르기 전에 가린다(#1879, `patch`와 같다) */
+  async discard(redact?: (text: string) => string): Promise<{ files: string[]; patch: string; backup?: DiscardBackup }> {
+    const result = await this.#remote<{ files: string[]; patch: string; backup: DiscardBackup | null }>(
+      'discard',
+      redact ? { redact: true } : {},
+      { ...this.#excludedFilesHooks(), ...this.#backupIdentityHooks(), ...(redact ? { redact: async (request: Record<string, unknown>) => ({ text: redact(String(request.text ?? '')) }) } : {}) },
+    );
     return { files: result.files, patch: result.patch, backup: result.backup ?? undefined };
   }
 

@@ -185,6 +185,11 @@ export interface GateOptions {
    */
   recheck?: true;
   /**
+   * 바뀐 파일의 시크릿 누출 검사가 쓸 찾기를 만든다(#1879). 서비스 확인을 시작할 때마다(시도마다) 부른다. 없으면 `sandbox.findSecrets`(샌드박스를 만들 때의 선언)다.
+   * 세션은 그 시점의 선언으로 찾는 함수를 돌려준다. 선언을 확인하지 못했으면 부르면 던지는 함수를 돌려준다(바뀐 파일이 있으면 검증이 끝나지 않는다)
+   */
+  secretFinder?: () => Promise<(text: string) => string[]>;
+  /**
    * 선언한 시험이 실패했을 때 변경 전 기준(마지막 체크포인트)에서 같은 시험을 다시 돌려 "변경 전에도 실패 / 이번 변경으로 실패 / 변경 전 결과 모름" 라벨을
    * 피드백에 붙이는 기준(이슈 #1435, `test-baseline.ts`). 없으면 라벨은 "모름"이다. 통과·실패 판정과 재시도 횟수는 이 값과 무관하다
    */
@@ -474,6 +479,7 @@ export class VerificationGate {
         start: { signal, onStatus: onServiceStatus },
         ...(alsoRestart.length > 0 ? { alsoRestart } : {}),
       }),
+      ...(this.#options.secretFinder ? { secretFinder: this.#options.secretFinder } : {}),
       outsideSync: async () => (await this.#outsideTracker?.sync())?.rejected ?? [],
       reviewDeclaredChecks: () => this.#reviewDeclaredChecks(),
       requirementRecordChecks: () => this.#requirementRecordChecks(),
