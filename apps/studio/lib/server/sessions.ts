@@ -747,7 +747,8 @@ async function startSession({
           // 체크포인트 저장소와 세션 상태는 사용자 폴더의 .git과 섞이지 않게 세션 폴더에 둔다
           workDir = source.root;
           stateDir = sessionDir;
-          checkpoints = new CheckpointStore(workDir, { author, gitDir: path.join(stateDir, '.git') });
+          // pinWorkTree: 만들 때 폴더의 실제 경로를 기억해, 자리가 링크·파일로 바뀌면 되돌리기·버리기가 그 너머를 건드리지 않는다(#1885)
+          checkpoints = new CheckpointStore(workDir, { author, gitDir: path.join(stateDir, '.git'), pinWorkTree: true });
           firstCheckpoint = await checkpoints.init('세션 시작 (내 폴더)');
           return;
         }
@@ -1283,7 +1284,7 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
 
     const checkpoints = new CheckpointStore(workDir, {
       author: gitAuthor(),
-      ...(local ? { gitDir: path.join(stateDirOf(data.snapshot), '.git') } : { excludedFiles: generatedFilePaths }),
+      ...(local ? { gitDir: path.join(stateDirOf(data.snapshot), '.git'), pinWorkTree: true } : { excludedFiles: generatedFilePaths }),
     });
     const projectRoot = await checkpoints.projectRoot();
     // 이른 거절: 아무것도 바꾸기 전에 작업 복사본의 프로젝트·시크릿을 읽어 상태 코드를 정한다. 복사 모드는 이 값으로 샌드박스·세션을 만들지 않는다:
