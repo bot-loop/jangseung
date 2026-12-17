@@ -366,11 +366,18 @@ impl GatewayHandlers for TerminalHooks {
             let effects: Arc<dyn PreToolEffects> = Arc::new(EnginePreToolEffects::new(self.app.clone(), live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             let host: Arc<dyn PreToolHost> = host;
-            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
-            refresh_secrets(&live.boot, &self.shared, &self.id).await;
-            // 화면의 "지금 하는 일"(#920): 도구를 쓰기 시작했다. 판정 앞에서 남긴다(읽기 도구도 이 훅으로 온다). 세션이 비밀 값을 쥐면 대상을 싣지 않는다
-            live.boot.activity().note_tool_use(input, at_ms(), live.boot.has_secrets());
-            let outcome = match tokio::spawn(pre_tool_decision(host, effects, usage, PreToolInput::from_hook(input))).await {
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다.
+            // 다시 읽기는 판정과 같은 태스크에서 돈다: 기다리는 사이 훅 연결이 끊겨 이 Future가 버려져도 기준 만들기와 판정이 끝까지 돈다(#1780 조건 4·5)
+            let (boot, shared, id) = (live.boot.clone(), self.shared.clone(), self.id.clone());
+            let hook = input.clone();
+            let outcome = match tokio::spawn(async move {
+                refresh_secrets(&boot, &shared, &id).await;
+                // 화면의 "지금 하는 일"(#920): 도구를 쓰기 시작했다. 판정 앞에서 남긴다(읽기 도구도 이 훅으로 온다). 세션이 비밀 값을 쥐면 대상을 싣지 않는다
+                boot.activity().note_tool_use(&hook, at_ms(), boot.has_secrets());
+                pre_tool_decision(host, effects, usage, PreToolInput::from_hook(&hook)).await
+            })
+            .await
+            {
                 Ok(outcome) => outcome,
                 Err(_) => Err("쓰기 직전 처리가 비정상으로 끝났습니다".to_owned()),
             };
@@ -419,14 +426,21 @@ impl GatewayHandlers for TerminalHooks {
             if live.mode != TerminalMode::Host {
                 return Ok(ToolOutcome { ok: false, content: format!("[jangseung] {name}: 컨테이너 방식 터미널의 도구는 이 엔진이 옮기지 않았습니다") });
             }
-            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
-            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
             let effects: Arc<dyn PreToolEffects> = Arc::new(EnginePreToolEffects::new(self.app.clone(), live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             let host: Arc<dyn PreToolHost> = host;
             let deps = ToolDeps { host, effects, usage, body: self.service_body(&live.boot), project: (*live.boot.project()).clone() };
-            match tokio::spawn(run_terminal_tool(deps, name.to_owned(), args.to_owned())).await {
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다.
+            // 다시 읽기는 도구 처리와 같은 태스크에서 돈다: 기다리는 사이 연결이 끊겨도 줄·기록이 끝까지 돈다
+            let (boot, shared, id) = (live.boot.clone(), self.shared.clone(), self.id.clone());
+            let (name_owned, args_owned) = (name.to_owned(), args.to_owned());
+            match tokio::spawn(async move {
+                refresh_secrets(&boot, &shared, &id).await;
+                run_terminal_tool(deps, name_owned, args_owned).await
+            })
+            .await
+            {
                 Ok(outcome) => outcome,
                 Err(_) => Err("도구 처리가 비정상으로 끝났습니다".to_owned()),
             }
@@ -506,16 +520,17 @@ impl GatewayHandlers for TerminalHooks {
     fn stop_failure<'a>(&'a self, input: &'a HookInput) -> BoxFut<'a, Result<(), String>> {
         Box::pin(pulsed(async move {
             let live = self.session()?;
-            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
-            refresh_secrets(&live.boot, &self.shared, &self.id).await;
             note_prompt_arrived(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
             // 화면의 "지금 하는 일"을 지운다. 마지막 답에는 오류 글이 남는다
             live.boot.activity().note_turn_ended(input, at_ms(), live.boot.has_secrets());
             let violation = self.app.terminal_violation_host(&self.id).await?;
             let error = input.prop("error").and_then(JsValue::as_str).map(str::to_owned);
             let ticket = self.app.turn_tasks().enter();
+            // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다. 닫기와 같은 태스크에서 돈다(끊겨도 닫기가 멈추지 않는다)
+            let (boot, shared, id) = (live.boot.clone(), self.shared.clone(), self.id.clone());
             match tokio::spawn(async move {
                 let _ticket = ticket;
+                refresh_secrets(&boot, &shared, &id).await;
                 terminal_turn_failed(&violation, error.as_deref()).await;
             })
             .await
