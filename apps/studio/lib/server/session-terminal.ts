@@ -444,8 +444,15 @@ export function resolveSelfAgentPaths(repoRoot: string = path.join(process.cwd()
  */
 export function hostTerminalForeground(place: string, cli: HostCli | undefined, terminal: AgentTerminal, readArgv?: (pid: number) => string[] | null): HostForeground {
   if (!place || !cli || cli.kind !== 'claude' || cli.selfAgent) return 'unknown';
-  const host = terminal as AgentTerminal & { pid?: number; foregroundPgid?: () => number | undefined };
-  return hostForeground({ shellPid: host.pid, group: host.foregroundPgid?.(), settingsPath: path.join(place, HOST_SETTINGS_FILE), ...(readArgv ? { readArgv } : {}) });
+  const host = terminal as AgentTerminal & { pid?: number; foregroundPgid?: () => number | undefined; shellJobControl?: boolean };
+  return hostForeground({
+    shellPid: host.pid,
+    group: host.foregroundPgid?.(),
+    settingsPath: path.join(place, HOST_SETTINGS_FILE),
+    // 작업 제어를 하는 셸(zsh)로 띄웠다는 표시가 없으면 셸이 앞이어도 CLI가 끝났다고 보지 않는다(bash는 CLI가 셸 그룹에서 돈다)
+    jobControl: host.shellJobControl === true,
+    ...(readArgv ? { readArgv } : {}),
+  });
 }
 
 const HOST_BACKEND: TerminalBackend = {
@@ -964,10 +971,17 @@ export function noteSessionTerminalCli(sessionId: string, alive: boolean, option
 }
 
 /** 이 프로세스에서 세션 터미널을 연 적이 있으면 그 CLI가 떠 있는지(studio desk 사이드바, #835). 연 적이 없으면 없다 */
-export function sessionTerminalPresence(sessionId: string): { cliAlive: boolean; startPendingSince?: number; draft?: string } | undefined {
+export function sessionTerminalPresence(sessionId: string): { cliAlive: boolean; startPendingSince?: number; draft?: string; foreground?: () => HostForeground } | undefined {
   const state = terminals.get(sessionId);
+  // 앞 프로세스는 값이 아니라 함수로 싣는다(#1873): 상태는 시작 창으로 보일 때만 부른다(목록 응답마다 세션 수만큼 읽지 않는다). 부를 때 그때의 터미널을 본다
+  const foreground = state?.foreground ? () => (state.foreground ? state.foreground() : 'unknown') : undefined;
   return state
-    ? { cliAlive: state.cli, ...(state.startPendingSince !== undefined ? { startPendingSince: state.startPendingSince } : {}), ...(state.draftLeftover !== undefined ? { draft: state.draftLeftover } : {}) }
+    ? {
+        cliAlive: state.cli,
+        ...(state.startPendingSince !== undefined ? { startPendingSince: state.startPendingSince } : {}),
+        ...(state.draftLeftover !== undefined ? { draft: state.draftLeftover } : {}),
+        ...(foreground ? { foreground } : {}),
+      }
     : undefined;
 }
 

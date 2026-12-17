@@ -34,7 +34,7 @@ use jangseung_session::terminal::host_files::{self, GatewayAddress, HostCliFiles
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use super::terminal_core::{spawn_host_pty, BoxFut, OpenOptions, PtyHandle, TerminalBackend, TerminalTarget, WatchStop};
+use super::terminal_core::{spawn_host_pty, BoxFut, Foreground, OpenOptions, PtyHandle, TerminalBackend, TerminalTarget, WatchStop};
 use super::terminal_watch::{GatewayFiles, HostWatch, NodeGuard, ProcessExpect, ProcessSource, SystemProcesses, WatchConfig, WatchRegistry, WatchSetup};
 
 /// 상태 줄 설정 파일을 읽는 상한. 정상 설정 파일은 이보다 훨씬 작다
@@ -526,7 +526,43 @@ impl HostTerminalBackend {
     }
 }
 
+/// 이 컴퓨터 방식 터미널의 앞(전경) 프로세스 그룹이 무엇인가(#1873, Node `hostForeground`와 같은 규칙). 시작 창 키를 열어 주는 근거라 **여는 쪽이고 좁게**,
+/// 상태가 "CLI가 끝났다"로 읽는 `Shell`은 확인될 때만 준다.
+/// - 셸 pid나 앞 그룹을 모르거나 2보다 작으면 모름
+/// - 앞 그룹이 셸이면: 작업 제어를 하는 셸(zsh)로 띄웠으면 `Shell`, 아니면(bash --rcfile, /bin/sh -c: CLI가 셸 그룹에서 돈다) 모름
+/// - 그룹 대표의 진짜 argv가 감싸개가 붙이는 정확한 자리(`hooked_argv`, 감시가 쓰는 것과 같다)면 `Cli`. 대표가 끝났으면 `Other`, argv를 읽지 못하면 모름, 그 밖은 `Other`
+pub fn host_foreground(shell_pid: Option<u32>, group: Option<i32>, job_control: bool, settings_path: &str, mcp_path: &str, read_argv: &dyn Fn(i64) -> std::io::Result<Option<Vec<String>>>) -> Foreground {
+    let (Some(shell), Some(group)) = (shell_pid.map(i64::from), group.map(i64::from)) else { return Foreground::Unknown };
+    if shell < 2 || group < 2 {
+        return Foreground::Unknown;
+    }
+    if group == shell {
+        return if job_control { Foreground::Shell } else { Foreground::Unknown };
+    }
+    match read_argv(group) {
+        Err(_) => Foreground::Unknown,
+        Ok(None) => Foreground::Other,
+        Ok(Some(argv)) if jangseung_session::terminal::watch::hooked_argv(&argv, settings_path, mcp_path, None) => Foreground::Cli,
+        Ok(Some(_)) => Foreground::Other,
+    }
+}
+
 impl TerminalBackend for HostTerminalBackend {
+    /// 옛 `HOST_BACKEND.foreground`(#1873). claude만 판정하고(이 엔진의 관문은 자체 CLI가 없다), 관문 없이 연 터미널·기억한 관문이 없으면 모름
+    fn foreground(&self, place: &str, handle: &Arc<dyn PtyHandle>) -> Foreground {
+        if place.is_empty() {
+            return Foreground::Unknown;
+        }
+        let Some(saved) = self.gateways.get(place) else { return Foreground::Unknown };
+        if saved.cli.kind != CliKind::Claude {
+            return Foreground::Unknown;
+        }
+        let expect = ProcessExpect::of(&saved);
+        // 띄울 때와 같은 환경·같은 결정이다(설정 환경은 서버가 뜬 뒤 바뀌지 않는다)
+        let job_control = host_files::host_shell_job_control(Some(place), &self.config.env);
+        host_foreground(handle.pid(), handle.foreground_process_group(), job_control, &expect.settings_path, &expect.mcp_path, &jangseung_io::process_argv::process_argv)
+    }
+
     fn prepare<'a>(&'a self, target: &'a TerminalTarget, gateway: Option<&'a str>) -> BoxFut<'a, Result<String, String>> {
         Box::pin(async move { self.prepare_checked(target, gateway).await.map_err(|error| error.message) })
     }

@@ -123,9 +123,9 @@ describe('시작 창에 보내는 키(#1873)', () => {
     expect(again.terminal.written).toEqual([ENTER]);
   });
 
-  it('앞 프로세스가 셸이면 보내지 않는다(상태는 아직 시작 창을 알려도: CLI가 시작 창에서 끝나면 시작 훅이 오지 않는다)', async () => {
+  it('앞 프로세스가 셸이면 보내지 않고, 상태도 시작 창이 아니라 CLI가 떠 있지 않다고 알린다(CLI가 시작 창에서 끝나면 시작 훅이 오지 않는다)', async () => {
     const { terminal, at, since } = await opened(() => 'shell');
-    expect(terminalStatusOf(sessionTerminalPresence(id)!, undefined, since + START_PENDING_MS)).toMatchObject({ waiting: 'input' });
+    expect(terminalStatusOf(sessionTerminalPresence(id)!, undefined, since + START_PENDING_MS)).toEqual({ cli: 'down' });
     await expect(send([UP], at(START_PENDING_MS))).rejects.toMatchObject({ status: 409, message: expect.stringContaining('셸') });
     await expect(send([ENTER], at(START_PENDING_MS))).rejects.toMatchObject({ status: 409 });
     expect(terminal.written).toEqual([]);
@@ -183,11 +183,16 @@ describe('이 컴퓨터 방식의 앞 프로세스(hostTerminalForeground)', () 
   const claude = { kind: 'claude' as const, cliPath: '/usr/local/bin/claude', nodePath: '/usr/local/bin/node' };
   const place = '/g';
   const hooked = ['/usr/local/bin/claude', '--mcp-config', '/g/mcp.json', '--settings', '/g/settings.json', '요청'];
-  const terminalWith = (pid: number | undefined, group: number | undefined) => Object.assign(new FakeTerminal('main'), { pid, foregroundPgid: () => group });
+  const terminalWith = (pid: number | undefined, group: number | undefined, shellJobControl = true) => Object.assign(new FakeTerminal('main'), { pid, foregroundPgid: () => group, shellJobControl });
 
   it('관문의 settings.json으로 붙은 claude가 앞에 있으면 cli, 셸이 앞이면 shell', () => {
     expect(hostTerminalForeground(place, claude, terminalWith(100, 200), (pid) => (pid === 200 ? hooked : null))).toBe('cli');
     expect(hostTerminalForeground(place, claude, terminalWith(100, 100), () => hooked)).toBe('shell');
+  });
+
+  it('작업 제어 없이 띄운 셸(bash·fish 등)에서는 셸이 앞이어도 모름이다: CLI가 떠 있어도 셸 그룹에서 돈다(#1873)', () => {
+    expect(hostTerminalForeground(place, claude, terminalWith(100, 100, false), () => hooked)).toBe('unknown');
+    expect(hostTerminalForeground(place, claude, Object.assign(new FakeTerminal('main'), { pid: 100, foregroundPgid: () => 100 }), () => hooked)).toBe('unknown');
   });
 
   it('claude가 아닌 CLI·자체 CLI·관문 없이 연 터미널·기억한 관문이 없으면 모름(앞에 붙은 claude가 있어도)', () => {

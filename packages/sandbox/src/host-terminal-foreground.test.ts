@@ -18,13 +18,14 @@ describe('hostForeground', () => {
     expect(hostForeground({ shellPid: 100, group: 200, settingsPath, readArgv: argvOf({ 200: node }) })).toBe('cli');
   });
 
-  it('앞 그룹이 셸이면 shell(CLI가 끝났거나 bash처럼 작업 제어 없이 띄움). argv를 읽지도 않는다', () => {
+  it('작업 제어를 하는 셸(zsh)로 띄운 터미널에서 앞 그룹이 셸이면 shell(CLI가 끝났다). argv를 읽지도 않는다', () => {
     let read = 0;
     expect(
       hostForeground({
         shellPid: 100,
         group: 100,
         settingsPath,
+        jobControl: true,
         readArgv: () => {
           read += 1;
           return hooked;
@@ -32,6 +33,11 @@ describe('hostForeground', () => {
       }),
     ).toBe('shell');
     expect(read).toBe(0);
+  });
+
+  it('작업 제어 없이 띄운 셸(bash --rcfile, /bin/sh -c)에서 앞 그룹이 셸이면 unknown: CLI가 떠 있어도 셸 그룹에서 돈다(#1873)', () => {
+    expect(hostForeground({ shellPid: 100, group: 100, settingsPath, readArgv: () => hooked })).toBe('unknown');
+    expect(hostForeground({ shellPid: 100, group: 100, settingsPath, jobControl: false, readArgv: () => hooked })).toBe('unknown');
   });
 
   it('셸 pid나 앞 그룹을 모르거나 2보다 작으면 unknown', () => {
@@ -62,6 +68,25 @@ describe('hostForeground', () => {
       ['/bin/sh', '/g/bin/claude', '요청'],
     ];
     for (const argv of cases) expect(hostForeground({ shellPid: 100, group: 200, settingsPath, readArgv: argvOf({ 200: argv }) }), argv.join(' ')).toBe('other');
+  });
+});
+
+describe('openHostTerminal의 shellJobControl(#1873)', () => {
+  const spawnPty = () => ({ pid: 100, write: () => {}, resize: () => {}, kill: () => {}, onData: () => {}, onExit: () => {} });
+  const open = (gatewayDir: string | undefined, shell: string | undefined) =>
+    openHostTerminal({ id: 'main', size: { cols: 80, rows: 24 }, cwd: '/work', ...(gatewayDir ? { gatewayDir } : {}), env: { HOME: '/home/u', ...(shell ? { SHELL: shell } : {}) }, spawnPty });
+
+  it('관문 폴더로 zsh를 띄웠을 때만 참이다(.zlogin에서 띄운 CLI가 자기 작업 그룹을 갖는다)', async () => {
+    expect((await open('/g', '/bin/zsh')).shellJobControl).toBe(true);
+    expect((await open('/g', '/usr/local/bin/zsh')).shellJobControl).toBe(true);
+  });
+
+  it('bash(--rcfile)·fish 등(/bin/sh -c)·SHELL 없음·관문 없이 연 터미널은 거짓이다', async () => {
+    expect((await open('/g', '/bin/bash')).shellJobControl).toBe(false);
+    expect((await open('/g', '/opt/homebrew/bin/fish')).shellJobControl).toBe(false);
+    expect((await open('/g', undefined)).shellJobControl).toBe(false);
+    expect((await open('/g', 'zsh')).shellJobControl).toBe(false);
+    expect((await open(undefined, '/bin/zsh')).shellJobControl).toBe(false);
   });
 });
 

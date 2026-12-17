@@ -18890,7 +18890,7 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
 - **왜**: `jangseung new`로 만든 세션에서 claude가 폴더 신뢰 창에 멈추면 `jangseung status`는 "입력 필요 · 시작 창에 답하세요"라고 알리는데 `jangseung keys <세션> down enter`는 "CLI가 떠 있지 않습니다"(no-cli)로 거절했다(2026-12-17, main 8d4bc37d, 한 번). 상태는 서버의 `terminalStatusOf`(첫 요청을 넘겨 연 터미널에서 CLI가 시작 훅 없이 8초)로, 보내기는 phone-client의 `typeBlock`(`terminal.cli !== 'up'`이면 no-cli)으로 같은 터미널을 다르게 읽었다. 스크립트만으로는 시작 창에 답할 길이 없었다.
 - **무엇이 위험했나**(코드를 읽고 찾음): 상태 쪽 판정은 화면을 읽지 않는다. 이 컴퓨터 방식 터미널은 사용자의 대화형 셸(zsh `-l -i`, bash `--rcfile … -i`)이 시작 파일 끝에서 CLI를 띄우고, CLI가 끝나면 그 셸이 남는다. 시작 창에서 CLI가 끝나면(No, exit·Esc·오류) 시작 훅이 오지 않으므로 "시작 창" 판정이 참으로 남는다. 그 판정만 보고 키를 열면 `keys up enter`가 셸의 명령 기록(zsh는 사용자의 `~/.zsh_history`)에서 지난 명령을 불러 실행한다.
 - **결정**:
-  - **같은 판정 하나**: `apps/studio/lib/server/start-screen.ts`의 `startScreenPending(presence, now)`(CLI 없음 + 첫 요청으로 연 뒤 8초)를 상태(`terminalStatusOf`)와 보내기(`writeStartScreenKeys`)가 함께 부른다. 상태의 표시는 바꾸지 않았다(같은 조건, 같은 글).
+  - **같은 판정 하나**: `apps/studio/lib/server/start-screen.ts`의 `startScreenPending(presence, now)`(CLI 없음 + 첫 요청으로 연 뒤 8초)를 상태(`terminalStatusOf`)와 보내기(`writeStartScreenKeys`)가 함께 부른다. 상태의 표시는 처음에 바꾸지 않았다가 2026-12-18에 같은 앞 프로세스 판정으로 고쳤다(아래 사용자 결정).
   - **새 길**: `POST /api/sessions/:id/terminal/start-keys` `{keys: [바이트…]}`. 검사 순서는 터미널 입력과 같다(이 컴퓨터 주소·로컬 토큰·세션을 만든 사람). desk·휴대폰은 이 길을 쓰지 않는다.
   - **열어 주는 조건**(모두 참일 때만, 모르면 409로 아무것도 쓰지 않는다):
     1. 키 묶음(`startKeysProblem`): 옮기는 키(위·아래·왼쪽·오른쪽·Tab·Shift-Tab)와 답하는 키(Enter·Esc·숫자 1~9)만, 답하는 키는 맨 끝에 하나만, 16개까지. 글자·Ctrl 키·붙여넣기는 400.
@@ -18899,15 +18899,15 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
     4. 터미널의 앞(전경) 프로세스 그룹이 우리 설정으로 뜬 claude다: `tcgetpgrp`(portable-pty `process_group_leader`, napi `foregroundPgid`)가 셸의 pid와 다르고, 그 그룹 대표의 진짜 argv가 감싸개가 붙이는 정확한 자리(`terminalHookedArgv`, 감시와 같은 판정)다. claude가 아닌 CLI·자체 CLI·관문 없이 연 터미널·컨테이너 방식은 모름이다(`hostTerminalForeground`).
     - 2~4는 키마다 다시 보고, 확인과 쓰기 사이에 기다리지 않는다(같은 동기 구간: `tcgetpgrp`·argv 읽기·판정이 모두 동기). 답하는 키는 쓰기 전에 표시한다.
   - **스크립트 쪽**(`apps/cli/src/ctl/commands.ts`): `typeBlock`이 no-cli이고 상태가 시작 창(`cli: down`, `waiting: input`, 두 엔진에서 이 꼴은 시작 창뿐)을 알렸을 때만 이 길을 부른다. 거절되면 서버의 까닭으로 실패하고 보통 입력으로 돌아가지 않는다. 404·501(이 길이 없는 옛 판·Rust 엔진)도 실패다. `send`(글)는 그대로 거절한다. phone-client의 `typeBlock`과 휴대폰·desk의 입력은 바꾸지 않았다.
-- **부르는 자리별 막는 쪽·여는 쪽**: `terminalStatusOf`는 표시(막지도 열지도 않음). `writeStartScreenKeys`는 여는 쪽이고 `startScreenPending`은 필요 조건일 뿐이다(셸이 아니라는 근거는 4). `hostForeground`·`hostTerminalForeground`는 여는 쪽이라 좁게: 모르는 입력(번호 없음·2보다 작음·argv 못 읽음·다른 프로그램)은 cli가 아니다. ctl의 `startScreenShown`은 서버에 물을지만 정한다(막지도 열지도 않음).
+- **부르는 자리별 막는 쪽·여는 쪽**: `terminalStatusOf`는 표시(막지도 열지도 않음). 2026-12-18부터 같은 앞 프로세스 판정이 셸이라고 확인하면 시작 창 알림을 빼고, 모르면 그대로 둔다. `writeStartScreenKeys`는 여는 쪽이고 `startScreenPending`은 필요 조건일 뿐이다(셸이 아니라는 근거는 4). `hostForeground`·`hostTerminalForeground`는 여는 쪽이라 좁게: 모르는 입력(번호 없음·2보다 작음·argv 못 읽음·다른 프로그램)은 cli가 아니다. ctl의 `startScreenShown`은 서버에 물을지만 정한다(막지도 열지도 않음).
 - **확인과 전송 사이의 틈**(남은 한계):
   - 확인한 순간과 CLI가 키를 읽는 순간 사이에 CLI가 끝나면 그 키는 셸이 읽는다. 키를 셸의 입력 대기열에 남긴 채 CLI가 끝나는 경우(입력을 더 읽지 않고 정리하다 끝남)는 이 틈이 확인 하나만큼 짧지 않을 수 있다(claude가 끝날 때 입력을 언제 놓는지는 재지 않았다).
   - 그래서 한 터미널에서 답하는 키는 **한 번, 묶음의 맨 끝에만** 보낸다. 답한 뒤 CLI가 끝나도 이 길로는 더 보낼 수 없어, 셸에 들어갈 수 있는 것은 그 답하는 키 하나(Enter는 빈 줄, 숫자는 글자 하나, Esc)와 같은 묶음에서 그 앞에 쓴 옮기는 키뿐이다. 옮기는 키는 명령 기록을 불러올 뿐 실행하지 않는다.
   - 남는 경우: 같은 순간 desk에서 사람이 시작 창에 답해 CLI가 끝나는 중이면, 같은 묶음의 `위 … Enter`가 셸에 함께 들어가 지난 명령을 실행할 수 있다. 키마다 다시 보므로 CLI가 Enter 전에 앞 그룹에서 빠지면 막히지만, 빠지기 전이면 막지 못한다. 재지 않았다.
   - 시작 창에 답하는 키를 보낸 뒤 이어지는 다른 시작 창(예: 프로젝트 MCP 서버 승인)은 이 길로 답할 수 없다. 사람이 그 칸에서 답한다.
-  - bash: 시작 파일(`--rcfile`) 안에서 띄운 명령은 작업 제어 없이 셸의 그룹에서 돈다(2026-12-17 macOS 26.3.1, bash 5.3.20, 시험으로 잼). 앞 그룹만으로는 CLI와 셸을 가를 수 없어 bash 사용자는 늘 거절된다. fish 등(`sh -c` 대체 명령)도 작업 제어가 없어 같다.
-  - 상태 표시: CLI가 시작 창에서 끝나 셸로 떨어진 뒤에도 상태는 "시작 창에 답하세요"를 계속 알린다(지금까지와 같음, 고치지 않음). 그때 keys는 "앞에 셸이 있다"로 거절한다.
-  - Rust 엔진에는 이 길이 없다(없는 라우트 501 → keys 실패). 컨테이너 방식은 앞 프로세스를 모르므로 거절한다.
+  - bash: 시작 파일(`--rcfile`) 안에서 띄운 명령은 작업 제어 없이 셸의 그룹에서 돈다(2026-12-17 macOS 26.3.1, bash 5.3.20, 시험으로 잼). 앞 그룹만으로는 CLI와 셸을 가를 수 없어 bash 사용자는 늘 거절된다. fish 등(`sh -c` 대체 명령)도 작업 제어가 없어 같다. 2026-12-18부터 이 경우의 판정은 셸이 아니라 모름이다(아래 사용자 결정).
+  - 상태 표시: 처음에는 CLI가 시작 창에서 끝나 셸로 떨어진 뒤에도 상태가 "시작 창에 답하세요"를 계속 알렸다. 2026-12-18에 고쳤다(아래 사용자 결정). 모르는 경우(bash·fish·컨테이너·argv를 읽지 못함)에는 지금도 계속 알린다.
+  - Rust 엔진에는 이 길이 없다(없는 라우트 501 → keys 실패, 옮기기는 따로 이슈로 미룸). 컨테이너 방식은 앞 프로세스를 모르므로 거절한다.
 - **버린 방식**:
   - `typeBlock`을 넓혀 상태의 "시작 창"만 보고 keys를 연다: 위의 셸 위험을 막지 못한다. 휴대폰의 동작도 바뀐다.
   - 화면 글(신뢰 창 문구)로 시작 창을 확인한다: CLI가 끝난 뒤에도 그 글이 화면에 남고, 터미널에 글을 찍을 수 있는 무엇이든 흉내 낼 수 있다.
@@ -18920,3 +18920,10 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
   - 변이 17개 중 16개가 잡혔다: ctl 갈래 되돌림, 앞 프로세스 확인 빼기, 자유 글 허용, 시작 창 판정 빼기, 답한 뒤 막기 빼기, 답하는 키 맨 끝 규칙 빼기, CLI가 떠 있어도 허용, 첫 키만 확인, 새 터미널의 답함 표시 지우기 빼기, 셸 그룹도 argv로 판정, 붙은 argv 확인 빼기, argv 못 읽음을 cli로, ctl이 CLI 없는 모든 세션에 시작 창 길, ctl send도 시작 창 길, claude만 보는 조건 빼기, 기억한 관문 없음도 진행. 끝난 터미널의 앞 프로세스 지우기 빼기는 살아남았다(그 앞의 "터미널 없음" 확인이 먼저 막아 드러나지 않는 이중 방어).
   - 한 번 잰 값(2026-12-17, macOS 26.3.1, zsh 5.9, 빈 HOME): 관문 폴더와 감싸개를 실제로 쓰고 가짜 claude(`@anthropic-ai/claude-code/cli.js` 자리의 sh 스크립트, 2초 뒤 끝남)를 첫 요청과 함께 띄웠을 때 판정이 shell(0ms) → other(23ms, 감싸개가 exec하기 전) → cli(439ms) → shell(2845ms, 가짜 claude가 끝난 뒤)로 바뀌었다. 첫 요청 글에 `--settings /tmp/x`를 넣어도 cli였다(한 요소 안의 글은 세지 않는다). bash 5.3.20으로는 처음부터 끝까지 shell이었다.
   - 진짜 claude의 폴더 신뢰 창, 사용자의 시작 파일(oh-my-zsh 등)이 있는 셸, desk에서 사람이 함께 답하는 경우, 리눅스로는 돌려 보지 않았다.
+- **사용자 결정(2026-12-18)**:
+  - **정책**: 스크립트(`jangseung keys`)가 CLI 시작 창(폴더 신뢰 등)에 답하는 것을 사용자가 받아들였다. 위 조건(앞 프로세스가 우리 claude, 옮기는 키와 맨 끝의 답하는 키 하나, 한 터미널에 한 번)은 그대로다.
+  - **상태 표시도 같은 앞 프로세스 판정을 쓴다**: `terminalStatusOf`가 시작 창으로 볼 때(`startScreenPending`) 터미널의 앞 프로세스가 **셸이라고 확인되면** `waiting`·`message` 없이 `{cli: 'down'}`만 싣는다(CLI가 시작 창에서 끝났다). `cli`·`other`·`unknown`이거나 판정이 던지거나 백엔드가 판정을 주지 않으면 지금 알림을 그대로 둔다. 표시라 막지도 열지도 않지만, 모를 때 "끝났다"고 단정하지 않는다. presence는 판정 **함수**를 싣고 상태는 시작 창으로 보일 때만 부른다. 목록 응답마다 세션 수만큼 읽지 않는다.
+  - **셸은 작업 제어를 하는 셸에서만**: 앞 그룹이 셸의 pid와 같을 때 관문 폴더로 zsh를 띄운 터미널(`shellJobControl`, Rust `host_shell_job_control`, 띄우기와 같은 결정)만 `shell`이다. bash `--rcfile`과 fish 등의 `/bin/sh -c`는 CLI가 떠 있어도 셸 그룹에서 돌아 `unknown`이다. 셸로 두었다면 bash 사용자의 터미널에서 시작 창을 띄운 채 떠 있는 claude를 상태가 "끝났다"고 알렸다(설계 중에 찾음, 트러블슈팅 1032). 시작 창 키는 어느 쪽이든 거절한다.
+  - **Rust 엔진도 같게 했다**: `PtyHandle::foreground_process_group`(portable-pty), `TerminalBackend::foreground`(기본 모름, host 백엔드만 기억한 관문의 claude를 판정), `TerminalCore::foreground`(열린 터미널에서만, 백엔드는 잠금 밖에서 부르고 패닉하면 모름), `host_foreground`(Node `hostForeground`와 같은 규칙, 판정은 `hooked_argv`·`process_argv`). `agents_overview`의 `terminal_status`는 시작 창으로 볼 때만 앞 프로세스를 묻는다. 기준 사진·벡터에는 시작 창 상태가 담기지 않아 바뀐 것이 없다(벡터의 presence는 `cliAlive`·`pending`만 본다). 시작 창 키 라우트를 Rust로 옮기는 일은 따로 이슈로 미뤘다.
+  - **비용**(한 번 잰 값, 2026-12-18, macOS 26.3.1, zsh 5.9, 진짜 PTY에서 2000회 평균): `foregroundPgid` 7.9µs, 셸이 앞일 때 `hostForeground` 7.4µs, 다른 프로그램이 앞이라 argv까지 읽을 때 96.8µs. 시작 창으로 보이는 세션에서만 부른다.
+  - **확인**: 고치기 전 새 시험 8개가 실패했다(상태 4개: 셸이면 시작 창 알림이 남음·시작 창이 아니어도 판정을 부름, 작업 제어 4개: bash에서 셸이 shell로 나옴·`shellJobControl` 없음). Rust 시험은 새 API가 없어 컴파일되지 않았다. Rust는 진짜 zsh와 bash로 관문·감싸개를 실제로 쓰고 가짜 claude(패키지 폴더의 sh 스크립트, 2초 뒤 끝남)를 띄워, zsh는 `Cli`를 거쳐 끝난 뒤 `Shell`이 되고 bash는 처음부터 끝까지 `Shell`도 `Cli`도 아님을 본다(zsh·bash가 없으면 건너뛴다). Rust 목록(`GET /api/agents`)은 첫 요청으로 연 가짜 터미널 둘을 8초 뒤 보아 앞이 셸이면 `{cli: down}`, 우리 CLI면 시작 창 알림인지 본다. 변이 15개 중 14개가 잡혔다: 상태가 앞 프로세스를 보지 않음(두 엔진), 판정이 던지면 셸로 봄, cli가 아니면 셸로 봄, 시작 창이 아니어도 앞 프로세스를 읽음, 작업 제어 없이도 셸(두 엔진), 모든 셸을 작업 제어로(두 엔진), 터미널 표시 없이도 작업 제어, presence에 판정을 싣지 않음, 목록이 판정을 넘기지 않음(처음에는 살아남아 목록 시험을 더함), 코어가 패닉을 잡지 않음, HostPty가 앞 그룹을 주지 않음. host 백엔드의 "claude가 아니면 모름" 빼기는 살아남았다(이 엔진은 claude가 아닌 CLI의 관문을 준비 단계에서 501로 거절해 기억한 관문은 늘 claude다: 드러나지 않는 이중 방어).

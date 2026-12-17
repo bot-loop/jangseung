@@ -167,6 +167,19 @@ pub trait PtyHandle: Send + Sync {
     fn pid(&self) -> Option<u32> {
         None
     }
+    /// 앞(전경) 프로세스 그룹 번호(tcgetpgrp, #1873). 모르면 `None`
+    fn foreground_process_group(&self) -> Option<i32> {
+        None
+    }
+}
+
+/// 터미널의 앞(전경) 프로세스가 무엇인가(#1873, Node `HostForeground`). `Shell`은 "앞에 돌던 CLI가 끝나 셸로 돌아왔다"는 확인이다
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foreground {
+    Cli,
+    Shell,
+    Other,
+    Unknown,
 }
 
 /// 쓰다 만 글(DraftKeeper, T7)이 붙을 자리: 출력 바이트를 넘겨받는 갈고리. 코어는 잠금 밖에서 부른다
@@ -232,6 +245,10 @@ pub trait TerminalBackend: Send + Sync {
     fn accepts_resume(&self) -> bool {
         false
     }
+    /// 열린 터미널의 앞(전경) 프로세스(#1873, Node `backend.foreground`). 동기다(상태 목록이 부른다). 기본은 모름
+    fn foreground(&self, _place: &str, _handle: &Arc<dyn PtyHandle>) -> Foreground {
+        Foreground::Unknown
+    }
     /// 열린 터미널을 감시한다(T4). 기본은 감시 없음
     fn watch(&self, _place: &str, _handle: Arc<dyn PtyHandle>, _target: &TerminalTarget, _report: Arc<dyn Fn(String) + Send + Sync>) -> Option<WatchStop> {
         None
@@ -250,6 +267,9 @@ impl PtyHandle for jangseung_io::pty::HostPty {
     }
     fn pid(&self) -> Option<u32> {
         jangseung_io::pty::HostPty::pid(self)
+    }
+    fn foreground_process_group(&self) -> Option<i32> {
+        jangseung_io::pty::HostPty::foreground_process_group(self)
     }
 }
 
@@ -284,6 +304,8 @@ struct Live {
     /// 갈고리에 넘길 출력의 순서 줄. 설치 때 쌓인 출력과 그 뒤에 온 출력이 뒤바뀌지 않게 한다
     tap_queue: Arc<TapQueue>,
     watch_stop: Option<WatchStop>,
+    /// 이 터미널의 앞 프로세스를 백엔드에 묻는다(#1873). 터미널이 끝나거나 닫히면 `Live`와 함께 사라진다
+    foreground: Arc<dyn Fn() -> Foreground + Send + Sync>,
 }
 
 /// 갈고리(`OutputTap::feed`)에 넘길 출력의 순서 줄. 줄에 넣는 일은 상태 잠금 안에서(순서가 정해진다), 넘기는 일은 잠금 밖에서 한 번에 한 쪽만 한다
@@ -954,6 +976,14 @@ impl TerminalCore {
         })
     }
 
+    /// 이 세션 터미널의 앞(전경) 프로세스(#1873, Node `sessionTerminalPresence().foreground`). 열린 터미널이 없거나 백엔드가 패닉하면 모름.
+    /// 백엔드는 잠금 밖에서 부른다(argv를 읽는 시스템 호출이 든다)
+    pub fn foreground(&self, session: &str) -> Foreground {
+        let Some(cell) = self.get(session) else { return Foreground::Unknown };
+        let Some(ask) = cell.lock().live.as_ref().map(|live| live.foreground.clone()) else { return Foreground::Unknown };
+        catch_unwind(AssertUnwindSafe(|| ask())).unwrap_or(Foreground::Unknown)
+    }
+
     pub fn cli_alive(&self, session: &str) -> bool {
         self.presence(session).is_some_and(|presence| presence.cli_alive)
     }
@@ -1134,7 +1164,11 @@ impl OpenWork {
             }
             let incoming = state.incoming.take().filter(|incoming| incoming.gen == gen);
             let tap_queue = Arc::new(TapQueue::default());
-            state.live = Some(Live { gen, handle: handle.clone(), tap: target.tap.clone(), tap_queue: tap_queue.clone(), watch_stop: None });
+            let foreground: Arc<dyn Fn() -> Foreground + Send + Sync> = {
+                let (backend, place, handle) = (backend.clone(), place.clone(), handle.clone());
+                Arc::new(move || backend.foreground(&place, &handle))
+            };
+            state.live = Some(Live { gen, handle: handle.clone(), tap: target.tap.clone(), tap_queue: tap_queue.clone(), watch_stop: None, foreground });
             state.opened = true;
             state.start_pending_since = if prompt.is_some() && !state.cli { Some((core.inner.clock)()) } else { None };
             state.size = wanted;

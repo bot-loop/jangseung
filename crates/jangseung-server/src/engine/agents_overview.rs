@@ -24,7 +24,7 @@ use jangseung_session::json_text::event_to_file;
 use super::agents_pending::PendingFiles;
 use super::serve::{locked, Shared};
 use super::terminal_activity::{parse_iso_ms, ActivityView, Subagent, SubagentState};
-use super::terminal_core::TerminalCore;
+use super::terminal_core::{Foreground, TerminalCore};
 use crate::auth::Env;
 
 /// 관제 화면이 세션마다 받는 최근 이벤트 수(`OVERVIEW_TAIL`)
@@ -35,7 +35,7 @@ const TITLE_CHARS: usize = 80;
 const REASON_CHARS: usize = 120;
 /// 첫 요청을 넘긴 뒤 이만큼 지나도 CLI가 뜨지 않으면 시작 창에서 멈춘 것으로 본다(#966).
 /// Node는 이 판정을 `start-screen.ts`의 `startScreenPending`으로 두고 시작 창 키 보내기(`POST …/terminal/start-keys`, #1873)도 같은 판정을 쓴다.
-/// 이 엔진에는 그 길이 없다(없는 라우트라 키를 보내지 않는다: 닫는 쪽)
+/// 이 엔진에는 그 길이 없다(없는 라우트라 키를 보내지 않는다: 닫는 쪽). 상태 표시의 "앞 프로세스가 셸이면 시작 창이 아니다"는 Node와 같게 둔다(`terminal_status`)
 const START_PENDING_MS: u64 = 8_000;
 const START_PENDING_MESSAGE: &str = "그 칸에서 폴더 신뢰 등 CLI 시작 창에 답하세요";
 
@@ -539,9 +539,10 @@ fn gate_status(snapshot: &JsValue, recent: &[JsValue]) -> Res<JsValue> {
     Ok(object(vec![("state", Some(JsValue::str(state))), ("checkpoints", Some(JsValue::Num(checkpoints as f64)))]))
 }
 
-/// `terminalStatusOf(terminal, snapshot, now)`. "쓰다 만 글"(`draft`)은 이 엔진에 없다(Node가 없을 때 내는 것처럼 싣지 않는다)
-fn terminal_status(cli_alive: bool, start_pending_since: Option<u64>, snapshot: &JsValue, now: u64) -> Res<JsValue> {
-    if !cli_alive && start_pending_since.is_some_and(|since| now.saturating_sub(since) >= START_PENDING_MS) {
+/// `terminalStatusOf(terminal, snapshot, now)`. "쓰다 만 글"(`draft`)은 이 엔진에 없다(Node가 없을 때 내는 것처럼 싣지 않는다).
+/// `foreground_is_shell`은 시작 창으로 보일 때만 부른다(#1873): 앞 프로세스가 셸이라고 확인되면 시작 창이 아니라 CLI가 떠 있지 않다고만 알린다
+fn terminal_status(cli_alive: bool, start_pending_since: Option<u64>, snapshot: &JsValue, now: u64, foreground_is_shell: impl FnOnce() -> bool) -> Res<JsValue> {
+    if !cli_alive && start_pending_since.is_some_and(|since| now.saturating_sub(since) >= START_PENDING_MS) && !foreground_is_shell() {
         return Ok(object(vec![("cli", Some(JsValue::str("down"))), ("waiting", Some(JsValue::str("input"))), ("message", Some(JsValue::str(START_PENDING_MESSAGE)))]));
     }
     if snapshot.prop("terminalInferred").is_some_and(JsValue::truthy) {
@@ -768,7 +769,7 @@ fn evaluate(source: &Source, ports: &Ports<'_>, now: i64) -> Res<Row> {
     set_opt(&mut pairs, "activity", if state == "working" { Some(JsValue::Str(activity_of(&source.recent)?)) } else { None });
     // 작업 분해·플릿에 속한 항목의 `group`은 이 엔진에 계획·플릿이 없어 늘 없다
     set_opt(&mut pairs, "terminal", match source.terminal {
-        Some((cli_alive, since)) => Some(terminal_status(cli_alive, since, snapshot, u64::try_from(now).unwrap_or(0))?),
+        Some((cli_alive, since)) => Some(terminal_status(cli_alive, since, snapshot, u64::try_from(now).unwrap_or(0), || ports.terminals.foreground(&source.id) == Foreground::Shell)?),
         None => None,
     });
     set_opt(&mut pairs, "gate", Some(gate_status(snapshot, &source.recent)?));
@@ -902,6 +903,29 @@ mod tests {
         assert_eq!(one_line(&long).unwrap(), format!("{}…", "가".repeat(120)));
         assert_eq!(truncate_title(&"나".repeat(81)), format!("{}…", "나".repeat(80)));
         assert_eq!(truncate_title("  짧은 제목  "), "짧은 제목");
+    }
+
+    #[test]
+    fn 시작_창에서_셸이_앞이면_시작_창_알림을_빼고_시작_창이_아니면_앞_프로세스를_묻지_않는다() {
+        // Node terminalStatusOf와 같다(#1873): 셸이라고 확인될 때만 "CLI가 떠 있지 않다"고만 알리고, 모르면 시작 창 알림을 그대로 둔다
+        let snapshot = object(vec![]);
+        let shown = |cli: bool, since: Option<u64>, now: u64, shell: bool| {
+            let asked = std::cell::Cell::new(0);
+            let status = terminal_status(cli, since, &snapshot, now, || {
+                asked.set(asked.get() + 1);
+                shell
+            })
+            .unwrap();
+            (jangseung_guard::js_json::stringify(&status), asked.get())
+        };
+        let started = Some(1_000);
+        let late = 1_000 + START_PENDING_MS;
+        assert_eq!(shown(false, started, late, true), (r#"{"cli":"down"}"#.to_owned(), 1));
+        assert_eq!(shown(false, started, late, false), (format!(r#"{{"cli":"down","waiting":"input","message":"{START_PENDING_MESSAGE}"}}"#), 1));
+        // 시작 창이 아니면(CLI가 떠 있음, 첫 요청 없이 엶, 8초 전) 앞 프로세스를 묻지 않는다
+        assert_eq!(shown(true, started, late, true), (r#"{"cli":"up"}"#.to_owned(), 0));
+        assert_eq!(shown(false, None, late, true), (r#"{"cli":"down"}"#.to_owned(), 0));
+        assert_eq!(shown(false, started, late - 1, true), (r#"{"cli":"down"}"#.to_owned(), 0));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jangseung_server::engine::terminal_core::{
-    spawn_host_pty, BoxFut, OpenOptions, OutputTap, PtyHandle, SizeRequest, StatusState, TerminalBackend, TerminalCore, TerminalError, TerminalMessage, TerminalSize, TerminalTarget, WatchStop,
+    spawn_host_pty, BoxFut, Foreground, OpenOptions, OutputTap, PtyHandle, SizeRequest, StatusState, TerminalBackend, TerminalCore, TerminalError, TerminalMessage, TerminalSize, TerminalTarget, WatchStop,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -68,6 +68,9 @@ struct FakeOpts {
     hold_open: bool,
     /// 열기(open) 안에서 곧바로 흘릴 것(만드는 동안 온 출력·종료)
     during_open: Vec<DuringOpen>,
+    /// 앞 프로세스 판정(#1873). 없으면 백엔드의 기본(모름)을 쓴다
+    foreground: Option<Foreground>,
+    foreground_panics: bool,
 }
 
 #[derive(Clone)]
@@ -172,6 +175,18 @@ impl TerminalBackend for Fake {
     }
     fn accepts_resume(&self) -> bool {
         self.opts.accepts_resume
+    }
+    fn foreground(&self, place: &str, _handle: &Arc<dyn PtyHandle>) -> Foreground {
+        if self.opts.foreground_panics {
+            panic!("앞 프로세스 판정이 패닉했다(시험용)");
+        }
+        match self.opts.foreground {
+            Some(value) => {
+                push(&self.log, format!("foreground:{place}"));
+                value
+            }
+            None => Foreground::Unknown,
+        }
     }
     fn watch(&self, place: &str, _handle: Arc<dyn PtyHandle>, _target: &TerminalTarget, report: Arc<dyn Fn(String) + Send + Sync>) -> Option<WatchStop> {
         if let Some(hook) = self.on_watch.lock().unwrap().as_ref() {
@@ -1024,4 +1039,31 @@ async fn a_panic_while_opening_still_runs_the_undo_before_releasing_the_mark() {
     });
     assert_eq!(core.open("a", Arc::new(failing), dflt(), bad.clone(), None).await.unwrap_err().status, 502);
     assert!(undone.load(Ordering::SeqCst), "패닉한 열기도 되돌림을 돌려야 한다");
+}
+
+/// 앞 프로세스 판정(#1873)은 열린 터미널에서만 백엔드에 묻는다. 연 적 없거나 닫았거나 끝났으면, 그리고 백엔드가 패닉하면 모름이다
+#[tokio::test(flavor = "current_thread")]
+async fn the_foreground_is_asked_of_the_backend_only_while_a_terminal_is_open() {
+    let core = TerminalCore::default();
+    assert_eq!(core.foreground("s"), Foreground::Unknown, "연 적 없는 세션");
+    let fake = Fake::new(FakeOpts { foreground: Some(Foreground::Shell), ..Default::default() });
+    core.open("s", open_target("sb"), dflt(), fake.clone(), None).await.unwrap();
+    assert_eq!(core.foreground("s"), Foreground::Shell);
+    assert!(fake.calls().contains(&"foreground:sb-place".to_owned()), "연 자리로 묻는다: {:?}", fake.calls());
+    core.close("s");
+    assert_eq!(core.foreground("s"), Foreground::Unknown, "닫은 터미널");
+
+    core.open("s", open_target("sb"), dflt(), fake.clone(), None).await.unwrap();
+    assert_eq!(core.foreground("s"), Foreground::Shell);
+    (fake.term(1).on_exit)(Some(0));
+    assert_eq!(core.foreground("s"), Foreground::Unknown, "끝난 터미널(pid·그룹 번호가 다른 프로세스에 다시 쓰였을 수 있다)");
+
+    let plain = Fake::new(FakeOpts::default());
+    core.open("p", open_target("sp"), dflt(), plain.clone(), None).await.unwrap();
+    assert_eq!(core.foreground("p"), Foreground::Unknown, "판정을 주지 않는 백엔드");
+
+    let panicking = Fake::new(FakeOpts { foreground_panics: true, ..Default::default() });
+    core.open("q", open_target("sq"), dflt(), panicking.clone(), None).await.unwrap();
+    assert_eq!(core.foreground("q"), Foreground::Unknown, "패닉하면 모름");
+    core.write("q", "x").unwrap();
 }

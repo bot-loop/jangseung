@@ -894,6 +894,11 @@ export type HostAgentTerminal = AgentTerminal & {
   pid: number | undefined;
   /** 앞(전경) 프로세스 그룹 번호. 모르거나 터미널이 끝났으면 undefined */
   foregroundPgid(): number | undefined;
+  /**
+   * 띄운 셸이 시작 파일에서 띄운 CLI에 자기 작업 그룹을 주는가(#1873). 관문 폴더로 zsh를 띄웠을 때만 참이다(.zlogin, 2026-12-17 잼).
+   * bash(--rcfile)는 시작 파일을 도는 동안 작업 제어가 없어 CLI가 셸의 그룹에서 돌고, fish 등은 `/bin/sh -c`로 감싸개를 띄운다
+   */
+  readonly shellJobControl: boolean;
 };
 
 /** 터미널의 앞(전경) 프로세스가 무엇인가(#1873). cli만 "키가 우리 CLI에 간다"는 확인이다 */
@@ -902,16 +907,17 @@ export type HostForeground = 'cli' | 'shell' | 'other' | 'unknown';
 /**
  * 이 컴퓨터 방식 터미널의 앞(전경) 프로세스 그룹이 우리 설정으로 뜬 claude인가(#1873). 시작 창 키를 열어 주는 근거라 **여는 쪽이고 좁게** 맞춘다.
  * - 셸의 pid나 앞 그룹을 모르면(플랫폼이 못 줌, 터미널이 끝남, 2보다 작다) unknown
- * - 앞 그룹이 셸이면 shell: 키는 셸이 읽는다. CLI가 끝나 셸로 돌아왔거나, bash처럼 시작 파일에서 작업 제어 없이 CLI를 띄워
- *   CLI가 셸의 그룹에서 도는 경우다(둘을 가를 수 없어 셸로 본다, 2026-12-17 잼)
+ * - 앞 그룹이 셸이면: 작업 제어를 하는 셸(`jobControl`, 관문의 zsh)이면 shell — 앞에 돌던 작업(CLI)이 끝나 셸로 돌아왔다.
+ *   작업 제어가 없는 셸(bash --rcfile, /bin/sh -c)이면 unknown — CLI가 떠 있어도 셸의 그룹에서 돌아 둘을 가를 수 없다(2026-12-17 잼).
+ *   셸은 "CLI가 끝났다"는 뜻으로 상태가 쓰므로(agents-overview) 모를 때 셸이라고 하지 않는다
  * - 앞 그룹의 대표 프로세스의 진짜 argv가 감싸개가 붙이는 정확한 자리(`terminalHookedArgv`, 감시가 쓰는 것과 같다)면 cli.
  *   대표가 끝났으면(argv가 null) other, argv를 읽지 못하면 unknown, 다른 프로그램(사용자 시작 파일이 띄운 tmux 등)이면 other
  * zsh는 `.zlogin`에서 띄운 감싸개(→ exec claude)를 새 작업 그룹의 대표로 둔다(2026-12-17 잼). claude 말고 다른 CLI·자체 CLI는 부르는 쪽이 모름으로 둔다
  */
-export function hostForeground(input: { shellPid: number | undefined; group: number | undefined; settingsPath: string; readArgv?: (pid: number) => string[] | null }): HostForeground {
+export function hostForeground(input: { shellPid: number | undefined; group: number | undefined; settingsPath: string; jobControl?: boolean; readArgv?: (pid: number) => string[] | null }): HostForeground {
   const { shellPid, group } = input;
   if (shellPid === undefined || group === undefined || !Number.isSafeInteger(shellPid) || !Number.isSafeInteger(group) || shellPid < 2 || group < 2) return 'unknown';
-  if (group === shellPid) return 'shell';
+  if (group === shellPid) return input.jobControl === true ? 'shell' : 'unknown';
   let argv: string[] | null;
   try {
     argv = (input.readArgv ?? processArgv)(group);
@@ -983,9 +989,12 @@ export async function openHostTerminal({
     throw new SandboxError('이 컴퓨터에서 터미널을 열지 못했습니다', error instanceof Error ? error.message : String(error), { platform: true });
   }
   let closed = false;
+  // hostShellLaunch는 관문 폴더가 있고 SHELL이 절대 경로의 zsh일 때만 zsh를 띄운다(그 밖은 bash --rcfile 또는 /bin/sh -c)
+  const shellJobControl = path.basename(launch.file) === 'zsh';
   return {
     id,
     pid: pty.pid,
+    shellJobControl,
     write(data) {
       if (!closed) pty.write(data);
     },

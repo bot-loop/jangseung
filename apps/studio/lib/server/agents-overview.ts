@@ -629,6 +629,8 @@ export interface TerminalPresence {
   startPendingSince?: number;
   /** 입력창에 되살리지 못한 "쓰다 만 글"(ADR-237) */
   draft?: string;
+  /** 지금 터미널의 앞(전경) 프로세스(#1873). 시작 창으로 보일 때만 부른다. 백엔드가 주지 않으면 없다(모름) */
+  foreground?: () => 'cli' | 'shell' | 'other' | 'unknown';
 }
 
 /** 내보낼 "쓰다 만 글": 제어 문자·방향 문자를 뺀다(desk가 화면 줄에 그대로 그리므로 서버도 거른다) */
@@ -637,11 +639,22 @@ function draftOf(text: string | undefined): string | undefined {
   return clean.trim() === '' ? undefined : clean;
 }
 
+/** 앞 프로세스가 셸이라고 확인되는가(#1873). 판정이 던지면 모름이다 */
+function foregroundIsShell(terminal: TerminalPresence): boolean {
+  try {
+    return terminal.foreground?.() === 'shell';
+  } catch {
+    return false;
+  }
+}
+
 /** CLI가 떠 있고 사람을 기다리면 그 까닭과 문구(#920). 모르는 알림 종류는 기다림으로 보지 않는다 */
 export function terminalStatusOf(terminal: TerminalPresence, snapshot: SessionSnapshot | undefined, now: number = Date.now()): AgentTerminalStatus {
   // 첫 요청을 넘겼는데 CLI가 뜨지 않았다(#966): 시작하며 묻는 창(폴더 신뢰 등)에서 사람을 기다린다. 막 연 터미널은 CLI가 뜨는 중이다.
-  // 시작 창 키 보내기(writeStartScreenKeys)와 같은 판정을 쓴다(#1873). 여기는 표시일 뿐이다(막지도 열지도 않는다)
-  if (startScreenPending(terminal, now)) {
+  // 시작 창 키 보내기(writeStartScreenKeys)와 같은 판정을 쓴다(#1873). 여기는 표시일 뿐이다(막지도 열지도 않는다).
+  // CLI가 시작 창에서 끝나면 시작 훅이 오지 않아 판정은 시작 창으로 남는다: 앞 프로세스가 셸이라고 **확인되면** CLI가 떠 있지 않다고만 알린다.
+  // 모르면(읽지 못함·다른 프로그램·백엔드가 주지 않음·던짐) 끝났다고 단정하지 않고 시작 창 알림을 그대로 둔다
+  if (startScreenPending(terminal, now) && !foregroundIsShell(terminal)) {
     return { cli: 'down', waiting: 'input', message: START_PENDING_MESSAGE, ...(draftOf(terminal.draft) ? { draft: draftOf(terminal.draft) } : {}) };
   }
   const attention = terminal.cliAlive ? snapshot?.terminalAttention : undefined;
