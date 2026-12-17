@@ -625,6 +625,11 @@ impl EngineApp {
         self.recoveries.load(Ordering::SeqCst)
     }
 
+    /// 지금 쥐고 있는 내 폴더 점유의 수(시험용). 만들기가 끝나면(성공·실패·끊김) 0이어야 한다
+    pub fn folder_claims(&self) -> usize {
+        self.registry.claimed()
+    }
+
     /// 시험용: 복구가 건 정리 작업이 모두 끝나기를 기다린다. 서버는 기다리지 않는다(Node의 `entry.cleanup`도 응답이 기다리지 않는다)
     pub async fn wait_cleanups(&self) {
         let handles: Vec<_> = std::mem::take(&mut *self.cleanup_tasks.lock().unwrap_or_else(PoisonError::into_inner));

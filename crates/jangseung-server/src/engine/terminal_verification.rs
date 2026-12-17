@@ -328,6 +328,22 @@ pub fn session_repo(state_dir: &str, author: &Author) -> Repo {
     }
 }
 
+/// 내 폴더 방식의 체크포인트 저장소(`new CheckpointStore(workDir, { author, gitDir: path.join(stateDir, '.git') })`): 작업 트리는 사용자 폴더, 저장소는 세션 폴더의 `.git`.
+/// Node는 생성 파일 제공자(`excludedFiles`)를 넘기지 않는다(`hasExcludedFiles: false`). 사용자 폴더의 `.git`은 읽지도 쓰지도 않는다
+pub fn local_session_repo(work_dir: &str, state_dir: &str, author: &Author) -> Repo {
+    Repo {
+        root: work_dir.to_owned(),
+        git_bin: "git".to_owned(),
+        git_dir: Some(jangseung_guard::node_path::join(&[state_dir, ".git"])),
+        start: None,
+        subdir: None,
+        hook: None,
+        author_email: Some(jangseung_guard::checkpoint_git::encode_reserved(&author.email)),
+        author_name: Some(jangseung_guard::checkpoint_git::encode_reserved(&author.name)),
+        has_excluded_files: false,
+    }
+}
+
 /// 작업 복사본 폴더를 그대로 여는 `RepoOpener`
 pub fn session_repo_opener(state_dir: &str, author: Author) -> RepoOpener {
     let dir = state_dir.to_owned();

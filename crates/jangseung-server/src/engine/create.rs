@@ -1,6 +1,7 @@
 //! 세션 만들기(`POST /api/sessions`)의 **앞부분**(ADR-258, #1525). 요청을 거절하는 모든 갈래(400·403·404·500)를 Node와 같은 순서·같은 글로 답한다.
 //! 이 앞부분은 **디스크와 docker에 아무것도 쓰지 않는다**: 읽는 것은 환경 변수, 프로젝트 폴더(`studio.yaml`·compose 파일), 프로젝트 등록부, 계정 목록 파일뿐이다.
 //! 거절 갈래를 모두 지난 요청 가운데 **좁은 대상**(작업 복사본 방식 + 기본 계정 + `claude-code` + 데모 아님, 라우트는 늘 지연 기동)만 만든다(`create_run`, ADR-263).
+//! 내 폴더 방식(`workspace: "local"`)은 `route` 없는 일반 만들기에서만 같은 좁은 대상으로 만든다(ADR-351). 첫 요청과 함께 만들기(`route`)의 내 폴더 방식은 터미널을 열어야 해서 501이다.
 //! 그 밖의 요청은 만들기가 시작될 자리에서 **아무것도 만들기 전에** 501로 답한다. 좁은 대상이라도 이 엔진이 Node와 같게 할 수 없는 입력(`create_run::plan`이 만들기 전에 거른다)은 501이다.
 //!
 //! 판정 순서(Node: `app/api/sessions/route.ts` → `lib/server/{access,terminal-access,routed-session,sessions,ai-accounts,projects}.ts`)는 ADR-258의 표에 있다.
@@ -11,6 +12,9 @@
 //! - 이 라우트에 닿는 조건(`Access::Allowed`, 로컬 토큰 쿠키): **여는 쪽(허용 목록)**. 앞단이 사용자를 확인한 요청만 닿는다(`serve::open_for`). 이 모듈은 사용자 이름을 쓰지 않는다.
 //! - 세션 터미널 접근(`assert_local_request`): **막는 쪽**. 이 컴퓨터의 주소가 아니면 거절한다. 인증 설정을 읽지 못하면 이 컴퓨터의 주소만(Node와 같다).
 //! - 백엔드·계정·프로젝트·workspace 검사: **막는 쪽**. 목록(`allowedBackends`)·계정 파일·프로젝트 폴더에 없으면 거절한다. 모르는 입력은 거절이 아니라 501(열지 않는다)이다.
+//! - 내 폴더 방식의 허용(`JANGSEUNG_AUTH=none`일 때만, 403): **막는 쪽**. 인증 설정을 읽지 못하면 허용하지 않는다(`auth_is_none`이 `Some(true)`일 때만 연다).
+//! - 내 폴더 방식을 만들 대상에 넣는 판정(`narrow`): **여는 쪽(허용 목록)**. `route`가 없고 claude-code·기본 계정일 때만 연다. 사용자 폴더의 자리(`project.root`)를 글자로 읽지 못하거나 절대 경로가 아니면 `create_run::plan`이 501로 닫는다.
+//! - 내 폴더 점유(`claim_local_folder`, `create_run`): **막는 쪽(거부 목록)**. 같은 폴더인지 모르면 409로 거절한다(Node와 같은 레지스트리 판정).
 //! - 규칙으로 고르기의 후보 훑기(`check_rules`, ADR-349): **여는 쪽**(규칙이 고른 AI로 만든다). 로그인을 확인하지 못하는 후보에 닿거나 규칙 파일·키워드를 Node와 같게 읽는다고 확신할 수 없으면 건너뛰지 않고 501이다.
 //! - 프로젝트 찾기(`projects::find`): **여는 쪽(허용 목록)**. 폴더 이름은 id의 꼴(`[a-z0-9-]`)과 `read_dir` 이름이 정확히 같을 때만 연다.
 //! - 파싱 상한(`MAX_CREATE_BODY_BYTES`)·알 수 없는 본문: 501(열지 않는다).
@@ -39,7 +43,7 @@ use crate::routes::ai_accounts;
 pub const MAX_CREATE_BODY_BYTES: usize = 64 * 1024;
 
 /// 만들기가 실제로 시작될 자리에 닿았으나 좁은 대상이 아닐 때의 501 글(서버 경로는 싣지 않는다)
-const REACHED_CREATE: &str = "세션을 만드는 단계(작업 복사본·샌드박스)에 닿았습니다. 이 엔진은 작업 복사본 방식·기본 계정·Claude Code 세션만 만들고 이 요청은 아직 만들지 않아 아무것도 만들지 않았습니다";
+const REACHED_CREATE: &str = "세션을 만드는 단계(작업 복사본·샌드박스)에 닿았습니다. 이 엔진은 기본 계정의 Claude Code 세션(작업 복사본·내 폴더 방식)만 만들고 이 요청은 아직 만들지 않아 아무것도 만들지 않았습니다";
 
 /// 판정의 결과: 거절·모름은 `Err`(응답), 만들기가 시작될 자리까지 오면 `Ok`
 pub(super) type Check<T> = Result<T, Response>;
@@ -433,10 +437,11 @@ async fn check_plain(app: &EngineApp, body: &JsValue, project_id: &str, account_
         return Err(bad(403, "내 폴더에서 바로 작업하기는 인증을 끈 개인 PC(JANGSEUNG_AUTH=none)에서만 쓸 수 있습니다. 여러 사람이 쓰는 서버에서는 복사본으로 시작하세요"));
     }
     let found = require_project(env, project_id).await?;
-    // 13) 여기부터 `recoverSessions`·폴더 점유(`claimFolder`)·`startSession`(폴더 만들기, 작업 복사본, 샌드박스)이다.
-    //     좁은 대상(작업 복사본 방식, 계정을 고르지 않음, `claude-code`)만 만든다. 계정을 고른 요청은 기본 계정(CLI 이름과 같은 id)이어도 만들지 않는다:
-    //     목록 파일의 같은 id 항목이 설정 폴더를 가질 수 있어 Node가 계정을 붙이는지 이 엔진이 확신할 수 없다. 그 밖은 아무것도 만들기 전에 501
-    let narrow = backend == "claude-code" && !local && account_id.filter(|id| !id.is_empty()).is_none();
+    // 13) 여기부터 `recoverSessions`·폴더 점유(`claimFolder`, 내 폴더 방식만)·`startSession`(폴더 만들기, 작업 복사본, 샌드박스)이다.
+    //     좁은 대상(작업 복사본·내 폴더 방식, 계정을 고르지 않음, `claude-code`)만 만든다. 계정을 고른 요청은 기본 계정(CLI 이름과 같은 id)이어도 만들지 않는다:
+    //     목록 파일의 같은 id 항목이 설정 폴더를 가질 수 있어 Node가 계정을 붙이는지 이 엔진이 확신할 수 없다. 그 밖은 아무것도 만들기 전에 501.
+    //     폴더 점유는 Node처럼 복구 뒤에 잡는다(`create_run::Run::go`)
+    let narrow = backend == "claude-code" && account_id.filter(|id| !id.is_empty()).is_none();
     if !narrow {
         return Err(not_implemented(REACHED_CREATE));
     }
@@ -444,7 +449,8 @@ async fn check_plain(app: &EngineApp, body: &JsValue, project_id: &str, account_
         Some(JsValue::Str(text)) => Some(text.as_str()),
         _ => None,
     };
-    create_run::plan(app, project_id, session_mode(env)?, requested, *found, None).await
+    let workspace = if local { create_run::Kind::Local } else { create_run::Kind::Copy };
+    create_run::plan(app, project_id, session_mode(env)?, requested, *found, None, workspace).await
 }
 
 // ───────────────────────── route가 있으면: 규칙·직접 고름 ─────────────────────────
@@ -540,7 +546,7 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
     // 이 뒤는 일반 만들기와 같다(`createSession`): 계정(고르지 않음) → 토큰 한도(500) → 미리보기 설정(500) → 모델 기본값 → 작업 복사본·샌드박스
     check_token_limit(env)?;
     check_preview(env)?;
-    create_run::plan(app, project_id, session_mode(env)?, model.as_deref(), *found, Some(routed)).await
+    create_run::plan(app, project_id, session_mode(env)?, model.as_deref(), *found, Some(routed), create_run::Kind::Copy).await
 }
 
 /// 첫 요청과 함께 만들기의 좁은 대상 가운데 고른 AI와 무관한 조건. 아무것도 만들거나 실행하기 전에 501이다
@@ -642,7 +648,7 @@ async fn check_rules(app: &EngineApp, project_id: &str, found: Box<FoundProject>
     // 이 뒤는 직접 고르기와 같다(`newSessionModel(projectId, backend, routing.model)` → `createSession`)
     check_token_limit(env)?;
     check_preview(env)?;
-    create_run::plan(app, project_id, session_mode(env)?, model.as_deref(), *found, Some(routed)).await
+    create_run::plan(app, project_id, session_mode(env)?, model.as_deref(), *found, Some(routed), create_run::Kind::Copy).await
 }
 
 #[cfg(test)]

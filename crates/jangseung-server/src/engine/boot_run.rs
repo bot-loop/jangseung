@@ -108,8 +108,11 @@ pub struct PersistBase {
     /// 만들 때 기억한 Git. `LiveBoot::new`가 가변 기억으로 옮겨 가므로 만든 뒤에는 읽지 않는다(바꾸는 길은 `LiveBoot::remember_git`)
     pub git: Option<GitMemory>,
     pub source_dirty_files: usize,
-    /// 저장 파일이 있는 세션 상태 폴더(작업 복사본)
+    /// 저장 파일이 있는 세션 상태 폴더(`stateDirOf`: 작업 복사본 방식은 작업 복사본, 내 폴더 방식은 세션 폴더)
     pub state_dir: String,
+    /// 내 폴더 방식이면 사용자 폴더(`snapshot.workDir`, 체크포인트 저장소의 작업 트리). 작업 복사본 방식은 없다.
+    /// 있으면 체크포인트 저장소는 `<state_dir>/.git`(작업 트리는 이 폴더)이고, 켜기는 열지 않는다(`screen`, ADR-351)
+    pub local_work_dir: Option<String>,
     /// 체크포인트 작성자(만들 때 작업 복사본 저장소에 넣은 값, 서버 환경 `JANGSEUNG_GIT_AUTHOR_*` 또는 기본값). "우리 커밋"은 이 이메일로 알아본다(#1815).
     /// 서버가 만들 때 한 번 정하고 바꾸지 않는다: 에이전트가 바꿀 수 있는 작업 복사본의 git 설정을 다시 읽지 않는다
     pub author: jangseung_io::checkpoint_clone::Author,
@@ -267,7 +270,14 @@ impl LiveBoot {
 
     /// 만들 때 정해 바뀌지 않는 저장 값(다시 켜기가 새 켜기 값에 옮긴다). 기억한 Git은 가변 기억(`git_memory`)에 있어 여기서는 비어 있다
     pub(super) fn persist_base(&self) -> PersistBase {
-        PersistBase { preview_token: self.persist.preview_token.clone(), git: None, source_dirty_files: self.persist.source_dirty_files, state_dir: self.persist.state_dir.clone(), author: self.persist.author.clone() }
+        PersistBase {
+            preview_token: self.persist.preview_token.clone(),
+            git: None,
+            source_dirty_files: self.persist.source_dirty_files,
+            state_dir: self.persist.state_dir.clone(),
+            local_work_dir: self.persist.local_work_dir.clone(),
+            author: self.persist.author.clone(),
+        }
     }
 
     pub fn baselines(&self) -> &Baselines {
@@ -562,19 +572,34 @@ impl LiveBoot {
         &self.base
     }
 
-    /// 저장 파일이 있는 세션 폴더(작업 복사본)
+    /// 저장 파일이 있는 세션 상태 폴더(작업 복사본 방식은 작업 복사본, 내 폴더 방식은 세션 폴더)
     pub(super) fn state_dir(&self) -> &str {
         &self.persist.state_dir
     }
 
-    /// 이 세션의 체크포인트 저장소(`session.checkpoints`). 만들 때 정한 작성자로 연다
-    pub(super) fn repo(&self) -> jangseung_io::checkpoint_remote::Repo {
-        super::terminal_verification::session_repo(&self.persist.state_dir, &self.persist.author)
+    /// 내 폴더 방식 세션인가(`snapshot.workspace === 'local'`, 만들 때 정했다)
+    pub(super) fn is_local(&self) -> bool {
+        self.persist.local_work_dir.is_some()
     }
 
-    /// 작업 복사본을 그대로 여는 `RepoOpener`(만들 때 정한 작성자)
+    /// 이 세션의 체크포인트 저장소(`session.checkpoints`). 만들 때 정한 작성자로 연다.
+    /// 내 폴더 방식은 사용자 폴더를 작업 트리로, 세션 폴더의 `.git`을 저장소로 연다(Node: `new CheckpointStore(workDir, { author, gitDir })`, 생성 파일 제공자 없음)
+    pub(super) fn repo(&self) -> jangseung_io::checkpoint_remote::Repo {
+        match &self.persist.local_work_dir {
+            Some(work_dir) => super::terminal_verification::local_session_repo(work_dir, &self.persist.state_dir, &self.persist.author),
+            None => super::terminal_verification::session_repo(&self.persist.state_dir, &self.persist.author),
+        }
+    }
+
+    /// 체크포인트 저장소를 그대로 여는 `RepoOpener`(만들 때 정한 작성자). 내 폴더 방식은 `repo`와 같은 저장소다
     pub(super) fn repo_opener(&self) -> super::terminal_verification::RepoOpener {
-        super::terminal_verification::session_repo_opener(&self.persist.state_dir, self.persist.author.clone())
+        match &self.persist.local_work_dir {
+            Some(work_dir) => {
+                let (work_dir, state_dir, author) = (work_dir.clone(), self.persist.state_dir.clone(), self.persist.author.clone());
+                Arc::new(move || Ok(super::terminal_verification::local_session_repo(&work_dir, &state_dir, &author)))
+            }
+            None => super::terminal_verification::session_repo_opener(&self.persist.state_dir, self.persist.author.clone()),
+        }
     }
 
     /// 지금(또는 마지막) 켜기의 끝 신호. 켠 적이 없으면 없다. 켜기 작업이 어떤 끝이든(정상·패닉·버려짐) `true`가 된다
@@ -594,6 +619,11 @@ impl LiveBoot {
 
     /// 켜기 전 거름. **상태 코어를 건드리기 전에** 본다(걸리면 아무것도 바뀌지 않는다). 거름이 보는 프로젝트와 켜기 모듈이 쓰는 프로젝트는 같은 값이다(`self.project`)
     pub(super) fn screen(&self) -> Result<(), BootRunError> {
+        // 내 폴더 방식은 켜기를 옮기지 않았다(ADR-351): Node는 켠 뒤 파일 감시가 사용자 폴더에서 만들거나 지운 경로를 개발 서버에 알린다(`relayChanges`, 컨테이너 안 명령과 `log` 이벤트).
+        // 이 엔진의 파일 감시는 그 알림을 하지 않아 켜면 뒤의 이벤트가 Node와 갈린다. 상태 코어를 건드리기 전이라 아무것도 바뀌지 않는다
+        if self.is_local() {
+            return Err(BootRunError::Unsupported("내 폴더 방식 세션의 샌드박스 켜기는 이 엔진이 아직 옮기지 않았습니다(폴더 변경을 개발 서버에 알리는 일). 아무것도 바꾸지 않았습니다".to_owned()));
+        }
         if let Err(reasons) = screen_project(&self.project(), &self.request()) {
             return Err(BootRunError::Unsupported(format!("이 프로젝트는 Rust 엔진이 아직 켜지 못합니다: {}", reasons.join("; "))));
         }

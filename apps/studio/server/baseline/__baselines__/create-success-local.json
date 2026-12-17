@@ -1,0 +1,478 @@
+{
+  "http": [
+    {
+      "body": {
+        "backend": "claude-code",
+        "checkpoints": [
+          {
+            "createdAt": "<createdAt>",
+            "files": [
+              "app/hello.txt",
+              "app/readme.txt",
+              "compose.yaml",
+              "studio.yaml"
+            ],
+            "message": "세션 시작 (내 폴더)",
+            "sha": "<sha:2>",
+            "shortSha": "<sha:2>"
+          }
+        ],
+        "experimental": false,
+        "externals": [],
+        "id": "<mine>",
+        "mode": "claude-code",
+        "owner": "local",
+        "projectId": "demo",
+        "projectName": "demo",
+        "running": false,
+        "services": [
+          {
+            "hasContract": false,
+            "name": "app",
+            "preview": "browser",
+            "state": "stopped",
+            "template": "nextjs"
+          }
+        ],
+        "stateDir": "<root>/sessions/demo-<mine>",
+        "status": "idle",
+        "terminal": true,
+        "terminalMode": "host",
+        "workDir": "<root>/projects/demo",
+        "workspace": "local"
+      },
+      "contentType": "application/json",
+      "method": "POST",
+      "path": "/api/sessions",
+      "sent": "{\"projectId\":\"demo\",\"workspace\":\"local\"}",
+      "status": 201,
+      "step": "내 폴더 방식 만들기"
+    },
+    {
+      "body": "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \"<root>/projects/demo\": {\n      \"allowedTools\": [],\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+      "contentType": null,
+      "method": "OBSERVE",
+      "path": "claude.json",
+      "status": 0,
+      "step": "폴더 신뢰를 적지 않는다"
+    },
+    {
+      "body": "",
+      "contentType": null,
+      "method": "OBSERVE",
+      "path": "user-git-status",
+      "status": 0,
+      "step": "사용자 저장소는 그대로"
+    },
+    {
+      "body": {
+        "error": "이 폴더는 세션 <mine>에서 작업하고 있습니다. 그 세션의 샌드박스를 중지한 뒤 시작하세요"
+      },
+      "contentType": "application/json",
+      "method": "POST",
+      "path": "/api/sessions",
+      "sent": "{\"projectId\":\"demo\",\"workspace\":\"local\"}",
+      "status": 409,
+      "step": "같은 폴더의 두 번째 내 폴더 세션"
+    },
+    {
+      "body": {
+        "backend": "claude-code",
+        "checkpoints": [
+          {
+            "createdAt": "<createdAt>",
+            "files": [
+              "app/hello.txt",
+              "app/readme.txt",
+              "compose.yaml",
+              "studio.yaml"
+            ],
+            "message": "세션 시작 (내 폴더)",
+            "sha": "<sha:2>",
+            "shortSha": "<sha:2>"
+          }
+        ],
+        "experimental": false,
+        "externals": [],
+        "id": "<mine>",
+        "mode": "claude-code",
+        "owner": "local",
+        "projectId": "demo",
+        "projectName": "demo",
+        "running": false,
+        "services": [
+          {
+            "hasContract": false,
+            "name": "app",
+            "preview": "browser",
+            "state": "stopped",
+            "template": "nextjs"
+          }
+        ],
+        "stateDir": "<root>/sessions/demo-<mine>",
+        "status": "idle",
+        "terminal": true,
+        "terminalMode": "host",
+        "workDir": "<root>/projects/demo",
+        "workspace": "local"
+      },
+      "contentType": "application/json",
+      "method": "GET",
+      "path": "/api/sessions/<mine>",
+      "status": 200,
+      "step": "상세"
+    },
+    {
+      "body": [
+        {
+          "backend": "claude-code",
+          "checkpoints": 1,
+          "id": "<mine>",
+          "mode": "claude-code",
+          "owner": "local",
+          "projectId": "demo",
+          "projectName": "demo",
+          "status": "idle",
+          "updatedAt": "<updatedAt>",
+          "workspace": "local"
+        }
+      ],
+      "contentType": "application/json",
+      "method": "GET",
+      "path": "/api/sessions",
+      "status": 200,
+      "step": "목록"
+    },
+    {
+      "body": {
+        "backend": "claude-code",
+        "checkpoints": [
+          {
+            "createdAt": "<createdAt>",
+            "files": [
+              "app/hello.txt",
+              "app/readme.txt",
+              "compose.yaml",
+              "studio.yaml"
+            ],
+            "message": "세션 시작 (내 폴더)",
+            "sha": "<sha:2>",
+            "shortSha": "<sha:2>"
+          }
+        ],
+        "experimental": false,
+        "externals": [],
+        "id": "<mine>",
+        "mode": "claude-code",
+        "owner": "local",
+        "projectId": "demo",
+        "projectName": "demo",
+        "running": false,
+        "services": [
+          {
+            "hasContract": false,
+            "name": "app",
+            "preview": "browser",
+            "state": "stopped",
+            "template": "nextjs"
+          }
+        ],
+        "stateDir": "<root>/sessions/demo-<mine>",
+        "status": "stopped",
+        "terminal": true,
+        "terminalMode": "host",
+        "workDir": "<root>/projects/demo",
+        "workspace": "local"
+      },
+      "contentType": "application/json",
+      "method": "DELETE",
+      "path": "/api/sessions/<mine>",
+      "status": 200,
+      "step": "멈추기"
+    },
+    {
+      "body": {
+        "backend": "claude-code",
+        "checkpoints": [
+          {
+            "createdAt": "<createdAt>",
+            "files": [
+              "app/hello.txt",
+              "app/readme.txt",
+              "compose.yaml",
+              "studio.yaml"
+            ],
+            "message": "세션 시작 (내 폴더)",
+            "sha": "<sha:1>",
+            "shortSha": "<sha:1>"
+          }
+        ],
+        "experimental": false,
+        "externals": [],
+        "id": "<again>",
+        "mode": "claude-code",
+        "owner": "local",
+        "projectId": "demo",
+        "projectName": "demo",
+        "running": false,
+        "services": [
+          {
+            "hasContract": false,
+            "name": "app",
+            "preview": "browser",
+            "state": "stopped",
+            "template": "nextjs"
+          }
+        ],
+        "stateDir": "<root>/sessions/demo-<again>",
+        "status": "idle",
+        "terminal": true,
+        "terminalMode": "host",
+        "workDir": "<root>/projects/demo",
+        "workspace": "local"
+      },
+      "contentType": "application/json",
+      "method": "POST",
+      "path": "/api/sessions",
+      "sent": "{\"projectId\":\"demo\",\"workspace\":\"local\"}",
+      "status": 201,
+      "step": "멈춘 뒤 같은 폴더로 다시 만들기"
+    },
+    {
+      "body": {
+        "ok": true
+      },
+      "contentType": "application/json",
+      "method": "POST",
+      "path": "/api/sessions/<mine>/delete",
+      "status": 200,
+      "step": "멈춘 세션 지우기"
+    },
+    {
+      "body": "",
+      "contentType": null,
+      "method": "OBSERVE",
+      "path": "user-git-status",
+      "status": 0,
+      "step": "지운 뒤 사용자 저장소"
+    },
+    {
+      "body": [
+        {
+          "backend": "claude-code",
+          "checkpoints": 1,
+          "id": "<again>",
+          "mode": "claude-code",
+          "owner": "local",
+          "projectId": "demo",
+          "projectName": "demo",
+          "status": "idle",
+          "updatedAt": "<updatedAt>",
+          "workspace": "local"
+        }
+      ],
+      "contentType": "application/json",
+      "method": "GET",
+      "path": "/api/sessions",
+      "status": 200,
+      "step": "목록: 다시 만든 하나"
+    },
+    {
+      "body": {
+        "mutatingDockerCalls": 1,
+        "sandboxWorkDirs": 1,
+        "sessions": [
+          "demo-<again>"
+        ]
+      },
+      "contentType": null,
+      "method": "OBSERVE",
+      "path": "world",
+      "status": 0,
+      "step": "끝난 뒤 세계"
+    }
+  ],
+  "events": {
+    "streams": [
+      {
+        "frames": [
+          {
+            "snapshot": {
+              "backend": "claude-code",
+              "checkpoints": [
+                {
+                  "createdAt": "<createdAt>",
+                  "files": [
+                    "app/hello.txt",
+                    "app/readme.txt",
+                    "compose.yaml",
+                    "studio.yaml"
+                  ],
+                  "message": "세션 시작 (내 폴더)",
+                  "sha": "<sha:2>",
+                  "shortSha": "<sha:2>"
+                }
+              ],
+              "experimental": false,
+              "externals": [],
+              "id": "<mine>",
+              "mode": "claude-code",
+              "owner": "local",
+              "projectId": "demo",
+              "projectName": "demo",
+              "running": false,
+              "services": [
+                {
+                  "hasContract": false,
+                  "name": "app",
+                  "preview": "browser",
+                  "state": "stopped",
+                  "template": "nextjs"
+                }
+              ],
+              "stateDir": "<root>/sessions/demo-<mine>",
+              "status": "idle",
+              "terminal": true,
+              "terminalMode": "host",
+              "workDir": "<root>/projects/demo",
+              "workspace": "local"
+            },
+            "type": "snapshot"
+          },
+          {
+            "checkpoints": [
+              {
+                "createdAt": "<createdAt>",
+                "files": [
+                  "app/hello.txt",
+                  "app/readme.txt",
+                  "compose.yaml",
+                  "studio.yaml"
+                ],
+                "message": "세션 시작 (내 폴더)",
+                "sha": "<sha:2>",
+                "shortSha": "<sha:2>"
+              }
+            ],
+            "type": "snapshot_sync"
+          }
+        ],
+        "headers": {
+          "cache-control": "no-cache, no-transform",
+          "content-type": "text/event-stream; charset=utf-8",
+          "x-accel-buffering": "no"
+        },
+        "path": "/api/sessions/<mine>/events",
+        "status": 200,
+        "step": "이벤트 되감기"
+      }
+    ]
+  },
+  "disk": {
+    "sessions": {
+      "<again>": {
+        "commits": [
+          {
+            "sha": "<sha:1>",
+            "message": "세션 시작 (내 폴더)"
+          }
+        ],
+        "refs": [
+          {
+            "name": "refs/heads/main",
+            "sha": "<sha:1>"
+          }
+        ],
+        "status": [],
+        "files": [],
+        "sessionJson": {
+          "demoIndex": 0,
+          "git": {
+            "branch": "main",
+            "lastCheckpoint": "<sha:1>"
+          },
+          "history": [],
+          "owner": {
+            "pid": "<pid>"
+          },
+          "previewToken": "<previewToken>",
+          "sandbox": {
+            "id": "<sandbox>",
+            "provider": "local-docker"
+          },
+          "savedAt": "<savedAt>",
+          "snapshot": {
+            "backend": "claude-code",
+            "checkpoints": [
+              {
+                "createdAt": "<createdAt>",
+                "files": [
+                  "app/hello.txt",
+                  "app/readme.txt",
+                  "compose.yaml",
+                  "studio.yaml"
+                ],
+                "message": "세션 시작 (내 폴더)",
+                "sha": "<sha:1>",
+                "shortSha": "<sha:1>"
+              }
+            ],
+            "experimental": false,
+            "externals": [],
+            "id": "<again>",
+            "mode": "claude-code",
+            "owner": "local",
+            "projectId": "demo",
+            "projectName": "demo",
+            "running": false,
+            "services": [
+              {
+                "hasContract": false,
+                "name": "app",
+                "preview": "browser",
+                "state": "stopped",
+                "template": "nextjs"
+              }
+            ],
+            "stateDir": "<root>/sessions/demo-<again>",
+            "status": "idle",
+            "terminal": true,
+            "terminalMode": "host",
+            "workDir": "<root>/projects/demo",
+            "workspace": "local"
+          },
+          "sourceDirtyFiles": 0,
+          "version": 1
+        }
+      }
+    },
+    "claudeConfig": "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \"<root>/projects/demo\": {\n      \"allowedTools\": [],\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+    "leftovers": {
+      "sessions": [
+        "demo-<again>"
+      ],
+      "sandboxWorkDirs": [
+        {
+          "files": [
+            "compose.override.yaml"
+          ],
+          "overrideDigest": "0a82e872"
+        }
+      ]
+    }
+  },
+  "docker": {
+    "mutating": [
+      "compose down --volumes --remove-orphans --rmi local"
+    ],
+    "atShutdown": [
+      "compose down --volumes --remove-orphans --rmi local",
+      "rm --force <sandbox>-agent"
+    ],
+    "readKinds": [
+      "compose config",
+      "image ls"
+    ],
+    "unknown": []
+  }
+}
