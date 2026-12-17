@@ -33,7 +33,9 @@ const OVERVIEW_TAIL: usize = 40;
 const TITLE_CHARS: usize = 80;
 /// 개입 사유 한 줄은 이 글자 수로 줄인다
 const REASON_CHARS: usize = 120;
-/// 첫 요청을 넘긴 뒤 이만큼 지나도 CLI가 뜨지 않으면 시작 창에서 멈춘 것으로 본다(#966)
+/// 첫 요청을 넘긴 뒤 이만큼 지나도 CLI가 뜨지 않으면 시작 창에서 멈춘 것으로 본다(#966).
+/// Node는 이 판정을 `start-screen.ts`의 `startScreenPending`으로 두고 시작 창 키 보내기(`POST …/terminal/start-keys`, #1873)도 같은 판정을 쓴다.
+/// 이 엔진에는 그 길이 없다(없는 라우트라 키를 보내지 않는다: 닫는 쪽)
 const START_PENDING_MS: u64 = 8_000;
 const START_PENDING_MESSAGE: &str = "그 칸에서 폴더 신뢰 등 CLI 시작 창에 답하세요";
 

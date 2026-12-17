@@ -25,6 +25,7 @@ import {
   accountDirEnvName,
   findHostCli,
   findUnhookedCliByArgv,
+  hostForeground,
   userStatusLineCommand,
   listProcesses,
   openAgentTerminal,
@@ -44,6 +45,7 @@ import {
   type AgentTerminal,
   type HostCli,
   type HostCliKind,
+  type HostForeground,
   type ProcessEntry,
   type SelfAgent,
   type TerminalSize,
@@ -57,6 +59,7 @@ import { DraftKeeper, readDraftFile, settleDraftStops, writeDraftFile } from './
 import { draftSealFor } from './session-terminal-draft-key';
 import { loadScrollbackReplay, ScrollbackKeeper, settleScrollbackStops, type TerminalScrollbackConfig } from './session-terminal-scrollback';
 import { armModClock, disarmModClock } from './session-terminal-mod';
+import { isStartAnswerKey, startKeysProblem, startScreenPending } from './start-screen';
 import { newWatchState, registerWatch, unregisterWatch, watchRound, watchView, type WatchControl, type WatchFileCheck, type WatchPsCheck } from './session-terminal-watch';
 
 /**
@@ -156,9 +159,16 @@ interface TerminalState {
   cli: boolean;
   /**
    * 첫 요청을 CLI 실행 인자로 넘겨 연 시각(#966). CLI가 떴다고 알려 오거나 터미널이 닫히면 지운다.
-   * 이 동안 CLI가 뜨지 않으면 시작하며 묻는 창(폴더 신뢰 등)에서 사람을 기다리는 것이다. b-studio는 그 창에 답하지 않는다
+   * 이 동안 CLI가 뜨지 않으면 시작하며 묻는 창(폴더 신뢰 등)에서 사람을 기다리는 것이다. b-studio는 그 창에 스스로 답하지 않는다(스크립트가 keys로 답할 수는 있다, #1873)
    */
   startPendingSince?: number;
+  /**
+   * 이 시작 창에 스크립트가 답하는 키(Enter·Esc·숫자)를 이미 보냈는가(#1873). 답한 뒤에는 CLI가 끝나 셸로 떨어질 수 있어 더 보내지 않는다.
+   * 터미널을 새로 열 때 지운다
+   */
+  startAnswered?: boolean;
+  /** 지금 터미널의 앞(전경) 프로세스가 무엇인가(백엔드가 foreground를 줄 때만, #1873). 터미널이 끝나거나 닫히면 지운다 */
+  foreground?: () => HostForeground;
   /** 열려 있는 터미널의 감시를 멈추는 함수(백엔드가 watch를 줄 때만). 터미널이 끝나거나 닫히면 부른다 */
   watchStop?: () => void;
   /** 그 감시가 밖(실행의 열기·턴 끝)에 내주는 자리. 감시를 멈추면 등록을 지운다 */
@@ -286,6 +296,11 @@ export interface TerminalBackend {
    * 관문을 쓰지 않는 백엔드(컨테이너)는 이 메서드를 두지 않는다 — 관리 설정이 읽기 전용 마운트라 필요 없다
    */
   watch?(place: string, terminal: AgentTerminal, target: TerminalTarget, report: (reason: string) => void): WatchStop;
+  /**
+   * 열린 터미널의 앞(전경) 프로세스가 우리 설정으로 뜬 CLI인가(#1873). 시작 창 키를 열어 주는 근거다(여는 쪽). 확인하지 못하면 unknown을 준다.
+   * 이 컴퓨터 방식의 claude만 둔다. 두지 않은 백엔드(컨테이너)는 모름이라 시작 창 키를 보내지 않는다
+   */
+  foreground?(place: string, terminal: AgentTerminal): HostForeground;
   /**
    * 검사 구간(Stop 훅의 게이트) 동안 그 세션의 에이전트 컨테이너를 멈추고 푼다(이슈 #765).
    * 멈출 컨테이너가 없는 이 컴퓨터 방식은 두지 않는다 — 그 한계는 sessions.ts의 Stop 훅 게이트에 적었다
@@ -422,6 +437,17 @@ export function resolveSelfAgentPaths(repoRoot: string = path.join(process.cwd()
   return { entry, loader };
 }
 
+/**
+ * 이 컴퓨터 방식 터미널의 앞(전경) 프로세스(#1873, 여는 쪽이라 좁게). place는 관문 폴더, cli는 그 관문에 기억한 CLI다.
+ * claude(지원 경로)만 본다: 자체 CLI·다른 CLI는 시작 창과 붙은 자리를 확인하지 않아 모름이다. 관문 없이 연 터미널, 기억한 관문이 없으면 모름이다.
+ * 동기로 답한다: 부르는 쪽이 이 답과 쓰기 사이에 기다리지 않게 한다
+ */
+export function hostTerminalForeground(place: string, cli: HostCli | undefined, terminal: AgentTerminal, readArgv?: (pid: number) => string[] | null): HostForeground {
+  if (!place || !cli || cli.kind !== 'claude' || cli.selfAgent) return 'unknown';
+  const host = terminal as AgentTerminal & { pid?: number; foregroundPgid?: () => number | undefined };
+  return hostForeground({ shellPid: host.pid, group: host.foregroundPgid?.(), settingsPath: path.join(place, HOST_SETTINGS_FILE), ...(readArgv ? { readArgv } : {}) });
+}
+
 const HOST_BACKEND: TerminalBackend = {
   prepare: async (target, gateway) => {
     // 방어선: 이 컴퓨터 방식은 서버 컴퓨터에서 에이전트 CLI를 띄운다. 호출한 쪽의 판정이 어긋나도 인증을 켠 서버에서는 여기서 거절한다
@@ -513,6 +539,8 @@ const HOST_BACKEND: TerminalBackend = {
     return probeHostGateway(place, saved?.expected, process.execPath, saved?.cli.kind ?? 'claude');
   },
   unreachable: '이 컴퓨터에서 jangseung의 관문에 닿지 못합니다. 스튜디오를 다시 띄운 뒤 터미널을 다시 여세요',
+  /** 앞(전경) 프로세스가 우리 설정으로 뜬 claude인가(#1873, 여는 쪽). 규칙은 hostTerminalForeground */
+  foreground: (place, terminal) => hostTerminalForeground(place, place ? hostGateways.get(place)?.cli : undefined, terminal),
   /**
    * 이 컴퓨터 방식에서는 CLI가 관문 파일을 고칠 수 있고, 셸에서 훅 없이 CLI를 직접 띄울 수 있다.
    * 미리 막을 수 없으니 관문 파일이 쓴 그대로인지 계속 보고, 훅 없이 뜬 CLI가 있으면 알린다(감지·복구)
@@ -802,6 +830,9 @@ export async function openSessionTerminal(
       chosen?.opened?.();
       if (initialPrompt !== undefined && !current.cli) current.startPendingSince = Date.now();
       else delete current.startPendingSince;
+      // 새 터미널의 시작 창에는 아직 답하지 않았다. 앞 프로세스는 이 터미널의 것을 읽는다(#1873)
+      delete current.startAnswered;
+      current.foreground = backend.foreground ? () => backend.foreground!(place, terminal) : undefined;
       current.size = wanted;
       current.chunks = [];
       current.bytes = 0;
@@ -842,6 +873,7 @@ export async function openSessionTerminal(
         // 닫고 새로 연 뒤에 옛 프로세스의 종료가 늦게 와도 새 터미널을 지우지 않는다
         if (current.terminal !== terminal) return;
         current.terminal = undefined;
+        current.foreground = undefined;
         stopDraft(current);
         stopScrollback(current);
         stopWatching(current);
@@ -997,6 +1029,57 @@ export function writeSessionTerminal(sessionId: string, data: string): void {
   terminal.write(data);
 }
 
+/** 시작 창 키 사이의 간격(스크립트 keys와 같다). 테스트가 줄인다 */
+const START_KEY_GAP_MS = 80;
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 시작 창 키를 보내지 않은 까닭. 앞 키를 보낸 뒤 멈췄으면 몇 개를 보냈는지 덧붙인다 */
+function startKeyRefusal(reason: string, sent: number): StudioError {
+  return new StudioError(409, sent > 0 ? `${reason} (앞의 키 ${sent}개는 보냈습니다)` : reason);
+}
+
+/**
+ * CLI 시작 창(폴더 신뢰 등)에 스크립트가 키를 보낸다(#1873). **여는 쪽(허용 목록)**이다: CLI가 떠 있지 않은 터미널에는 원래 아무것도 보내지 않는데,
+ * 아래를 모두 확인한 때에만 연다. 모르면 보내지 않는다(409).
+ *  1. 키 묶음: 옮기는 키와 답하는 키 하나(맨 끝)만(startKeysProblem). 글은 받지 않는다
+ *  2. 상태와 같은 시작 창 판정(startScreenPending): 첫 요청을 넘겨 연 터미널에서 CLI가 시작 훅을 보내지 않은 채 정해진 시간이 지났다
+ *  3. 이 시작 창에 아직 답하지 않았다(startAnswered). 답한 뒤 CLI가 끝나는 동안 보낸 키가 셸에 쌓이지 않게 한다
+ *  4. 터미널의 앞(전경) 프로세스가 우리 설정으로 뜬 CLI다(backend.foreground가 cli). 2만으로는 CLI가 끝나 셸로 떨어진 것을 가르지 못한다
+ * 2~4는 키마다 다시 보고, 확인과 쓰기 사이에 기다리지 않는다(같은 동기 구간). 그래도 확인한 순간과 CLI가 키를 읽는 순간 사이에
+ * CLI가 끝나면 그 키는 셸이 읽는다 — 이 틈은 막지 못한다(답하는 키는 하나뿐이라 셸에서 명령을 실행하지는 못한다, ADR에 적었다)
+ */
+export async function writeStartScreenKeys(sessionId: string, keys: readonly string[], options: { gapMs?: number; now?: () => number } = {}): Promise<{ sent: number }> {
+  const problem = startKeysProblem(keys);
+  if (problem) throw new StudioError(400, problem);
+  const gapMs = options.gapMs ?? START_KEY_GAP_MS;
+  const now = options.now ?? Date.now;
+  for (let at = 0; at < keys.length; at++) {
+    if (at > 0) await sleep(gapMs);
+    const state = terminals.get(sessionId);
+    const terminal = state?.terminal;
+    if (!state || !terminal) throw startKeyRefusal('터미널이 열려 있지 않습니다', at);
+    if (state.cli) throw startKeyRefusal('CLI가 떠 있습니다. 시작 창이 아니라 보통 키 보내기로 답하세요', at);
+    if (!startScreenPending({ cliAlive: state.cli, ...(state.startPendingSince !== undefined ? { startPendingSince: state.startPendingSince } : {}) }, now())) {
+      throw startKeyRefusal('CLI 시작 창을 기다리는 터미널이 아닙니다(첫 요청으로 연 터미널이 아니거나, 아직 CLI가 뜨는 중입니다)', at);
+    }
+    if (state.startAnswered) throw startKeyRefusal('이 시작 창에는 이미 답하는 키를 보냈습니다. 다음 창은 그 칸에서 직접 답하세요', at);
+    const foreground = state.foreground?.() ?? 'unknown';
+    if (foreground !== 'cli') {
+      throw startKeyRefusal(
+        foreground === 'shell'
+          ? '터미널 앞에 셸이 있습니다(CLI가 끝났거나 셸이 CLI를 작업으로 띄우지 않았습니다). 키가 명령으로 실행될 수 있어 보내지 않습니다'
+          : '터미널 앞에 무엇이 떠 있는지 확인하지 못했습니다. 키가 셸에 들어갈 수 있어 보내지 않습니다',
+        at,
+      );
+    }
+    // 확인과 쓰기 사이에 기다리지 않는다. 답하는 키는 쓰기 전에 표시한다(쓰다 던져도 다시 보내지 않게)
+    const key = keys[at]!;
+    if (isStartAnswerKey(key)) state.startAnswered = true;
+    terminal.write(key);
+  }
+  return { sent: keys.length };
+}
+
 /**
  * 터미널 안의 CLI에 하던 일을 멈추라고 알린다(Esc). 화면에서 실행을 취소했을 때 쓴다.
  * 터미널이 없으면 아무 일도 하지 않는다. CLI가 아니라 셸이 떠 있으면 Esc는 아무 일도 하지 않는다
@@ -1061,6 +1144,7 @@ export function closeSessionTerminal(sessionId: string): void {
   if (!state?.terminal) return;
   const terminal = state.terminal;
   state.terminal = undefined;
+  state.foreground = undefined;
   stopDraft(state);
   stopWatching(state);
   stopScrollback(state);

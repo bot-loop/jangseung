@@ -61,6 +61,7 @@ export const routes: RouteEntry[] = [
   { pattern: "/api/sessions/[id]/status", load: () => import("../app/api/sessions/[id]/status/route") },
   { pattern: "/api/sessions/[id]/submission", load: () => import("../app/api/sessions/[id]/submission/route") },
   { pattern: "/api/sessions/[id]/terminal", load: () => import("../app/api/sessions/[id]/terminal/route") },
+  { pattern: "/api/sessions/[id]/terminal/start-keys", load: () => import("../app/api/sessions/[id]/terminal/start-keys/route") },
   { pattern: "/api/sessions/[id]/tests", load: () => import("../app/api/sessions/[id]/tests/route") },
   { pattern: "/api/task-plans", load: () => import("../app/api/task-plans/route") },
   { pattern: "/api/task-plans/[id]", load: () => import("../app/api/task-plans/[id]/route") },

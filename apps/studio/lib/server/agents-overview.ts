@@ -18,6 +18,7 @@ import type { ChangeSizeView } from './session-change-size';
 import type { GateRepeatView } from './session-gate-repeat';
 import { sessionTerminalPresence } from './session-terminal';
 import { cleanDraftText } from './session-terminal-draft';
+import { START_PENDING_MESSAGE, startScreenPending } from './start-screen';
 import type { ActivityContext, ActivityNow, ActivitySubagent, ActivityTodos, ActivityUsage, TerminalActivityView } from './terminal-activity';
 import type { AgentCapabilities, TerminalAgentRow } from './terminal-agents';
 import { overviewSessions, sessionBackend, sessionCapabilities, sessionBranch, sessionChangeSize, sessionGateRepeat, sessionPendingFiles, sessionHistory, sessionTerminalActivity, sessionTerminalAgents } from './sessions';
@@ -630,10 +631,6 @@ export interface TerminalPresence {
   draft?: string;
 }
 
-/** 첫 요청을 넘긴 뒤 이만큼 지나도 CLI가 뜨지 않으면 시작 창에서 멈춘 것으로 본다(#966). 보통은 몇 초 안에 뜬다 */
-const START_PENDING_MS = 8_000;
-const START_PENDING_MESSAGE = '그 칸에서 폴더 신뢰 등 CLI 시작 창에 답하세요';
-
 /** 내보낼 "쓰다 만 글": 제어 문자·방향 문자를 뺀다(desk가 화면 줄에 그대로 그리므로 서버도 거른다) */
 function draftOf(text: string | undefined): string | undefined {
   const clean = text ? cleanDraftText(text) : '';
@@ -642,8 +639,9 @@ function draftOf(text: string | undefined): string | undefined {
 
 /** CLI가 떠 있고 사람을 기다리면 그 까닭과 문구(#920). 모르는 알림 종류는 기다림으로 보지 않는다 */
 export function terminalStatusOf(terminal: TerminalPresence, snapshot: SessionSnapshot | undefined, now: number = Date.now()): AgentTerminalStatus {
-  // 첫 요청을 넘겼는데 CLI가 뜨지 않았다(#966): 시작하며 묻는 창(폴더 신뢰 등)에서 사람을 기다린다. 막 연 터미널은 CLI가 뜨는 중이다
-  if (!terminal.cliAlive && terminal.startPendingSince !== undefined && now - terminal.startPendingSince >= START_PENDING_MS) {
+  // 첫 요청을 넘겼는데 CLI가 뜨지 않았다(#966): 시작하며 묻는 창(폴더 신뢰 등)에서 사람을 기다린다. 막 연 터미널은 CLI가 뜨는 중이다.
+  // 시작 창 키 보내기(writeStartScreenKeys)와 같은 판정을 쓴다(#1873). 여기는 표시일 뿐이다(막지도 열지도 않는다)
+  if (startScreenPending(terminal, now)) {
     return { cli: 'down', waiting: 'input', message: START_PENDING_MESSAGE, ...(draftOf(terminal.draft) ? { draft: draftOf(terminal.draft) } : {}) };
   }
   const attention = terminal.cliAlive ? snapshot?.terminalAttention : undefined;

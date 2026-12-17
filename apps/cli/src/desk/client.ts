@@ -515,6 +515,14 @@ export class StudioClient {
   }
 
   /**
+   * CLI 시작 창(폴더 신뢰 등)에 키 묶음을 보낸다(#1873). 시작 창인지와 앞 프로세스가 CLI인지는 스튜디오가 키마다 확인하고, 모르면 409로 거절한다.
+   * 이 길이 없는 스튜디오(옛 판, 다른 엔진)는 404·501로 답한다
+   */
+  async startKeys(id: string, keys: readonly string[]): Promise<void> {
+    await this.#request('POST', `/api/sessions/${encodeURIComponent(id)}/terminal/start-keys`, { keys });
+  }
+
+  /**
    * 에이전트 목록 통로(#923). 처음에 전체를, 그 뒤로 바뀐 조각을 받아 합친 전체 목록을 onUpdate로 넘긴다.
    * signal로 끊으면 끝난다. 서버가 끊어도 끝난다. 옛 스튜디오(경로 없음)는 상태 404로 실패한다
    */

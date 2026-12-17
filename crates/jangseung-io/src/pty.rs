@@ -52,6 +52,21 @@ impl HostPty {
     pub fn kill(&self) -> std::io::Result<()> {
         self.killer.lock().expect("killer 잠금").kill()
     }
+
+    /// 이 PTY의 앞(전경) 프로세스 그룹(`tcgetpgrp`, #1873). 키 입력은 이 그룹이 받는다.
+    /// 셸이 앞에 있으면 셸(자식)의 pid와 같고, 셸이 작업 제어로 띄운 명령(CLI)이 앞에 있으면 그 작업의 그룹 번호다.
+    /// 읽지 못하면(잠금이 깨짐, 터미널이 닫힘) `None`이다 — "셸이 아니다"로 읽으면 안 된다(부르는 쪽이 모름으로 처리한다). unix가 아니면 늘 `None`
+    pub fn foreground_process_group(&self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            let master = self.master.lock().ok()?;
+            master.process_group_leader()
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
 }
 
 /// PTY를 열어 `file args`를 띄우고, 출력·종료를 `std::thread`로 역류시킨다.
@@ -248,6 +263,90 @@ mod tests {
         let pty = open_host_pty("sh", &args(&["-c", "sleep 30"]), "xterm-256color", 24, 80, "/", &env_with_path(&[]), on_data, on_exit).unwrap();
         pty.kill().expect("kill이 되어야 한다");
         rx.recv_timeout(Duration::from_secs(5)).expect("kill 뒤 종료해야 한다");
+    }
+
+    /// 조건이 참이 될 때까지 기다린다(셸의 시작 파일이 도는 데 걸리는 시간). 끝내 거짓이면 마지막 값과 함께 실패한다
+    fn wait_until(what: &str, mut probe: impl FnMut() -> (bool, String)) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let (ok, seen) = probe();
+            if ok {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: 10초 안에 되지 않았다(마지막 값 {seen})");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreground_is_the_shell_without_job_control() {
+        // `sh -c`는 작업 제어가 없다: 그 안의 명령도 셸의 그룹에서 돈다. 앞 그룹은 셸 자신이다(시작 창으로 볼 근거가 없다)
+        let (on_data, on_exit, _data, _rx) = sinks();
+        let pty = open_host_pty("sh", &args(&["-c", "sleep 30"]), "xterm-256color", 24, 80, "/", &env_with_path(&[]), on_data, on_exit).unwrap();
+        let pid = pty.pid().unwrap() as i32;
+        wait_until("앞 그룹을 읽는다", || (pty.foreground_process_group().is_some(), format!("{:?}", pty.foreground_process_group())));
+        assert_eq!(pty.foreground_process_group(), Some(pid));
+        pty.kill().unwrap();
+    }
+
+    /// 대화형 셸이 시작 파일에서 띄운 명령(관문이 claude를 띄우는 자리와 같다)은 작업 제어로 앞 그룹이 되고, 끝나면 셸이 앞으로 돌아온다
+    #[cfg(unix)]
+    fn job_then_shell(shell: &str, shell_args: &[String], extra_env: &[(&str, &str)]) {
+        let (on_data, on_exit, _data, _rx) = sinks();
+        let home = tempfile::tempdir().unwrap();
+        let mut env = env_with_path(extra_env);
+        env.push(("HOME".to_owned(), home.path().to_string_lossy().into_owned()));
+        let pty = open_host_pty(shell, shell_args, "xterm-256color", 24, 80, "/", &env, on_data, on_exit).unwrap();
+        let pid = pty.pid().unwrap() as i32;
+        // 시작 파일의 `sleep 2`가 도는 동안: 앞 그룹은 셸이 아니다
+        wait_until("시작 파일이 띄운 명령이 앞 그룹이 된다", || {
+            let group = pty.foreground_process_group();
+            (group.is_some_and(|group| group != pid && group > 1), format!("{group:?}, 셸 {pid}"))
+        });
+        // 명령이 끝나면 셸이 다시 앞 그룹이다(이때 보낸 키는 셸이 읽는다)
+        wait_until("명령이 끝나면 셸이 앞 그룹이 된다", || {
+            let group = pty.foreground_process_group();
+            (group == Some(pid), format!("{group:?}, 셸 {pid}"))
+        });
+        pty.kill().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreground_follows_a_job_started_by_zsh_login_files() {
+        if std::process::Command::new("zsh").arg("-c").arg("true").status().is_err() {
+            eprintln!("zsh가 없어 건너뛴다");
+            return;
+        }
+        // 관문은 zsh의 `.zlogin`에서 CLI를 띄운다(host_zsh_files). 같은 자리에서 잠깐 도는 명령을 띄운다
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".zlogin"), "sleep 2\n").unwrap();
+        let zdotdir = dir.path().to_string_lossy().into_owned();
+        job_then_shell("zsh", &args(&["-l", "-i"]), &[("ZDOTDIR", zdotdir.as_str())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_rcfile_job_stays_in_the_shell_group() {
+        if std::process::Command::new("bash").arg("-c").arg("true").status().is_err() {
+            eprintln!("bash가 없어 건너뛴다");
+            return;
+        }
+        // 관문은 bash의 `--rcfile` 끝에서 CLI를 띄운다(host_bash_rc). bash는 시작 파일을 도는 동안 작업 제어를 켜지 않아(2026-12-17 macOS bash 5에서 잼)
+        // 그 명령이 셸의 그룹에서 돈다: 앞 그룹만으로는 CLI와 셸을 가를 수 없다. 부르는 쪽은 이것을 "셸이 앞에 있다"로 읽어 시작 창 키를 거절한다(닫는 쪽)
+        let (on_data, on_exit, _data, _rx) = sinks();
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join("bashrc");
+        std::fs::write(&rc, "sleep 30\n").unwrap();
+        let mut env = env_with_path(&[]);
+        env.push(("HOME".to_owned(), dir.path().to_string_lossy().into_owned()));
+        let pty = open_host_pty("bash", &args(&["--rcfile", rc.to_str().unwrap(), "-i"]), "xterm-256color", 24, 80, "/", &env, on_data, on_exit).unwrap();
+        let pid = pty.pid().unwrap() as i32;
+        wait_until("앞 그룹을 읽는다", || (pty.foreground_process_group().is_some(), format!("{:?}", pty.foreground_process_group())));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(pty.foreground_process_group(), Some(pid));
+        pty.kill().unwrap();
     }
 
     #[test]

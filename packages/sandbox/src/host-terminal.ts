@@ -843,6 +843,8 @@ export interface HostPty {
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal?: string): void;
+  /** 앞(전경) 프로세스 그룹 번호(tcgetpgrp, #1873). 키 입력은 이 그룹이 받는다. 모르면 undefined. 두지 않은 가짜는 모름이다 */
+  foregroundPgid?(): number | undefined;
   // 출력은 raw bytes다(UTF-8 경계가 조각에서 잘릴 수 있어 터미널이 재조립한다). node-pty 시절의 string에서 Buffer로 바꿨다(2c-4a)
   onData(listener: (data: Buffer) => void): unknown;
   onExit(listener: (event: { exitCode: number; signal?: number }) => void): unknown;
@@ -880,10 +882,46 @@ const spawnWithPortablePty: SpawnHostPty = (file, args, options) => {
     resize: (cols, rows) => pty.resize(cols, rows),
     // portable-pty의 kill은 신호를 받지 않고 자식을 끝낸다(셸과 CLI가 함께 끝나는 목적엔 충분)
     kill: () => pty.kill(),
+    // 옛 네이티브 모듈(메서드가 없음)이면 모름이다
+    foregroundPgid: () => (typeof pty.foregroundPgid === 'function' ? (pty.foregroundPgid() ?? undefined) : undefined),
     onData: (listener) => void dataListeners.push(listener),
     onExit: (listener) => void exitListeners.push(listener),
   };
 };
+
+/** 이 컴퓨터 방식으로 연 터미널: 셸의 pid(감시)와 앞 프로세스 그룹(시작 창 키, #1873)을 더 준다 */
+export type HostAgentTerminal = AgentTerminal & {
+  pid: number | undefined;
+  /** 앞(전경) 프로세스 그룹 번호. 모르거나 터미널이 끝났으면 undefined */
+  foregroundPgid(): number | undefined;
+};
+
+/** 터미널의 앞(전경) 프로세스가 무엇인가(#1873). cli만 "키가 우리 CLI에 간다"는 확인이다 */
+export type HostForeground = 'cli' | 'shell' | 'other' | 'unknown';
+
+/**
+ * 이 컴퓨터 방식 터미널의 앞(전경) 프로세스 그룹이 우리 설정으로 뜬 claude인가(#1873). 시작 창 키를 열어 주는 근거라 **여는 쪽이고 좁게** 맞춘다.
+ * - 셸의 pid나 앞 그룹을 모르면(플랫폼이 못 줌, 터미널이 끝남, 2보다 작다) unknown
+ * - 앞 그룹이 셸이면 shell: 키는 셸이 읽는다. CLI가 끝나 셸로 돌아왔거나, bash처럼 시작 파일에서 작업 제어 없이 CLI를 띄워
+ *   CLI가 셸의 그룹에서 도는 경우다(둘을 가를 수 없어 셸로 본다, 2026-12-17 잼)
+ * - 앞 그룹의 대표 프로세스의 진짜 argv가 감싸개가 붙이는 정확한 자리(`terminalHookedArgv`, 감시가 쓰는 것과 같다)면 cli.
+ *   대표가 끝났으면(argv가 null) other, argv를 읽지 못하면 unknown, 다른 프로그램(사용자 시작 파일이 띄운 tmux 등)이면 other
+ * zsh는 `.zlogin`에서 띄운 감싸개(→ exec claude)를 새 작업 그룹의 대표로 둔다(2026-12-17 잼). claude 말고 다른 CLI·자체 CLI는 부르는 쪽이 모름으로 둔다
+ */
+export function hostForeground(input: { shellPid: number | undefined; group: number | undefined; settingsPath: string; readArgv?: (pid: number) => string[] | null }): HostForeground {
+  const { shellPid, group } = input;
+  if (shellPid === undefined || group === undefined || !Number.isSafeInteger(shellPid) || !Number.isSafeInteger(group) || shellPid < 2 || group < 2) return 'unknown';
+  if (group === shellPid) return 'shell';
+  let argv: string[] | null;
+  try {
+    argv = (input.readArgv ?? processArgv)(group);
+  } catch {
+    return 'unknown';
+  }
+  if (argv === null) return 'other';
+  const mcpPath = path.join(path.dirname(input.settingsPath), MCP_FILE);
+  return native.terminalHookedArgv(argv, input.settingsPath, mcpPath, null, null) ? 'cli' : 'other';
+}
 
 /** 세션의 작업 복사본에서 가상 터미널을 열고 기본 명령(CLI)을 띄운다 */
 export async function openHostTerminal({
@@ -920,7 +958,7 @@ export async function openHostTerminal({
   accountEnv?: Record<string, string>;
   env?: Record<string, string | undefined>;
   spawnPty?: SpawnHostPty;
-}): Promise<AgentTerminal & { pid: number | undefined }> {
+}): Promise<HostAgentTerminal> {
   const { cols, rows } = clampTerminalSize(size);
   // Command Code는 기본 모델로만 띄운다(모델 고르기 인자를 넘기지 않는다). 모델이 오면 조용히 무시하지 않고 거절한다
   if (cli === 'commandcode' && model !== undefined) throw new SandboxError('Command Code 터미널은 모델을 고르지 않습니다', '기본 모델로만 띄웁니다(-m·--model을 넘기지 않는다)');
@@ -950,6 +988,15 @@ export async function openHostTerminal({
     pid: pty.pid,
     write(data) {
       if (!closed) pty.write(data);
+    },
+    foregroundPgid() {
+      // 끝난 터미널의 앞 그룹은 모른다(번호가 다른 프로세스에 다시 쓰였을 수 있다)
+      if (closed) return undefined;
+      try {
+        return pty.foregroundPgid?.();
+      } catch {
+        return undefined;
+      }
     },
     async resize(next) {
       if (closed) return;
