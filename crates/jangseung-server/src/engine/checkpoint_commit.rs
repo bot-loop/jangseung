@@ -11,6 +11,9 @@
 //! - `expected_head`: **막는 쪽의 입력**. 기억한 Git이 없으면 **커밋하지 않는다**(Node는 `expectedHead`를 빼고 커밋한다 — 확인하지 못한 상태를 통과로 두지 않는다).
 //! - `head`(스냅샷의 마지막 체크포인트)가 `expected_head`(Git 기억)와 다르면 **커밋하지 않는다**(조사 4-2의 3). 두 기억이 다른 채로 커밋하면 뒤 단계(`refreshExcludedSnapshot`·무시된 파일 알림)가 다른 sha를 기준으로 삼는다.
 //! - `hasFindSecrets`: **늘 켠다**(결정 D1). 시크릿을 쥔 세션이면 훅 세트가 `findSecrets`에 답하지 않아 커밋은 `Hook` 오류로 실패한다(fail-closed). 켜기 거름이 풀리는 날에도 조용히 열리지 않는다.
+//!   진짜 세션의 저장(`commit_session_checkpoint`)은 훅의 `findSecrets`를 **그 시점의 시크릿 선언**(만들 때 쥔 시크릿 ∪ 기억한 마지막 체크포인트의 커밋 판·생성 파일 스냅샷 ∪ 작업 복사본의 studio.yaml)이
+//!   없음을 확인한 뒤에만 답하게 감싼다(#1879, ADR-356). 이 엔진은 시크릿 값을 쥐지 않아 값으로 찾을 수 없으므로 선언이 있거나 확인하지 못하면 커밋하지 않는다(`SecretsUnconfirmed`).
+//!   형식 오류 예외는 없다(게이트의 누출 검사만 둔다). 커밋은 바뀐 파일이 있을 때만 `findSecrets`를 부르므로 바뀐 파일이 없으면 막지 않는다.
 //! - `hasOnCommitted`: **늘 켠다**. 훅이 답하지 못하면 커밋이 HEAD에 오른 뒤라도 `Hook` 오류가 돌아오고, 그때도 `committed_sha`는 남는다(부르는 쪽이 "체크포인트가 남았나"를 알 수 있게).
 //! - 트레일러의 `Workflow-Passed`: **늘 붙인다**(`passed_stages`가 필수다). 게이트 기록이 없는 저장은 있을 수 없다. Node는 `passedStages`가 없으면 트레일러를 빼고, 그러면 커밋의 마지막 방어선(ADR-131)이 꺼진다.
 //! - 결과 읽기(`parse_commit_answer`): **막는 쪽**. 성공은 `ok: true`와 알아볼 수 있는 값(`null` 또는 40자리 sha를 가진 객체)일 때만이다. 알아보지 못한 종류·모양은 모두 실패다.
@@ -18,7 +21,8 @@
 //! # Node와 다르게 한 점
 //! 1. 기억한 Git이 없으면 커밋하지 않는다(`NoGitMemory`). Node는 `expectedHead`를 빼고 커밋한다.
 //! 2. 기억한 Git과 스냅샷의 마지막 체크포인트가 다르면 커밋하지 않는다(`MemoryDisagrees`). Node는 둘이 다른 순간(`snapshot.checkpoints =`와 `rememberGit` 사이)을 허용한다. d-2b가 한 효과 호출에서 둘을 함께 갱신한다(결정 D3).
-//! 3. `hasFindSecrets`는 세션이 시크릿을 쥐는지와 상관없이 켠다. 쥐지 않는 세션의 훅 세트는 "비밀 없음"으로 답한다.
+//! 3. `hasFindSecrets`는 세션이 시크릿을 쥐는지와 상관없이 켠다. 쥐지 않는 세션의 훅 세트는 그 시점의 선언이 없음을 확인했을 때만 "비밀 없음"으로 답한다(#1879, ADR-356).
+//!    Node는 그 시점의 선언으로 값을 구해 찾고 값이 든 파일이 있을 때만 던진다. 이 엔진은 값을 쥐지 않아 찾을 수 없으므로 선언이 있으면 값이 든 파일이 없어도 남기지 않는다(더 막는다).
 //! 4. `Workflow-Passed` 트레일러는 늘 붙는다(위).
 //! 5. 오류는 던지지 않고 `CommitError`로 돌려준다. 어느 오류에서도 `committed_sha`(`onCommitted`가 알려 준 sha)를 함께 준다.
 //!
@@ -27,6 +31,7 @@
 //! `update-ref` 뒤면 체크포인트가 남는다. 그때 `onCommitted`가 이미 `committed_sha`를 알렸으면 부르는 쪽의 상태(`on_committed` 인자)에 남아 있다. 이 함수는 상태를 쥐지 않는다.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use jangseung_guard::commit_message::{generate_commit_subject, Change};
@@ -38,11 +43,15 @@ use jangseung_session::terminal_text::{checkpoint_body, checkpoint_trailers, imp
 use serde_json::{json, Value};
 
 use super::boot_run::LiveBoot;
-use super::checkpoint_hooks::OnCommitted;
+use super::checkpoint_hooks::{with_secrets_check, OnCommitted, SecretsCheck};
+use super::close_revert::EngineRevertEffects;
 use super::checkpoint_state::is_sha;
 use super::serve::{locked, Shared};
 use super::terminal_verification::last_checkpoint_sha;
 use super::workdir_files::SPEC_FILE;
+
+/// 그 시점의 studio.yaml이 시크릿을 선언했거나 그 선언을 확인하지 못해 체크포인트를 남기지 않았다(#1879). 서버 경로와 이름을 싣지 않는다(까닭은 서버 로그에)
+pub const CHECKPOINT_SECRETS_REFUSED: &str = "작업 복사본이나 마지막 체크포인트의 studio.yaml이 시크릿을 선언했거나 그 선언을 확인하지 못해, 바뀐 파일을 시크릿 검사 없이 체크포인트로 남기지 않았습니다(까닭은 서버 로그에 있습니다)";
 
 /// 본문·트레일러를 만드는 사실(`checkpointBody(passed, false, { unguardedWrites })`·`checkpointTrailers(passed)`의 입력). 게이트가 낸 결과에서 온다
 #[derive(Clone, Debug, Default)]
@@ -130,6 +139,8 @@ pub enum OtherFailure {
     Texts(String),
     /// 훅이 답하지 못했다(시크릿 검사·`onCommitted`·생성 파일 제공자)
     Hook,
+    /// 그 시점의 studio.yaml(작업 복사본·마지막 체크포인트)이 시크릿을 선언했거나 그 선언을 확인하지 못해 시크릿 검사 없이 남기지 않았다(#1879). 까닭은 서버 로그에 있다
+    SecretsUnconfirmed,
     /// 충돌
     Conflict(Vec<String>),
     /// 체크포인트 저장소의 오류 글(`CheckpointError`)
@@ -168,6 +179,7 @@ impl std::fmt::Display for CommitError {
                 OtherFailure::MemoryDisagrees { memory, snapshot } => write!(out, "기억한 Git({memory})과 마지막 체크포인트({snapshot})가 달라 체크포인트를 남기지 않았습니다"),
                 OtherFailure::Texts(reason) => write!(out, "체크포인트 본문을 만들지 못했습니다: {reason}"),
                 OtherFailure::Hook => write!(out, "체크포인트 저장의 훅이 답하지 못했습니다"),
+                OtherFailure::SecretsUnconfirmed => out.write_str(CHECKPOINT_SECRETS_REFUSED),
                 OtherFailure::Conflict(files) => write!(out, "충돌이 났습니다: {}", files.join(", ")),
                 OtherFailure::Checkpoint(message) | OtherFailure::Io(message) | OtherFailure::Unreadable(message) => write!(out, "{message}"),
             },
@@ -412,7 +424,27 @@ pub async fn commit_session_checkpoint(
     };
     let repo = boot.repo();
     let engine = boot.clone();
-    commit_checkpoint(repo, &move |callback| engine.checkpoint_hook(Some(callback)), &input, tracked, on_committed).await
+    // 훅의 `findSecrets`는 그 시점의 선언이 없음을 확인한 뒤에만 "없음"으로 답한다(#1879). 커밋이 놓일 부모(`expectedHead`)와 같은 체크포인트의 선언을 본다
+    let refused = Arc::new(AtomicBool::new(false));
+    let check: SecretsCheck = {
+        let effects = Arc::new(EngineRevertEffects::new(boot.clone(), shared.clone(), id));
+        let sha = input.expected_head.map(str::to_owned);
+        let refused = refused.clone();
+        Arc::new(move || {
+            let (effects, sha, refused) = (effects.clone(), sha.clone(), refused.clone());
+            Box::pin(async move {
+                let confirmed = effects.check_secrets_now(sha.as_deref()).await.is_ok();
+                refused.store(!confirmed, Ordering::SeqCst);
+                confirmed
+            })
+        })
+    };
+    let outcome = commit_checkpoint(repo, &move |callback| with_secrets_check(engine.checkpoint_hook(Some(callback)), check.clone()), &input, tracked, on_committed).await;
+    match outcome {
+        // 선언 확인이 거절한 훅 오류는 그 까닭으로 돌려준다(체크포인트는 `update-ref` 앞이라 남지 않았다)
+        Err(CommitError { failure: CommitFailure::Other(OtherFailure::Hook), committed_sha }) if refused.load(Ordering::SeqCst) => Err(CommitError { failure: CommitFailure::Other(OtherFailure::SecretsUnconfirmed), committed_sha }),
+        other => other,
+    }
 }
 
 #[cfg(test)]

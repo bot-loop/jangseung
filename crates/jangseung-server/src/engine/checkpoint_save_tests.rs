@@ -285,6 +285,7 @@ async fn 커밋이_실패하면_기록_알림_크기_f3_기억_어느_것도_일
         CommitFailure::Other(OtherFailure::MemoryDisagrees { memory: PREV.into(), snapshot: OTHER.into() }),
         CommitFailure::Other(OtherFailure::Texts("x".into())),
         CommitFailure::Other(OtherFailure::Hook),
+        CommitFailure::Other(OtherFailure::SecretsUnconfirmed),
         CommitFailure::Other(OtherFailure::Conflict(vec!["a".into()])),
         CommitFailure::Other(OtherFailure::Checkpoint("c".into())),
         CommitFailure::Other(OtherFailure::Io("i".into())),

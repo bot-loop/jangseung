@@ -175,6 +175,10 @@ pub struct LiveBoot {
     test_reports: super::test_reports_run::TestReportsState,
     /// 요구사항 이슈 동기화 알림을 이미 냈는가(H6d-5, ADR-325). 세션마다 한 번만 알린다. 메모리에만 있다
     issue_sync_notified: AtomicBool,
+    /// 시크릿 선언을 확인하지 못해 가리지 못할 수 있다는 알림을 이미 냈는가(#1879, Node `session.secretsUnredactedNoticed`). 다시 확인되면 푼다. 메모리에만 있다
+    secrets_unredacted_noticed: AtomicBool,
+    /// 마지막으로 시크릿 선언을 다시 읽은 때의 작업 복사본 studio.yaml 지문(#1879, Node `session.secretSpecStamp`). 메모리에만 있다. 잠금은 잎이다
+    secret_spec_stamp: Mutex<Option<String>>,
     /// 게이트를 거친 체크포인트 sha(`session.gatedCheckpoints`)와 마지막 게이트 검사(`session.lastGateChecks`, H6d-1). 앞의 것은 저장 파일에 실린다. 잠금은 맨 끝이다(이것을 쥔 채 다른 잠금을 잡지 않는다)
     checkpoint_memory: Mutex<super::checkpoint_state::CheckpointMemory>,
     /// 열린 실행이 없을 때 감시가 찾은 위반(`session.pendingViolation`, H6e-1). 다음 실행이 한 번 가져간다. 메모리에만 있다. 잠금은 잎이다(쥔 채 다른 잠금을 잡지 않는다)
@@ -253,6 +257,8 @@ impl LiveBoot {
             merge_preview: super::merge_preview_run::PreviewSlot::default(),
             test_reports: super::test_reports_run::TestReportsState::default(),
             issue_sync_notified: AtomicBool::new(false),
+            secrets_unredacted_noticed: AtomicBool::new(false),
+            secret_spec_stamp: Mutex::new(None),
             checkpoint_memory: Mutex::new(super::checkpoint_state::CheckpointMemory::default()),
             pending_violation: super::turn_signals::PendingViolation::default(),
             kept_agent_changes: Mutex::new(Vec::new()),
@@ -494,6 +500,20 @@ impl LiveBoot {
     /// 알림을 내지 못했으면 다음 체크포인트가 다시 낼 수 있게 돌려놓는다
     pub(super) fn release_issue_sync_notice(&self) {
         self.issue_sync_notified.store(false, Ordering::SeqCst);
+    }
+
+    /// 시크릿 가림 알림 표시를 바꾸고 앞 값을 돌려준다(#1879). `true`로 바꿨는데 앞 값이 `false`였던 쪽만 알린다
+    pub(super) fn set_secrets_unredacted_noticed(&self, noticed: bool) -> bool {
+        self.secrets_unredacted_noticed.swap(noticed, Ordering::SeqCst)
+    }
+
+    /// 마지막으로 시크릿 선언을 다시 읽은 때의 studio.yaml 지문(#1879)
+    pub(super) fn secret_spec_stamp(&self) -> Option<String> {
+        lock(&self.secret_spec_stamp).clone()
+    }
+
+    pub(super) fn set_secret_spec_stamp(&self, stamp: String) {
+        *lock(&self.secret_spec_stamp) = Some(stamp);
     }
 
     /// 변경 크기 기억을 바꾸고 앞 값을 돌려준다(`const before = session.changeSize; session.changeSize = view`)

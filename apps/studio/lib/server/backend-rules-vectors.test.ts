@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { parseBackendRules } from '../backend-rules';
+import { parseBackendRules, rulesRefusal } from '../backend-rules';
 import { chooseBackend, resetBackendRulesCache, type RoutingDeps } from './backend-rules';
 import { StudioError } from './errors';
 
@@ -10,7 +10,8 @@ import { StudioError } from './errors';
  * 규칙으로 고르기(#822)의 Node·Rust 차등 벡터(`--engine rust`의 `route: rules`, #1806). 같은 파일(`crates/jangseung-guard/tests/vectors/backend-rules-vectors.json`)을
  * Rust 시험(`crates/jangseung-guard/tests/backend_rules_vectors.rs`)도 읽는다. 기대값은 이 시험이 진짜 Node 함수(`parseBackendRules`·`chooseBackend`)로 만든다(손으로 쓰지 않는다).
  *
- * - `parse`: 규칙 파일 글 → `JSON.parse` → `parseBackendRules(value, allowed)`. 결과 규칙은 `JSON.stringify`한 글, 형식 오류는 던진 글. 깨진 JSON은 V8의 글을 Rust가 같게 낼 수 없어 `jsonError`만 적는다
+ * - `parse`: 규칙 파일 글 → `JSON.parse` → `parseBackendRules(value, allowed)`. 결과 규칙은 `JSON.stringify`한 글, 형식 오류는 던진 글. 깨진 JSON은 V8의 글을 Rust가 같게 낼 수 없어 `jsonError`만 적는다.
+ *   쓸 수 없는 글(깨진 JSON·형식 오류)이면 규칙으로 고르는 요청을 거절하는 글(`refusal`, `rulesRefusal`, #1866)도 적는다
  * - `choose`: 임시 규칙 파일(`null`이면 파일 없음)과 가짜 로그인 확인(`notReady`: `backend|accountId` → 까닭)으로 `chooseBackend`를 부른다.
  *   고른 결과(`routing`, `JSON.stringify`)나 409의 글, 그리고 로그인 확인을 부른 순서(`checked`)를 적는다
  * - `rustUnknown`: Rust가 JS와 같게 읽는다고 확신할 수 없어 "모름"으로 닫는 사례(ASCII 밖의 대소문자 글자를 키워드로 견줌). Node의 기대값은 그대로 적는다
@@ -86,6 +87,8 @@ const inputs: Input[] = [
   { op: 'parse', name: 'backend는 앞뒤 공백을 걷어 견준다', text: '{"rules":[{"backend":" codex "}]}', allowed: MAIN },
   { op: 'parse', name: '허용하지 않는 backend', text: '{"rules":[{"backend":"gemini"}]}', allowed: MAIN },
   { op: 'parse', name: '대소문자가 다른 backend', text: '{"rules":[{"backend":"Codex"}]}', allowed: MAIN },
+  { op: 'parse', name: '허용하지 않는 backend(정해 둔 이름이 아님)', text: '{"rules":[{"backend":"codex"},{"backend":"내 AI: 이 스튜디오가 허용하지 않는 백엔드입니다: codex"}]}', allowed: MAIN },
+  { op: 'parse', name: '허용하지 않는 backend(demo)', text: '{"fallback":{"backend":"demo"}}', allowed: MAIN },
   { op: 'parse', name: 'model 빈칸은 없음', text: '{"rules":[{"backend":"codex","model":"  "}]}', allowed: MAIN },
   { op: 'parse', name: 'model이 글이 아님', text: '{"rules":[{"backend":"codex","model":null}]}', allowed: MAIN },
   { op: 'parse', name: 'BOM·폭 없는 공백은 JS trim이 걷는다', text: rules({ rules: [{ backend: 'codex', model: '﻿ o3  ' }] }), allowed: MAIN },
@@ -243,10 +246,28 @@ const inputs: Input[] = [
     request: '고쳐 주세요',
     intent: 'build',
   },
-  { op: 'choose', name: '깨진 규칙 파일은 규칙 없이', text: '{"rules":[', allowed: MAIN, defaultBackend: 'claude-code', request: '고쳐 주세요', intent: 'build' },
+  { op: 'choose', name: '깨진 규칙 파일은 409(로그인 확인 전)', text: '{"rules":[', allowed: MAIN, defaultBackend: 'claude-code', request: '고쳐 주세요', intent: 'build' },
   {
     op: 'choose',
-    name: '허용하지 않는 백엔드를 가리키는 규칙 파일은 규칙 없이',
+    name: '형식이 틀린 규칙 파일은 409',
+    text: rules({ rules: [{ backend: 'codex' }, { when: { complexity: ['hard'] }, backend: 'codex' }] }),
+    allowed: MAIN,
+    defaultBackend: 'claude-code',
+    request: '고쳐 주세요',
+    intent: 'build',
+  },
+  {
+    op: 'choose',
+    name: '모르는 이름의 백엔드를 가리키는 규칙 파일은 이름을 싣지 않고 409',
+    text: rules({ rules: [{ backend: '/home/me/secret' }] }),
+    allowed: MAIN,
+    defaultBackend: 'claude-code',
+    request: '고쳐 주세요',
+    intent: 'build',
+  },
+  {
+    op: 'choose',
+    name: '허용하지 않는 백엔드를 가리키는 규칙 파일은 409',
     text: rules({ rules: [{ backend: 'codex' }], fallback: { backend: 'gemini' } }),
     allowed: MAIN,
     defaultBackend: 'claude-code',
@@ -316,6 +337,8 @@ interface ParseExpect {
   rules: string | null;
   error: string | null;
   jsonError: boolean;
+  /** 규칙으로 고르는 요청을 거절하는 글(쓸 수 없는 글일 때) */
+  refusal: string | null;
 }
 interface ChooseExpect {
   status: 201 | 409;
@@ -341,12 +364,13 @@ function runParse(input: ParseInput): ParseExpect {
   try {
     value = JSON.parse(input.text);
   } catch {
-    return { rules: null, error: null, jsonError: true };
+    return { rules: null, error: null, jsonError: true, refusal: rulesRefusal({ kind: 'json' }) };
   }
   try {
-    return { rules: JSON.stringify(parseBackendRules(value, input.allowed)), error: null, jsonError: false };
+    return { rules: JSON.stringify(parseBackendRules(value, input.allowed)), error: null, jsonError: false, refusal: null };
   } catch (error) {
-    return { rules: null, error: (error as Error).message, jsonError: false };
+    const message = (error as Error).message;
+    return { rules: null, error: message, jsonError: false, refusal: rulesRefusal({ kind: 'format', message }) };
   }
 }
 

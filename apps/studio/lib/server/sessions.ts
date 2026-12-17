@@ -335,6 +335,14 @@ interface Session {
   /** 터미널에서 마지막으로 받은 요청 글. 요청의 시작을 알리는 훅 없이 작업이 이어질 때(명령으로 시작한 턴 등) 그 실행의 이름으로 쓴다 */
   terminalLabel?: string;
   /**
+   * 턴 끝(stop)이 실행을 닫았다는 표시(#1804). 그 뒤 실행 없이 온 stop은 "닫힌 뒤에도 턴이 이어졌다"는 뜻이라, 그 사이 바뀐 파일을 실행을 새로 열어 게이트에 넣는다
+   * (관문 토큰을 가진 에이전트가 도구 안에서 stop을 먼저 보내고 그 뒤에 쓰는 길). 닫힌 실행이 읽기만이었으면 그 약속과 지문을 이어받는다.
+   * 다음 실행이 열리면(요청·도구·이 표시를 쓰는 stop) 지운다. 남아 있어도 하는 일은 실행 없는 stop이 바뀐 파일을 한 번 보는 것뿐이다(stop을 막거나 실행을 붙잡지 않는다)
+   */
+  terminalStopClosed?: { readOnly: boolean; readOnlyAfterWork: boolean; readOnlyFingerprint?: string };
+  /** 지금 판정 중인 stop들(#1804). 실행 없는 stop은 이것만 기다린다: 판정 중인 stop이 실행을 닫으면 위 표시를 세운다(다른 줄 서기는 기다리지 않는다) */
+  terminalStopJudges?: Set<Promise<unknown>>;
+  /**
    * 이 세션의 터미널을 연 적이 있다(`sessionTerminalTarget`이 불렸다). 서버가 작업 폴더에 직접 쓰는 길(`applyServerChanges`)은 이 세션을 받지 않는다:
    * 같은 폴더에 CLI나 사람이 쓸 수 있어 "서버가 쓴 것만 바뀌었다"가 성립하지 않는다. 한 번 서면 이 세션 객체에서는 꺼지지 않는다
    */
@@ -7247,6 +7255,9 @@ async function beginTerminalRun(
       await session.relaying;
       // 턴 사이에 끼워 넣은 커밋 위에 스튜디오 밖의 수정을 쌓아 그 커밋을 기억에 넣지 않게, 먼저 기억한 곳에 맞춘다(이슈 #706)
       await realignGitBeforeRun(session);
+      // 앞선 stop이 실행을 닫은 뒤 요청 없이 열리는 실행(도구·닫힌 뒤의 stop)이면, 그 사이 바뀐 파일은 사람이 고친 것이 아니라 턴을 이어 간 에이전트가 바꾼 것일 수 있다(#1804):
+      // "직접 수정"으로 커밋하지 않고 에이전트 변경으로 기억해 이 실행의 게이트에 넣는다(내 폴더 세션만 뜻이 있다. 막는 쪽: 사람이 그 사이 고친 파일도 게이트로 간다)
+      if (session.terminalStopClosed && !fromPrompt) await keepAgentChanges(session);
       const edits = await saveLocalEdits(session);
       if (edits) emit(session, { type: 'local_edits_saved', checkpoint: edits, reason: 'request' });
     } catch (error) {
@@ -7307,6 +7318,8 @@ async function beginTerminalRun(
       terminal,
     };
     session.run = run;
+    // 새 실행이 열렸다: 이 실행의 턴 끝이 작업 복사본 전체를 본다(실행 전부터 있던 변경도 검증 대상이다). 앞선 stop의 닫힘 표시는 여기서 끝난다(#1804)
+    session.terminalStopClosed = undefined;
     if (live !== undefined) {
       // 닫는 것은 턴 끝이다(`fail_violation`): 도구를 쓰기 전에 닫으면 이어지는 도구 호출이 실행을 또 열어 같은 일을 되풀이한다
       terminal.violation = live;
@@ -8135,15 +8148,85 @@ async function terminalTurnEnded(id: string, input: HookInput): Promise<{ feedba
   // 훅이 도착한 시각. 게이트 시간 상한은 여기서부터 센다(CLI는 훅이 도착한 때부터 상한을 센다)
   const arrivedMs = Date.now();
   const session = terminalSession(id);
+  // 이 stop이 온 때까지 열린 실행의 수(#1804). 그 뒤에 열린 실행은 이 stop의 턴이 아니다
+  const startedAtArrival = session.runsStarted ?? 0;
   await refreshSessionSecretsIfSpecChanged(session);
   // 화면의 "지금 하는 일"을 지우고 마지막 답을 남긴다(#920). 검증 여부와 상관없다
   noteTurnEnded((session.terminalActivity ??= newTerminalActivity()), input, Date.now(), activityRedactor(session));
-  const run = openTerminalRun(session);
-  // 실행이 없으면 이 턴은 아무것도 바꾸지 않았다(바꿨다면 쓰기 직전의 훅이 실행을 열었다)
-  if (!run) return {};
-  noteTerminalActivity(session, run);
   const text = typeof input.last_assistant_message === 'string' ? input.last_assistant_message.trim() : '';
-  return run.terminal.serial(() => finishTerminalTurn(session, run, text, arrivedMs));
+  const run = openTerminalRun(session);
+  if (run) {
+    noteTerminalActivity(session, run);
+    const judged = await judgeTerminalTurn(session, run, text, arrivedMs);
+    // 줄을 서는 사이 다른 stop이 이 실행을 닫았다(도구 안에서 보낸 stop이 먼저 닫는 경우): 아래에서 닫힌 뒤의 변경을 본다
+    if (!judged.closedBefore) return judged.answer;
+  }
+  return terminalTurnEndedAfterClose(session, text, arrivedMs, startedAtArrival);
+}
+
+/**
+ * 턴 끝 판정을 실행의 줄에서 돌리고, 이 호출이 실행을 닫았으면 `terminalStopClosed`를 세운다(#1804). 닫혔는지는 줄 안에서 판정 앞뒤로 읽는다:
+ * 줄 밖에서 세우면 그 사이 줄에 선 다른 stop이 표시를 보지 못한다
+ */
+async function judgeTerminalTurn(session: Session, run: ActiveRun & { terminal: TerminalRunState }, text: string, arrivedMs: number): Promise<{ answer: { feedback?: string; message?: string }; closedBefore: boolean }> {
+  const judging = run.terminal.serial(async () => {
+    const closedBefore = terminalRunClosed(session.life, run.ticket);
+    const answer = await finishTerminalTurn(session, run, text, arrivedMs);
+    if (!closedBefore && terminalRunClosed(session.life, run.ticket)) {
+      const state = run.terminal;
+      session.terminalStopClosed = { readOnly: state.readOnly, readOnlyAfterWork: state.readOnlyAfterWork === true, ...(state.readOnlyFingerprint !== undefined ? { readOnlyFingerprint: state.readOnlyFingerprint } : {}) };
+    }
+    return { answer, closedBefore };
+  });
+  const judges = (session.terminalStopJudges ??= new Set());
+  judges.add(judging);
+  try {
+    return await judging;
+  } finally {
+    judges.delete(judging);
+  }
+}
+
+/**
+ * 열린 실행 없이 온 stop(#1804). 이 턴 안에서 앞선 stop이 실행을 닫았다면(`terminalStopClosed`) 그 뒤에 바뀐 파일은 어떤 게이트도 지나지 않았다:
+ * 실행을 새로 열어 같은 턴 끝 판정에 넣는다. 닫힌 실행이 읽기만이었으면 그 약속과 처음 지문을 이어받아, 바뀐 것이 있으면 실패로 닫고 되돌린다.
+ * 막는 쪽이다: 바뀐 파일을 읽지 못하면 바뀐 것으로 본다. 실행을 열 수 없으면(바쁨) 표시를 남기고 알린다(다음 실행의 게이트가 작업 복사본 전체를 본다)
+ */
+async function terminalTurnEndedAfterClose(session: Session, text: string, arrivedMs: number, startedAtArrival: number): Promise<{ feedback?: string; message?: string }> {
+  // 판정 중인 stop(체크포인트를 남기는 중이라 열린 실행이 아닐 수 있다)이 있으면 끝나기를 기다린다: 그 판정이 세울 표시를 보고 정한다.
+  // 다른 까닭으로 줄을 쥔 쪽(도구 호출·취소 닫기)은 기다리지 않는다: 그 닫기는 표시를 세우지 않는다. 기다리는 사이 새로 시작한 판정도 기다린다
+  while (session.terminalStopJudges && session.terminalStopJudges.size > 0) await Promise.allSettled([...session.terminalStopJudges]);
+  // 기다리는 사이 앞선 판정이 실행을 돌려보내 다시 열렸으면(이 stop이 온 뒤 새로 연 실행이 없다) 그 실행의 턴 끝으로 본다.
+  // 이 stop이 온 뒤 새 실행이 열렸으면 그 실행은 다른 턴이다: 건드리지 않는다(그 실행을 붙이며 표시도 지웠고, 그 턴 끝이 작업 복사본 전체를 본다)
+  const existing = openTerminalRun(session);
+  if (existing) {
+    if ((session.runsStarted ?? 0) !== startedAtArrival) return {};
+    noteTerminalActivity(session, existing);
+    return (await judgeTerminalTurn(session, existing, text, arrivedMs)).answer;
+  }
+  const closed = session.terminalStopClosed;
+  if (!closed) return {};
+  const changed = await changesOutsideTools(session).then(
+    (files) => files.length > 0,
+    () => true,
+  );
+  if (!changed) {
+    session.terminalStopClosed = undefined;
+    return {};
+  }
+  // 표시를 지우는 것은 실행을 붙이는 `beginTerminalRun`이다(그 전에 내 폴더 세션의 바뀐 파일을 에이전트 변경으로 기억한다)
+  const run = await beginTerminalRun(session, session.terminalLabel ?? TERMINAL_FALLBACK_REQUEST, { fromPrompt: false, readOnly: closed.readOnly });
+  if ('busy' in run) {
+    session.terminalStopClosed ??= closed;
+    return { message: hookMessage(`[jangseung] 실행을 닫은 뒤 바뀐 파일을 지금 검증하지 못했습니다(${run.busy}). 다음 실행의 검증이 함께 봅니다.`) };
+  }
+  if (closed.readOnly) {
+    // 읽기만 약속은 닫힌 실행이 열린 때의 지문으로 견준다(지금 잡은 지문은 닫힌 뒤의 변경을 품는다). 없으면 확인하지 못한 것으로 닫힌다(막는 쪽)
+    run.terminal.readOnlyFingerprint = closed.readOnlyFingerprint;
+    if (closed.readOnlyAfterWork) run.terminal.readOnlyAfterWork = true;
+  }
+  noteTerminalActivity(session, run);
+  return (await judgeTerminalTurn(session, run, text, arrivedMs)).answer;
 }
 
 /** `applyServerChanges`가 돌려주는 결과. status는 그 실행의 run_finished가 말한 값이다 */

@@ -479,18 +479,24 @@ describe("1a. 시도 상한에 닿아 닫힌 뒤 같은 턴의 Stop이 또 온�
     expect(await git(session, "log", "--oneline", "-S", "memo")).toBe("");
   }, 30_000);
 
-  it("닫힌 뒤 훅 없이 작업 복사본이 바뀌어도(백그라운드 쓰기) Stop은 체크포인트를 만들지 않는다", async () => {
+  it("닫힌 뒤 훅 없이 작업 복사본이 바뀌면(백그라운드 쓰기) Stop은 닫힌 실행을 되살리지 않고 새 실행을 열어 게이트에 넣는다(#1804)", async () => {
     const session = await open();
     const before = checkpointCount(session);
     await openFailingRun(session);
     await stopUntilExhausted(session);
-    await finishedRuns(session, 1);
+    const [first] = await finishedRuns(session, 1);
     fake.failCommands = [];
     // 쓰기 직전의 훅이 오지 않는 쓰기(셸 명령 등)가 닫힌 실행 뒤에 일어났다
     await edit(session, "api/src/Order.java", "class Order { int late; }\n");
-    expect(await session.gateway.stop({ stop_hook_active: true })).toEqual({});
-    expect(checkpointCount(session)).toBe(before);
-    expect(await git(session, "status", "--porcelain")).toContain(
+    expect(
+      (await session.gateway.stop({ stop_hook_active: true })).message,
+    ).toContain("검증 통과 — 체크포인트");
+    expect(checkpointCount(session)).toBe(before + 1);
+    // 닫힌 실행은 실패 그대로이고, 새 실행이 따로 열려 닫혔다
+    const runs = session.ofType("run_finished");
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toEqual(first);
+    expect(await git(session, "status", "--porcelain")).not.toContain(
       "api/src/Order.java",
     );
   }, 30_000);
@@ -761,22 +767,16 @@ describe("2b. 통과·체크포인트 뒤에 서브에이전트가 파일을 쓴
     );
   }, 30_000);
 
-  it("쓰기 직전 훅 없이 쓴 파일(셸 명령 등)은 열린 실행이 없어 Stop이 빈 답이다. 체크포인트는 되지 않고 작업 복사본에 남으며, 다음 요청의 턴 끝 게이트가 검증한 뒤에야 체크포인트가 된다", async () => {
+  it("쓰기 직전 훅 없이 쓴 파일(셸 명령 등)은 그 뒤의 Stop이 새 실행을 열어 게이트에 넣는다(#1804): 막으면 피드백이고 체크포인트가 되지 않는다", async () => {
     const session = await open();
     await passedCheckpoint(session);
     const after = checkpointCount(session);
 
     await edit(session, "api/src/Sub.java", "class Sub {}\n");
-    expect(await session.gateway.stop({ stop_hook_active: true })).toEqual({});
-    expect(checkpointCount(session)).toBe(after);
-    expect(await git(session, "status", "--porcelain")).toContain(
-      "api/src/Sub.java",
-    );
-
-    // 다음 요청: 실행이 열리고, 턴 끝 게이트가 그 파일까지 검증한다. 막으면 체크포인트가 되지 않는다
-    await session.gateway.prompt({ prompt: "다음 일" });
     fake.failCommands = ["test"];
-    expect((await session.gateway.stop({})).feedback).toContain(GATE_FEEDBACK);
+    expect(
+      (await session.gateway.stop({ stop_hook_active: true })).feedback,
+    ).toContain(GATE_FEEDBACK);
     expect(checkpointCount(session)).toBe(after);
     await expect(
       git(session, "cat-file", "-e", "HEAD:api/src/Sub.java"),
