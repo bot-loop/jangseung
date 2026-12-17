@@ -398,6 +398,85 @@ describe('keys', () => {
     const session = studio.addSession({ terminal: { cli: 'down' } });
     expect((await run(['keys', session.item.id, 'Enter'])).code).toBe(EXIT.failed);
     expect(session.inputs).toEqual([]);
+    expect(studio.calls.some((call) => call.includes('/start-keys'))).toBe(false);
+  });
+});
+
+describe('keys: CLI 시작 창(#1873)', () => {
+  /** 스튜디오가 시작 창을 알린 세션(상태와 같은 꼴: CLI 없음 + 입력 필요) */
+  const startScreen = () => studio.addSession({ state: 'idle', terminal: { cli: 'down', waiting: 'input', message: '그 칸에서 폴더 신뢰 등 CLI 시작 창에 답하세요' } });
+  const startKeysOf = (session: { startKeys?: string[][] }) => session.startKeys ?? [];
+  const startCalls = () => studio.calls.filter((call) => call.includes('/start-keys'));
+
+  it('상태가 시작 창을 알리면 keys를 스튜디오의 시작 창 길로 보낸다(셸로 가는 보통 입력은 쓰지 않는다)', async () => {
+    const session = startScreen();
+    const result = await run(['keys', session.item.id, 'Down', 'Enter', '--json']);
+    expect(result.err).toEqual([]);
+    expect(result.code).toBe(EXIT.ok);
+    expect(JSON.parse(result.out[0]!)).toMatchObject({ ok: true, session: session.item.id, keys: ['Down', 'Enter'], startScreen: true });
+    expect(startKeysOf(session)).toEqual([['\x1b[B', '\r']]);
+    expect(session.inputs).toEqual([]);
+  });
+
+  it('시작 창이어도 글(send)은 보내지 않는다', async () => {
+    const session = startScreen();
+    const result = await run(['send', session.item.id, 'rm -rf build']);
+    expect(result.code).toBe(EXIT.failed);
+    expect(result.err.join('\n')).toContain('CLI가 떠 있지 않습니다');
+    expect(session.inputs).toEqual([]);
+    expect(startCalls()).toEqual([]);
+  });
+
+  it('스튜디오가 앞에 셸이 있다고 거절하면(시작 창에서 CLI가 끝났다) 그 까닭으로 실패하고 다른 길로 보내지 않는다', async () => {
+    const session = startScreen();
+    studio.options.startKeysRefusal = { status: 409, error: '터미널 앞에 셸이 있습니다(CLI가 끝났거나 셸이 CLI를 작업으로 띄우지 않았습니다). 키가 명령으로 실행될 수 있어 보내지 않습니다' };
+    const result = await run(['keys', session.item.id, 'Up', 'Enter']);
+    expect(result.code).toBe(EXIT.failed);
+    expect(result.err.join('\n')).toContain('터미널 앞에 셸이 있습니다');
+    expect(startCalls()).toHaveLength(1);
+    expect(session.inputs).toEqual([]);
+  });
+
+  it('스튜디오가 앞 프로세스를 모른다고 거절하면 실패한다', async () => {
+    const session = startScreen();
+    studio.options.startKeysRefusal = { status: 409, error: '터미널 앞에 무엇이 떠 있는지 확인하지 못했습니다. 키가 셸에 들어갈 수 있어 보내지 않습니다' };
+    const result = await run(['keys', session.item.id, 'Enter']);
+    expect(result.code).toBe(EXIT.failed);
+    expect(result.err.join('\n')).toContain('확인하지 못했습니다');
+    expect(session.inputs).toEqual([]);
+  });
+
+  it('시작 창 길이 없는 스튜디오(옛 판·다른 엔진의 404·501)면 보통 입력으로 돌아가지 않고 실패한다', async () => {
+    for (const status of [404, 501]) {
+      const session = startScreen();
+      studio.options.startKeysRefusal = { status, error: '없는 길' };
+      const result = await run(['keys', session.item.id, 'Enter']);
+      expect(result.code).toBe(EXIT.failed);
+      expect(result.err.join('\n')).toContain('시작 창에 키를 보내는 길이 없습니다');
+      expect(session.inputs).toEqual([]);
+    }
+  });
+
+  it('스튜디오가 키 묶음을 거절하면(글자·답하는 키가 끝이 아님) 사용법 오류 2', async () => {
+    const session = startScreen();
+    studio.options.startKeysRefusal = { status: 400, error: '시작 창에는 방향키·Tab·Enter·Esc·숫자 1~9만 보냅니다' };
+    const result = await run(['keys', session.item.id, 'y']);
+    expect(result.code).toBe(EXIT.usage);
+    expect(session.inputs).toEqual([]);
+  });
+
+  it('CLI가 떠 있는 보통 상태는 지금과 같다: 터미널 입력으로 보내고 시작 창 길은 쓰지 않는다', async () => {
+    const session = studio.addSession({ state: 'working', terminal: { cli: 'up', waiting: 'permission' } });
+    expect((await run(['keys', session.item.id, '1'])).code).toBe(EXIT.ok);
+    expect(session.inputs).toEqual(['1']);
+    expect(startCalls()).toEqual([]);
+  });
+
+  it('CLI가 없고 시작 창도 알리지 않은 세션(셸)은 스튜디오에 묻지 않고 지금처럼 거절한다', async () => {
+    const session = studio.addSession({ terminal: { cli: 'down', waiting: 'idle' } });
+    expect((await run(['keys', session.item.id, 'Enter'])).code).toBe(EXIT.failed);
+    expect(session.inputs).toEqual([]);
+    expect(startCalls()).toEqual([]);
   });
 });
 

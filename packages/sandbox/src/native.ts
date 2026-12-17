@@ -906,6 +906,8 @@ export interface NativeHostPty {
   write(data: Buffer): void;
   resize(cols: number, rows: number): void;
   kill(): void;
+  /** 앞(전경) 프로세스 그룹 번호(tcgetpgrp, #1873). 읽지 못하면 null(모름) */
+  foregroundPgid(): number | null;
 }
 
 export interface NativeExecEvent {

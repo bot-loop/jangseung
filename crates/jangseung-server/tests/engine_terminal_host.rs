@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jangseung_server::engine::terminal_core::{clamp_size, OpenOptions, TerminalBackend, TerminalSize, TerminalTarget};
-use jangseung_server::engine::terminal_host::{find_host_cli, first_absolute_line, user_status_line_command, HostBackendConfig, HostTerminalBackend};
+use jangseung_server::engine::terminal_core::{clamp_size, Foreground, OpenOptions, TerminalBackend, TerminalSize, TerminalTarget};
+use jangseung_server::engine::terminal_host::{find_host_cli, first_absolute_line, host_foreground, user_status_line_command, HostBackendConfig, HostTerminalBackend};
 use jangseung_session::terminal::gateway::CliKind;
-use jangseung_session::terminal::host_files::{expected_host_gateway_files, pty_launch, GatewayAddress, HostCliFiles, AGENT_HOOK_SCRIPT};
+use jangseung_session::terminal::host_files::{expected_host_gateway_files, host_shell_job_control, pty_launch, GatewayAddress, HostCliFiles, AGENT_HOOK_SCRIPT};
 use common::write_executable;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -803,4 +803,139 @@ async fn reachable은_확인한_바이트를_돌리고_그_뒤에_바뀐_디스�
     assert!(swapped.load(Ordering::SeqCst), "갈고리가 불렸다");
     assert!(!marker.exists(), "확인하지 않은 바이트가 실행됐다");
     assert!(reached, "확인한 바이트(진짜 훅 스크립트)가 가짜 관문에 ping을 보내 닿는다");
+}
+
+// ───────────────────────── 앞 프로세스(#1873) ─────────────────────────
+
+const FG_SETTINGS: &str = "/g/settings.json";
+const FG_MCP: &str = "/g/mcp.json";
+
+fn fg_hooked() -> Vec<String> {
+    ["/usr/local/bin/claude", "--mcp-config", FG_MCP, "--settings", FG_SETTINGS, "주문 화면 고쳐 줘"].iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn fg(shell: Option<u32>, group: Option<i32>, job_control: bool, argv: &dyn Fn(i64) -> std::io::Result<Option<Vec<String>>>) -> Foreground {
+    host_foreground(shell, group, job_control, FG_SETTINGS, FG_MCP, argv)
+}
+
+#[test]
+fn 앞_프로세스_판정은_node의_hostforeground와_같다() {
+    let hooked = |pid: i64| Ok(if pid == 200 { Some(fg_hooked()) } else { None });
+    assert_eq!(fg(Some(100), Some(200), false, &hooked), Foreground::Cli);
+    let node = |_: i64| Ok(Some(["/usr/local/bin/node", "/opt/lib/node_modules/@anthropic-ai/claude-code/cli.js", "--mcp-config", FG_MCP, "--settings", FG_SETTINGS].iter().map(|s| (*s).to_owned()).collect()));
+    assert_eq!(fg(Some(100), Some(200), false, &node), Foreground::Cli);
+    // 앞 그룹이 셸: 작업 제어를 하는 셸(zsh)이면 셸, 아니면(bash --rcfile, /bin/sh -c) 모름. argv를 읽지도 않는다
+    let never = |_: i64| -> std::io::Result<Option<Vec<String>>> { panic!("셸이 앞이면 argv를 읽지 않는다") };
+    assert_eq!(fg(Some(100), Some(100), true, &never), Foreground::Shell);
+    assert_eq!(fg(Some(100), Some(100), false, &never), Foreground::Unknown);
+    // 셸 pid·앞 그룹을 모르거나 2보다 작으면 모름
+    for (shell, group) in [(None, Some(200)), (Some(100), None), (Some(100), Some(1)), (Some(100), Some(0)), (Some(100), Some(-5)), (Some(1), Some(200)), (Some(0), Some(200))] {
+        assert_eq!(fg(shell, group, true, &hooked), Foreground::Unknown, "{shell:?} {group:?}");
+    }
+    // argv를 읽지 못하면 모름, 대표가 끝났으면 다른 것
+    assert_eq!(fg(Some(100), Some(200), true, &|_| Err(std::io::Error::other("권한 없음"))), Foreground::Unknown);
+    assert_eq!(fg(Some(100), Some(200), true, &|_| Ok(None)), Foreground::Other);
+    // 우리 설정이 붙지 않은 프로그램은 다른 것
+    let cases: Vec<Vec<String>> = vec![
+        vec!["tmux".into(), "new-session".into()],
+        vec!["/usr/local/bin/claude".into(), "주문 화면 고쳐 줘".into()],
+        vec!["/usr/local/bin/claude".into(), format!("--mcp-config {FG_MCP} --settings {FG_SETTINGS}")],
+        [fg_hooked(), vec!["--settings".into(), "/tmp/other.json".into()]].concat(),
+        vec!["/usr/local/bin/claude".into(), "--mcp-config".into(), "/other/mcp.json".into(), "--settings".into(), "/other/settings.json".into()],
+        vec!["/bin/sh".into(), "/g/bin/claude".into(), "요청".into()],
+    ];
+    for argv in cases {
+        let shown = argv.join(" ");
+        assert_eq!(fg(Some(100), Some(200), true, &move |_| Ok(Some(argv.clone()))), Foreground::Other, "{shown}");
+    }
+}
+
+#[test]
+fn 작업_제어는_관문_폴더로_zsh를_띄울_때만이다() {
+    let env = |shell: Option<&str>| {
+        let mut pairs = vec![("HOME".to_owned(), "/home/u".to_owned())];
+        if let Some(shell) = shell {
+            pairs.push(("SHELL".to_owned(), shell.to_owned()));
+        }
+        pairs
+    };
+    assert!(host_shell_job_control(Some("/g"), &env(Some("/bin/zsh"))));
+    assert!(host_shell_job_control(Some("/g"), &env(Some("/usr/local/bin/zsh"))));
+    for shell in [Some("/bin/bash"), Some("/opt/homebrew/bin/fish"), None, Some("zsh")] {
+        assert!(!host_shell_job_control(Some("/g"), &env(shell)), "{shell:?}");
+    }
+    assert!(!host_shell_job_control(None, &env(Some("/bin/zsh"))));
+    assert!(!host_shell_job_control(Some(""), &env(Some("/bin/zsh"))));
+}
+
+fn shell_path(name: &str) -> Option<String> {
+    let out = std::process::Command::new("/bin/sh").args(["-c", &format!("command -v {name}")]).output().ok()?;
+    let path = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    path.starts_with('/').then_some(path)
+}
+
+/// 진짜 셸로 열고 가짜 claude(2초 자고 끝남)가 도는 동안과 끝난 뒤의 앞 프로세스를 모은다. 그 셸이 없으면 None
+async fn foreground_over_a_run(shell: &str) -> Option<(Vec<Foreground>, String)> {
+    let shell = shell_path(shell)?;
+    let world = world();
+    // 설치된 claude 꼴: 패키지 폴더의 스크립트를 해석기가 띄운다(`[해석기, …/@anthropic-ai/claude-code/…, --mcp-config, …]`). `bin/claude` 같은 아무 스크립트는 우리 CLI로 인정하지 않는다
+    let package = world._dir.path().join("lib/node_modules/@anthropic-ai/claude-code");
+    std::fs::create_dir_all(&package).unwrap();
+    let claude = std::fs::canonicalize(&package).unwrap().join("cli.sh");
+    write_executable(&claude, "#!/bin/sh\necho FAKE_CLAUDE_START\n/bin/sleep 2\necho FAKE_CLAUDE_END\n");
+    let home = world._dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let env = env_of(&[
+        ("HOME", &home.to_string_lossy()),
+        ("PATH", &format!("{}:/usr/bin:/bin", world.bin.to_string_lossy())),
+        ("SHELL", &shell),
+        ("JANGSEUNG_CLAUDE_BIN", &claude.to_string_lossy()),
+    ]);
+    let backend = HostTerminalBackend::new(HostBackendConfig { local_folder_allowed: Arc::new(|| true), gateway_root: world.root.clone(), node_path: node_path(), env, account_dir: None });
+    let place = backend.prepare_checked(&target(&world, "s-fg"), Some(&gateway_text(1))).await.unwrap();
+    let (options, collected) = collect_options(Some("주문 화면 고쳐 줘"), None);
+    let handle = backend.open(&place, options).await.unwrap();
+    let mut seen = Vec::new();
+    let mut note = |value: Foreground| {
+        if seen.last() != Some(&value) {
+            seen.push(value);
+        }
+    };
+    for _ in 0..200 {
+        note(backend.foreground(&place, &handle));
+        if String::from_utf8_lossy(&collected.data.lock().unwrap()).contains("FAKE_CLAUDE_END") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // 가짜가 끝나고 셸이 입력을 기다릴 만큼 기다린 뒤 한 번 더 본다
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    note(backend.foreground(&place, &handle));
+    let text = String::from_utf8_lossy(&collected.data.lock().unwrap()).into_owned();
+    handle.close();
+    Some((seen, text))
+}
+
+#[tokio::test]
+async fn zsh로_연_터미널은_cli가_도는_동안_cli이고_끝나면_셸이다() {
+    let Some((seen, text)) = foreground_over_a_run("zsh").await else {
+        eprintln!("zsh가 없어 건너뛴다");
+        return;
+    };
+    assert!(text.contains("FAKE_CLAUDE_START"), "{text}");
+    let cli = seen.iter().position(|value| *value == Foreground::Cli).unwrap_or_else(|| panic!("CLI가 도는 동안 cli를 보지 못했다: {seen:?}"));
+    assert_eq!(seen.last(), Some(&Foreground::Shell), "끝난 뒤 셸이어야 한다: {seen:?}");
+    assert!(seen[cli..].iter().all(|value| matches!(value, Foreground::Cli | Foreground::Shell | Foreground::Other)), "{seen:?}");
+}
+
+#[tokio::test]
+async fn bash로_연_터미널은_cli가_도는_동안에도_끝난_뒤에도_셸이라고_하지_않는다() {
+    // bash --rcfile은 시작 파일을 도는 동안 작업 제어가 없어 CLI가 셸 그룹에서 돈다: 셸이라고 하면 상태가 떠 있는 CLI를 "끝났다"고 알린다
+    let Some((seen, text)) = foreground_over_a_run("bash").await else {
+        eprintln!("bash가 없어 건너뛴다");
+        return;
+    };
+    assert!(text.contains("FAKE_CLAUDE_START"), "{text}");
+    assert!(!seen.contains(&Foreground::Shell), "{seen:?}");
+    assert!(!seen.contains(&Foreground::Cli), "앞 그룹이 셸이라 cli로 확인하지 못한다: {seen:?}");
 }
