@@ -19,14 +19,17 @@
 //! - 숨기는 폴더(`node_modules`·`.git` 등)는 내려가지 않는다(Node는 알림을 받은 뒤 거른다. 결과는 같다). 링크는 따라가지 않는다. 읽지 못한 하위 폴더는 그 안을 비어 있는 것으로 본다.
 //! - 훑기가 오래 걸리면(큰 폴더) 다음 훑기까지 걸린 시간의 `SCAN_SHARE - 1`배를 쉰다(훑기가 시간의 1/`SCAN_SHARE`를 넘지 않게).
 //! - 감시가 끝났다가(멈춘 뒤) 다시 `ready`가 되면 새로 시작한다(Node는 닫은 감시를 들고 있어 다시 만들지 않는다. 이 엔진에는 다시 켜기 라우트가 없어 닿는 길은 `failed` 뒤 다시 켜기뿐이다).
-//! - 내 폴더(local) 방식의 개발 서버 알림(`relayChanges`)은 옮기지 않았다(내 폴더 방식 세션은 만들지만 그 세션의 켜기를 `boot_run::screen`이 501로 닫아 이 감시가 시작되지 않는다, ADR-351).
+//! - 내 폴더(local) 방식이면 알린 직후 그 창에서 **만들거나 지운 경로**(`renamed`)를 개발 서버에 알린다(`relayChanges`, `local_relay`, ADR-355).
+//!   Node는 OS 알림의 `rename` 종류로 모은다. 이 엔진은 훑기끼리 견주어 모은다: 앞 훑기에 없던 경로·사라진 경로·종류가 바뀐 경로·디렉터리가 아니면서 inode가 바뀐 경로(이름 바꾸기로 저장).
+//!   창 안의 훑기마다 모아 창이 닫힐 때 한 번에 넘기고 비운다. 알림은 이 작업 안의 일꾼이 차례로 한다(훑기는 기다리지 않는다).
 //!
 //! 이 Future가 버려지면: 감시는 따로 띄운 작업이다. 취소하면 작업이 끝난다. 돌던 훑기(`spawn_blocking`)는 취소되지 않고 끝까지 돈 뒤 결과가 버려진다(짧다).
+//! 알림 일꾼은 같은 작업 안에서 돌아 함께 끝난다(도는 docker 자식은 버려지면서 죽는다).
 //! 시작 쪽(`boot_run`의 `finish`)이 처음 훑기를 기다리는 중에 버려지면 감시는 시작되지 않는다(켜기 작업은 따로 띄운 작업이라 버려지지 않는다).
 //! 패닉하면: 작업의 패닉을 잡아 서버 로그에만 남기고 이 감시만 끝난다(세션 상태·다른 감시는 그대로). 처음 훑기가 패닉하면 감시를 시작하지 않는다.
 //! 종료 신호가 오면: `LiveBoot::cancel`이 `Watchers::cancel_all`로 이 감시의 취소 신호도 올린다. 묶던 알림은 버린다.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -134,21 +137,25 @@ pub(super) struct FileWatchCtx {
     pub debounce: Duration,
     /// 시험용: 첫 걸음에서 패닉한다
     pub panic: bool,
+    /// 내 폴더 방식이면 폴더 변경 알림의 값(`relayChanges`, ADR-355). 작업 복사본 방식은 없다
+    pub relay: Option<super::local_relay::RelayCtx>,
 }
 
 impl FileWatchCtx {
-    fn silent(&self, cancel: &Cancel) -> bool {
+    pub(super) fn silent(&self, cancel: &Cancel) -> bool {
         self.boot.is_cancelled() || cancel.is_cancelled()
     }
 
-    /// `fileRevision`을 올리고 `files_changed`를 낸다. 취소 신호를 표 잠금 안에서 본다(멈추기의 `mark_services_stopped`는 신호를 올린 뒤 이 잠금을 잡는다)
-    fn bump(&self, cancel: &Cancel) {
+    /// `fileRevision`을 올리고 `files_changed`를 낸다. 취소 신호를 표 잠금 안에서 본다(멈추기의 `mark_services_stopped`는 신호를 올린 뒤 이 잠금을 잡는다).
+    /// 냈으면 그때 스냅샷 상태가 `ready`였는가다(`relayChanges`의 `snapshot.status !== 'ready'` 거름). 내지 않았으면 `None`이다
+    fn bump(&self, cancel: &Cancel) -> Option<bool> {
         let mut table = locked(&self.shared);
         if self.silent(cancel) {
-            return;
+            return None;
         }
-        let Some(entry) = table.entry_mut(&self.id) else { return };
-        let JsValue::Obj(snapshot) = entry.snapshot_mut() else { return };
+        let entry = table.entry_mut(&self.id)?;
+        let ready = entry.snapshot().prop("status").and_then(JsValue::as_str) == Some("ready");
+        let JsValue::Obj(snapshot) = entry.snapshot_mut() else { return None };
         // `(session.snapshot.fileRevision ?? 0) + 1`: 이 감시만 쓰는 값이라 늘 수다
         let revision = match snapshot.get("fileRevision") {
             Some(JsValue::Num(number)) => number + 1.0,
@@ -158,6 +165,26 @@ impl FileWatchCtx {
         let event = object(vec![("type", Some(JsValue::str("files_changed"))), ("revision", Some(JsValue::Num(revision)))]);
         if let Err(reason) = entry.emit_event(&event, iso_now()) {
             eprintln!("[b-studio] 세션 기록에 이벤트를 쌓지 못했습니다 {}: {reason}", self.id);
+        }
+        Some(ready)
+    }
+}
+
+/// 두 훑기 사이에 **만들거나 지운 경로**(Node `fs.watch`의 `rename`에 해당)를 `out`에 더한다: 한쪽에만 있는 경로, 종류가 바뀐 경로,
+/// 디렉터리가 아니면서 같은 이름의 다른 파일이 된 경로(inode·장치가 바뀜, 이름 바꾸기로 저장). 내용만 바뀐 파일은 넣지 않는다
+pub(super) fn renamed_between(old: &Tree, new: &Tree, out: &mut BTreeSet<String>) {
+    for (path, stamp) in new {
+        let renamed = match old.get(path) {
+            None => true,
+            Some(before) => before.kind != stamp.kind || (stamp.kind != Kind::Dir && (before.ino, before.dev) != (stamp.ino, stamp.dev)),
+        };
+        if renamed {
+            out.insert(path.clone());
+        }
+    }
+    for path in old.keys() {
+        if !new.contains_key(path) {
+            out.insert(path.clone());
         }
     }
 }
@@ -178,11 +205,21 @@ pub(super) async fn first_scan(root: &Path) -> Result<Tree, String> {
     tokio::task::spawn_blocking(move || scan(&root)).await.map_err(|error| format!("파일 감시의 처음 훑기가 비정상으로 끝났습니다: {error}"))?
 }
 
-/// 감시 본체. 취소될 때까지 돈다
-pub(super) async fn watch_files(ctx: Arc<FileWatchCtx>, cancel: Arc<Cancel>, mut seen: Tree) {
+/// 감시 본체. 취소될 때까지 돈다. 내 폴더 방식이면 알림 일꾼(`local_relay::relay_worker`)을 같은 작업 안에서 함께 돌린다(작업이 끝나면 함께 끝난다)
+pub(super) async fn watch_files(ctx: Arc<FileWatchCtx>, cancel: Arc<Cancel>, seen: Tree) {
     if ctx.panic {
         panic!("시험이 시킨 패닉: 파일 감시");
     }
+    let (sender, batches) = tokio::sync::mpsc::unbounded_channel();
+    let worker = super::local_relay::relay_worker(ctx.clone(), cancel.clone(), batches);
+    tokio::join!(scan_loop(ctx, cancel, seen, sender), worker);
+}
+
+/// 훑기 고리. 끝나면 보내는 쪽이 사라져 알림 일꾼도 끝난다
+async fn scan_loop(ctx: Arc<FileWatchCtx>, cancel: Arc<Cancel>, mut seen: Tree, relay: tokio::sync::mpsc::UnboundedSender<Vec<jangseung_guard::relay::FileChange>>) {
+    // 이번 창에서 만들거나 지운 경로(내 폴더 방식만 모은다)와 다시 옮기지 않을 폴더의 기억(`session.relayed`)
+    let mut renamed: BTreeSet<String> = BTreeSet::new();
+    let mut echo = super::local_relay::Echo::default();
     // 묶는 창이 닫히는 때(첫 변경을 본 때 + debounce). 없으면 묶는 중인 변경이 없다
     let mut due: Option<Instant> = None;
     let mut rest = ctx.poll;
@@ -205,6 +242,9 @@ pub(super) async fn watch_files(ctx: Arc<FileWatchCtx>, cancel: Arc<Cancel>, mut
             Ok(Ok(tree)) => {
                 failing = false;
                 if tree != seen {
+                    if ctx.relay.is_some() {
+                        renamed_between(&seen, &tree, &mut renamed);
+                    }
                     seen = tree;
                     due.get_or_insert_with(|| Instant::now() + ctx.debounce);
                 }
@@ -219,7 +259,16 @@ pub(super) async fn watch_files(ctx: Arc<FileWatchCtx>, cancel: Arc<Cancel>, mut
         }
         if due.is_some_and(|due| Instant::now() >= due) {
             due = None;
-            ctx.bump(&cancel);
+            let bumped = ctx.bump(&cancel);
+            let batch = std::mem::take(&mut renamed);
+            // `relayChanges`: 내 폴더 방식이고, 알렸고(멈추지 않았다), 스냅샷이 ready이고, 점유(요청·되돌리기·가져오기)가 없고, 만들거나 지운 경로가 있을 때만
+            if ctx.relay.is_some() && bumped == Some(true) && !batch.is_empty() && !ctx.boot.state().busy() {
+                let changes = super::local_relay::classify(&ctx.root, &batch, &mut echo, Instant::now());
+                if !changes.is_empty() {
+                    // 일꾼이 이미 끝났으면(취소) 버린다
+                    let _ = relay.send(changes);
+                }
+            }
         }
     }
 }

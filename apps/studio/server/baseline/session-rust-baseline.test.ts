@@ -26,10 +26,11 @@ const EXCLUDED: Record<string, Exclusion> = {
 
   // ── 엔진에 아직 없어 돌 수 없는 것 ──
   // 내 폴더 방식 만들기는 옮겼다(ADR-351, `create-success-local` 사진). 이 시나리오는 그 세션에서 터미널을 열고 실행해야 한다.
-  // 직접 수정 저장·에이전트 변경 기억·플랫폼 실패 되돌리기는 옮겼지만(ADR-353) 실행이 첫 쓰기에서 켜는 샌드박스 켜기(relayChanges)가 남아 열기가 501이다
+  // 직접 수정 저장·에이전트 변경 기억·플랫폼 실패 되돌리기(ADR-353)와 켜기·폴더 변경 알림(relayChanges)은 옮겼지만,
+  // 작업 폴더를 세션 폴더로 보는 자리(CLI 작업 폴더, 같은 폴더 확인, 요구사항 읽기, 발행 기록 읽기)가 남아 터미널 열기가 501이다
   'terminal-local-workspace-platform-failure': {
     kind: 'missing',
-    reason: '내 폴더 방식(workspace: local) 세션의 터미널 열기·샌드박스 켜기가 501이다(켜기와 relayChanges를 옮기지 않았다)',
+    reason: '내 폴더 방식(workspace: local) 세션의 터미널 열기가 501이다(작업 폴더를 세션 폴더로 보는 자리를 옮기지 않았다)',
     piece: '내 폴더 방식 터미널 실행',
   },
   'fleet-terminal-two-candidates': { kind: 'missing', reason: 'Fleet 만들기가 없어 501이다(agentScenarios)', piece: 'Fleet' },
