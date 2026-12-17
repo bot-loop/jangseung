@@ -855,3 +855,41 @@ async fn 체크포인트가_시크릿을_선언하지_않으면_생성_파일_�
     wait_until("ready", || world.stored(&session.id)["snapshot"]["status"] == "ready").await;
     stop_session(&engine, &session.id).await;
 }
+
+// ───────────────────────── desk 목록의 바뀐 파일 수(#1895) ─────────────────────────
+
+#[tokio::test]
+async fn 남은_변경을_버리고_다시_켜면_목록은_멈추기_전에_기억한_바뀐_파일_수를_내지_않는다() {
+    use jangseung_server::engine::agents_pending;
+    let _serial = SERIAL.lock().await;
+    let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
+    let engine = start(&world).await;
+    let session = make_session(&world, &engine, &config_answer(false), success_answers()).await;
+    assert_eq!(boot(&engine, &session.id).await.status(), 202);
+    wait_until("ready", || world.stored(&session.id)["snapshot"]["status"] == "ready").await;
+    let work_dir = PathBuf::from(snapshot(&engine, &session.id).await["workDir"].as_str().unwrap());
+    std::fs::write(work_dir.join("app/readme.txt"), "바뀐 내용\n").unwrap();
+    std::fs::write(work_dir.join("app/extra.txt"), "새 파일\n").unwrap();
+    let (_, shared) = engine._app.live_session(&session.id).expect("세션");
+    let cache = agents_pending::of(&shared);
+    let mut seen = None;
+    for _ in 0..400 {
+        seen = cache.get(&session.id, &shared);
+        if seen == Some(2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(seen, Some(2), "목록이 바뀐 파일 수를 기억하지 못했다");
+    stop_session(&engine, &session.id).await;
+    world.reset_docker();
+    world.answers(&success_answers());
+
+    let response = resume(&engine, &session.id).await;
+    assert_eq!(response.status(), 202, "{}", text_of(&response));
+    // 다시 켜기는 202 앞에서 남은 변경을 버렸다: 멈추기 전에 센 2는 틀린 값이다
+    assert_ne!(cache.get(&session.id, &shared), Some(2), "남은 변경을 버린 뒤에도 멈추기 전에 기억한 바뀐 파일 수가 남았다");
+    follow_new_sandbox(&world, &session.id, &session.sandbox).await;
+    wait_until("ready", || world.stored(&session.id)["snapshot"]["status"] == "ready").await;
+    stop_session(&engine, &session.id).await;
+}

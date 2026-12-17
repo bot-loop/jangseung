@@ -1199,3 +1199,101 @@ async fn 같은_상태면_아무것도_하지_않는다() {
     assert_eq!(std::fs::read_to_string(work.join("app/readme.txt")).unwrap(), "고친 데모\n");
     stop(&engine, &session.id).await;
 }
+
+// ═════════════════════════ desk 목록의 바뀐 파일 수(#1895) ═════════════════════════
+// 되돌리기·맞추기가 작업 복사본을 바꾸면 목록이 5초 기억한 바뀐 파일 수는 틀린 값이다(Node `pendingFilesCache.invalidate`·`refresh`, 트러블슈팅 589).
+// 바꾸기 직전에 기억시킨 값은 5초 안에는 다시 읽히지 않으므로, 고치기 전 코드는 바꾼 직후에 늘 그 값을 낸다.
+
+mod pending_count {
+    use super::*;
+    use jangseung_server::engine::agents_pending;
+
+    pub fn read(engine: &Engine, id: &str) -> Option<u64> {
+        let (_, shared) = engine.app.live_session(id).expect("세션");
+        agents_pending::of(&shared).get(id, &shared)
+    }
+
+    /// 기다림 상한을 넉넉히 둔다(상한 2초는 단위 시험이 본다): 기계가 바빠도 흔들리지 않게
+    pub fn patient(engine: &Engine, id: &str) {
+        let (_, shared) = engine.app.live_session(id).expect("세션");
+        agents_pending::of(&shared).set_refresh_timeout(Duration::from_secs(60));
+    }
+
+    /// 목록이 이 값을 기억할 때까지 읽는다(첫 읽기는 모름이고 뒤에서 읽기를 띄운다)
+    pub async fn remember(engine: &Engine, id: &str, want: u64) {
+        for _ in 0..400 {
+            if read(engine, id) == Some(want) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("목록이 바뀐 파일 수 {want}을 기억하지 못했습니다: {:?}", read(engine, id));
+    }
+}
+
+#[tokio::test]
+async fn 변경을_버린_되돌리기_뒤_목록은_버리기_전에_기억한_바뀐_파일_수를_내지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let work = world.work_dir(&session.id);
+    write(&work.join("app/readme.txt"), "바뀜\n");
+    write(&work.join("app/new.txt"), "새 파일\n");
+    pending_count::remember(&engine, &session.id, 2).await;
+    let done = revert(&engine, &session, RevertOptions::default()).await.unwrap();
+    assert!(done.kept_docs.is_empty() && done.backup.is_some(), "문서 없이 버렸다");
+    // 버린 직후: 옛 값(2)은 틀린 값이라 쓰지 않는다. 문서 체크포인트가 없어 기다리지 않으므로 모름일 수 있고, 다시 읽으면 0이다
+    assert_ne!(pending_count::read(&engine, &session.id), Some(2), "변경을 버린 뒤에도 버리기 전에 기억한 바뀐 파일 수가 남았다");
+    pending_count::remember(&engine, &session.id, 0).await;
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 문서를_체크포인트로_지킨_되돌리기_뒤_목록은_새로_읽은_바뀐_파일_수다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let work = world.work_dir(&session.id);
+    write(&work.join("docs/guide.md"), "# 안내\n");
+    write(&work.join("app/readme.txt"), "바뀜\n");
+    pending_count::patient(&engine, &session.id);
+    pending_count::remember(&engine, &session.id, 2).await;
+    let done = revert(&engine, &session, RevertOptions::default()).await.unwrap();
+    assert_eq!(done.kept_docs, ["docs/guide.md"], "문서는 체크포인트로 지켰다");
+    // 문서 체크포인트를 기억하면서(Node `rememberGit`) 새 값을 기다렸다: 끝난 직후의 목록이 0이다
+    assert_eq!(pending_count::read(&engine, &session.id), Some(0), "문서 체크포인트를 남긴 뒤에도 옛 바뀐 파일 수가 남았다");
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 열기_앞_맞추기가_커밋을_풀면_목록은_풀기_전에_기억한_바뀐_파일_수를_내지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let work = world.work_dir(&session.id);
+    write(&work.join("app/agent.txt"), "에이전트가 만든 파일\n");
+    commit_all(&world, &work, "에이전트의 커밋");
+    // 커밋해 두었으므로 바뀐 파일이 없다고 기억했다
+    pending_count::remember(&engine, &session.id, 0).await;
+    realign_before_run(&effects(&engine, &session)).await.expect("풀기");
+    assert_ne!(pending_count::read(&engine, &session.id), Some(0), "커밋을 푼 뒤에도 풀기 전에 기억한 바뀐 파일 수가 남았다");
+    pending_count::remember(&engine, &session.id, 1).await;
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 되돌리기_맞추기가_끼워_넣은_커밋을_되돌리면_목록은_되돌리기_전에_기억한_값을_내지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let work = world.work_dir(&session.id);
+    write(&work.join("app/injected.txt"), "끼워 넣음\n");
+    commit_all(&world, &work, "터미널이 만든 커밋");
+    write(&work.join("app/readme.txt"), "커밋 뒤에 또 바뀜\n");
+    pending_count::remember(&engine, &session.id, 1).await;
+    let (boot, _) = engine.app.live_session(&session.id).unwrap();
+    let memory = boot.git_memory().expect("기억");
+    // 되돌리기 쪽 맞추기(풀지 않는다): 끼워 넣은 커밋을 보관본으로 남기고 기억한 체크포인트로 되돌린다
+    let realigned = realign_git(&effects(&engine, &session), &memory, false).await.unwrap();
+    assert!(matches!(realigned, Realignment::Restored { .. }), "{realigned:?}");
+    // 되돌린 작업 복사본은 깨끗하다(바뀐 것은 보관본에 있다)
+    assert_ne!(pending_count::read(&engine, &session.id), Some(1), "되돌린 뒤에도 되돌리기 전에 기억한 바뀐 파일 수가 남았다");
+    pending_count::remember(&engine, &session.id, 0).await;
+    stop(&engine, &session.id).await;
+}

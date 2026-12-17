@@ -153,6 +153,12 @@ pub trait RevertEffects: Send + Sync {
     fn remember_git<'a>(&'a self, head: Option<&'a str>, branch: Option<&'a str>, created: Option<&'a str>) -> BoxFut<'a, ()>;
     /// `reloadSessionProject`. 못 읽으면 옛 값을 두고 알림을 낸다(`false`)
     fn reload_project(&self) -> BoxFut<'_, bool>;
+    /// `pendingFilesCache.invalidate(id)`: 작업 복사본이 바뀌어 desk 목록이 기억한 바뀐 파일 수를 버린다(기다리지 않는다, #1895). 화면용 값이다
+    fn invalidate_pending(&self) {}
+    /// `pendingFilesCache.refresh(id)`(`rememberGit`의 앞): 기억을 버리고 새로 읽은 값이 들어올 때까지 기다린다. 상한(2초) 뒤에는 모름인 채로 풀리고 읽지 못해도 풀린다
+    fn refresh_pending(&self) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// 맞춘 결과(`GitRealignment`)
@@ -224,7 +230,10 @@ pub async fn realign_git(fx: &dyn RevertEffects, remembered: &GitMemory, allow_u
     let reason = match realign {
         Realign::Same => return Ok(Realignment::Same),
         Realign::Unwind => {
-            let count = fx.uncommit_to(&remembered.last_checkpoint).await?;
+            // 풀었든 실패했든 작업 복사본이 바뀌었을 수 있다(Node `.finally(invalidate)`)
+            let count = fx.uncommit_to(&remembered.last_checkpoint).await;
+            fx.invalidate_pending();
+            let count = count?;
             if aligned_after(fx, remembered).await {
                 if count > 0 {
                     let text = format!("[jangseung] 작업 복사본에 jangseung이 만들지 않은 커밋 {count}개가 있어 풀었습니다. jangseung이 검증한 뒤 직접 커밋합니다.");
@@ -239,7 +248,10 @@ pub async fn realign_git(fx: &dyn RevertEffects, remembered: &GitMemory, allow_u
         Realign::Restore(reason) => reason,
     };
     let which = describe_restore_reason(reason, state.branch.as_deref());
-    match fx.restore_remembered_head(remembered).await {
+    let restored = fx.restore_remembered_head(remembered).await;
+    // 되돌렸든 실패했든 작업 복사본이 바뀌었을 수 있다(Node `.finally(invalidate)`)
+    fx.invalidate_pending();
+    match restored {
         Ok(outcome) if aligned_after(fx, remembered).await => Ok(Realignment::Restored { which, outcome }),
         Ok(_) => Ok(Realignment::Unrestorable { which, error: "되돌린 뒤에도 HEAD·브랜치가 jangseung이 기억한 것과 다릅니다".to_owned() }),
         Err(error) => Ok(Realignment::Unrestorable { which, error }),
@@ -312,7 +324,12 @@ pub async fn revert_run(fx: &dyn RevertEffects, options: &RevertOptions) -> Resu
         (RevertPlan::Fail, _) => return Err("되돌리기의 순서를 알아보지 못해 되돌리지 못했습니다".to_owned()),
         (RevertPlan::AlreadyRestored, Realignment::Restored { outcome: restored, .. }) => (None, restored, Vec::new()),
         (RevertPlan::AlreadyRestored, _) => return Err("되돌리기의 순서를 알아보지 못해 되돌리지 못했습니다".to_owned()),
-        (RevertPlan::Discard { protect_docs }, _) => discard_working_copy(fx, memory.as_ref(), protect_docs).await?,
+        (RevertPlan::Discard { protect_docs }, _) => {
+            let discarded = discard_working_copy(fx, memory.as_ref(), protect_docs).await;
+            // 변경을 버렸으므로(버리다 실패했어도 일부 바뀌었을 수 있다) 기억한 바뀐 파일 수는 틀린 값이다(Node #1711)
+            fx.invalidate_pending();
+            discarded?
+        }
     };
     let already_restored = matches!(plan, RevertPlan::AlreadyRestored);
     for text in notices {
@@ -337,10 +354,13 @@ pub async fn revert_run(fx: &dyn RevertEffects, options: &RevertOptions) -> Resu
     // 되돌리기가 남긴 HEAD를 다시 기억한다. 이 컴퓨터 방식에서는 만든 문서 체크포인트만 기억에 넣는다(끼어든 커밋이 들어가지 않게)
     match remember_after_revert(docs_sha.is_some(), UNTRUSTED_GIT) {
         RememberAfter::DocsCheckpoint => {
+            // `rememberGit`의 앞: 기준이 바뀌었으니 바뀐 파일 수를 새로 읽은 값이 들어온 뒤에 이어 간다(상한 있음)
+            fx.refresh_pending().await;
             let state = fx.head_state().await.ok();
             fx.remember_git(state.as_ref().map(|state| state.head.as_str()), state.as_ref().and_then(|state| state.branch.as_deref()), docs_sha.as_deref()).await;
         }
         RememberAfter::Reread => {
+            fx.refresh_pending().await;
             let state = fx.head_state().await.ok();
             fx.remember_git(state.as_ref().map(|state| state.head.as_str()), state.as_ref().and_then(|state| state.branch.as_deref()), None).await;
         }
@@ -619,6 +639,17 @@ impl RevertEffects for EngineRevertEffects {
 
     fn reload_project(&self) -> BoxFut<'_, bool> {
         Box::pin(async move { self.boot.reload_project(&self.shared, &self.id).await })
+    }
+
+    fn invalidate_pending(&self) {
+        super::agents_pending::of(&self.shared).invalidate(&self.id, &self.shared);
+    }
+
+    fn refresh_pending(&self) -> BoxFut<'_, ()> {
+        Box::pin(async move {
+            let cache = super::agents_pending::of(&self.shared);
+            cache.refresh(&self.id, &self.shared).await;
+        })
     }
 }
 

@@ -1629,3 +1629,76 @@ async fn 읽지_못하는_발행_기록은_있는_것으로_보고_알린다() {
         stop(&engine, &a.id).await;
     }
 }
+
+// ═════════════════════════ desk 목록의 바뀐 파일 수(#1895) ═════════════════════════
+// 목록은 값을 5초 기억한다. 체크포인트가 남으면 기준(HEAD)이 바뀌어 기억한 값이 틀리므로, 남긴 직후의 목록은 옛 값이 아니라 새로 읽은 값이어야 한다(Node `pendingFilesCache.refresh`, 트러블슈팅 589).
+// 시간에 기대지 않는다: 남기기 직전에 기억시킨 값은 5초 안에는 다시 읽히지 않으므로, 고치기 전 코드는 남긴 직후에 늘 그 값을 낸다.
+
+mod pending_count {
+    use super::*;
+    use jangseung_server::engine::agents_pending;
+    use jangseung_server::engine::serve::Shared;
+
+    /// desk 목록이 읽는 값(`get`): 기억한 값, 없거나 모르면 `None`. 낡았으면 뒤에서 다시 읽게 예약한다
+    pub fn read(shared: &Shared, id: &str) -> Option<u64> {
+        agents_pending::of(shared).get(id, shared)
+    }
+
+    /// 기다림 상한을 넉넉히 둔다: 이 시험은 "기다렸는가"를 보고, 상한(2초)은 단위 시험이 본다. 기계가 바빠 읽기가 2초를 넘겨도 흔들리지 않게 한다
+    pub fn patient(shared: &Shared) {
+        agents_pending::of(shared).set_refresh_timeout(Duration::from_secs(60));
+    }
+
+    /// 목록이 이 값을 기억할 때까지 읽는다(첫 읽기는 모름이고 뒤에서 읽기를 띄운다)
+    pub async fn remember(shared: &Shared, id: &str, want: u64) {
+        for _ in 0..400 {
+            if read(shared, id) == Some(want) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("목록이 바뀐 파일 수 {want}을 기억하지 못했습니다: {:?}", read(shared, id));
+    }
+}
+
+#[tokio::test]
+async fn 체크포인트를_남긴_직후_목록의_바뀐_파일_수는_남기기_전에_기억한_값이_아니라_새로_읽은_0이다() {
+    use save_body::*;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let ctx = ctx(&engine, &session.id);
+    let effects = effects(&ctx, &engine, ok_reconcile());
+    std::fs::write(world.work_dir(&session.id).join("note.txt"), "메모\n").unwrap();
+    // 요청 도중 목록이 읽어 1을 기억했다
+    pending_count::patient(&ctx.shared);
+    pending_count::remember(&ctx.shared, &ctx.id, 1).await;
+    let tracked = tracked(&ctx, &world, &["note.txt"]).await;
+    let result = save(&effects, &tracked).await;
+    assert!(matches!(result, SaveResult::Passed(_)), "{result:?}");
+    // 저장이 끝난 직후(훅이 답하기 전)의 목록: 남긴 뒤의 작업 복사본을 새로 읽은 값이다
+    assert_eq!(pending_count::read(&ctx.shared, &ctx.id), Some(0), "체크포인트를 남긴 뒤에도 남기기 전에 기억한 바뀐 파일 수가 남았다");
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 저장이_던진_뒤_남은_체크포인트를_목록에_맞추면_바뀐_파일_수도_새로_읽은_값이다() {
+    use save_body::*;
+    use jangseung_server::engine::checkpoint_commit::{commit_session_checkpoint, CommitOutcome};
+    use jangseung_session::terminal::turn_end_rest::Landed;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let ctx = ctx(&engine, &session.id);
+    let effects = effects(&ctx, &engine, ok_reconcile());
+    std::fs::write(world.work_dir(&session.id).join("note.txt"), "메모\n").unwrap();
+    pending_count::patient(&ctx.shared);
+    pending_count::remember(&ctx.shared, &ctx.id, 1).await;
+    let tracked_files = tracked(&ctx, &world, &["note.txt"]).await;
+    // 커밋만 하고(목록·기억은 그대로) 뒤 단계가 던진 상태를 만든다
+    let facts = commit_facts();
+    let outcome = commit_session_checkpoint(&ctx.boot, &ctx.shared, &ctx.id, "메모", false, &facts, &|| tracked_files.clone(), None).await.unwrap();
+    let CommitOutcome::Committed { sha, .. } = outcome else { panic!() };
+    let landed = landed_checkpoint(&effects, "run-1", Some(&sha)).await;
+    assert_eq!(landed.state, Landed::Yes);
+    assert_eq!(pending_count::read(&ctx.shared, &ctx.id), Some(0), "남은 체크포인트를 목록에 맞춘 뒤에도 옛 바뀐 파일 수가 남았다");
+    stop(&engine, &session.id).await;
+}

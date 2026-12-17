@@ -10716,6 +10716,7 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 - 고침: 캐시에 `invalidate`(기억을 버리고 모름으로 두며 다시 읽게 예약, 돌던 읽기는 세대 번호가 달라졌으면 값을 버리고 다시 읽음)와 `refresh`(invalidate 뒤에 시작한 읽기가 끝날 때까지 기다림, 실패해도 풀리고 2초 상한이 지나면 값은 모름인 채로 풀림. 기억을 지울 때도 대기자를 품)를 더함. 작업 복사본의 기준이 바뀌는 곳이 모두 거치는 `rememberGit`(체크포인트 남김, 문서 체크포인트, 복원, 따라잡기, 따라잡기 되돌림)에서 `refresh`를 부르고, 변경을 버리는 되돌리기와 Git 정렬(`uncommitTo`·`restoreRememberedHead`)에서 `invalidate`를 부름. 사진이 결정적인 것은 체크포인트가 남는 요청이 끝나기 전에 새 값이 들어오기 때문임.
 - 시험: 캐시 시험 6개(invalidate 뒤 낡은 값 안 줌, 늦게 끝나는 옛 읽기를 버림, refresh가 옛 읽기로 풀리지 않음, 기억 없으면 바로 풀림, 실패해도 풀림, 읽기가 끝나지 않아도 상한 뒤 풀림). 상한이 없던 판은 마지막 시험이 시간 초과로 실패함(화면용 값이 체크포인트 흐름을 붙잡았음, 커밋 보안 검토도 같은 자리를 지적함). 고치기 전에는 `invalidate is not a function`으로 실패함. 세대 확인을 지우면 둘, 기억을 지우는 줄을 빼면 하나가 다시 실패함.
 - 남은 것: 파일이 바뀌기만 한 때(체크포인트 없이)는 여전히 최대 5초 옛 값임(설계). 로컬에서는 원래 흔들림을 재현하지 못했고 `sessions.ts`의 `refresh` 호출을 빼도 사진은 통과함. 고침이 CI 경쟁을 막는지는 CI에서 지켜봐야 함.
+- 덧붙임(2026-12-18, Rust #1895): Rust 엔진(`engine/agents_pending.rs`)은 이 고침을 옮기지 않아 같은 사진이 Rust 대상에서 CI로 흔들렸음(트러블슈팅 1110). 같은 `invalidate`·`refresh`와 부르는 자리를 옮김.
 
 ## 590. Node 쪽 폴더 신뢰 쓰기가 UTF-8이 아닌 설정을 망가뜨리고, 링크·파이프·세션 저장소 안 원본을 믿었다(#1539)
 - 증상(코드를 읽고 Rust 모듈 벡터로 확인): (1) UTF-8이 아닌 바이트가 든 `~/.claude.json`에 신뢰를 적으면 U+FFFD로 바뀐 글이 써졌다. (2) 작업 폴더의 `.claude`가 원본과 같은 바이트를 가진 링크여도 "원본과 같다"로 봤다. (3) 원본의 실행 설정 파일이나 설정 파일 자리가 파이프이면 열다가 멈췄다. (4) 원본이 다른 세션의 작업 폴더이면 b-studio가 적은 믿음을 사람이 믿은 것으로 이어 줬다. (5) 머리 주석과 달리 읽기 크기 상한이 없었고, 임시 파일 배타 생성이 실패해도 `catch`가 그 이름의 남의 파일을 지웠다.
@@ -11860,3 +11861,31 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 - 변이 확인(파일 복사본으로 바꾸고 `cp`로 되돌림, 15개): Node 9개 가운데 7개, Rust 6개 모두 잡혔다. 잡힌 것: 거절 줄 빼기, 지문 비교 빼기(두 엔진), 읽기 오류·깨진 JSON·형식 오류의 거절 글 빼기, 모르는 이름도 싣기(두 엔진), 저장 뒤 맞는 지문으로 낡은 캐시 남기기, Rust의 거절을 빈 규칙으로 바꾸기, Rust의 파일 내용 모름을 계속 모름으로 되돌리기. 살아남은 둘은 동작이 같은 변이다: 저장 뒤 캐시를 비우는 줄 대신 맞지 않는 지문으로 남기기(어차피 다시 읽는다), `lstat` 빼기(`stat`이 링크를 따라가 링크가 바뀌면 값이 바뀐다).
 - 남은 것: 같은 inode에 같은 크기로 같은 시각 눈금 안에 다시 쓴 파일은 알아채지 못한다(다음 변경까지 옛 결과). 화면의 저장은 임시 파일 이름 바꾸기라 inode가 바뀐다.
 - 교훈: 캐시가 "실패"를 기억하면 고친 뒤에도 실패가 남는다. 거절처럼 사람이 고쳐야 풀리는 결과를 캐시할 때는 무엇이 바뀌면 다시 읽는지부터 정한다.
+
+## 1110. Rust 엔진의 바뀐 파일 수 캐시가 체크포인트 뒤 기억을 버리지 않아 기준 사진 `desk-agents-overview`가 0·1로 흔들렸다(#1895)
+- 증상: PR #1892의 CI에서 `session-rust-baseline`의 `desk-agents-overview`(Rust 대상)가 두 번 연달아 통과한 뒤 항목의 `"pendingFiles": 0` 대신 `1`을 냄. 같은 브랜치를 로컬에서 돌리면 통과함.
+- 원인: 589의 고침(`invalidate`·`refresh`)을 Rust 캐시에 옮기지 않았음(머리 주석의 "옮기지 않은 것"). 요청 도중 목록이 읽은 1이 5초 동안 남아 체크포인트 뒤 목록에 나옴. 로컬에서 통과한 것은 그 순간에 목록이 읽지 않았기 때문으로 봄(시간 순서에 달림).
+- 고침: 캐시에 세대 번호·`invalidate`·`refresh`(2초 상한, 실패·패닉해도 풂, 기억이 없으면 바로 풂, 기억을 지울 때도 품)를 Node와 같게 옮김. 세대를 올리는 것과 기다리는 자리를 다는 것은 한 잠금 안에서 함(1111). 캐시는 세션 표(`Engine`)로 옮겨, 기준을 바꾸는 효과가 표만 쥐고도 부를 수 있게 함. 부르는 자리:
+  | Node(`sessions.ts`) | Rust |
+  |---|---|
+  | `saveCheckpoint` → `rememberGit` → `refresh` | `checkpoint_save::after_commit`에서 Git 기억·`checkpoint` 이벤트 앞에 `refresh` |
+  | `landedCheckpoint` → `rememberGit` → `refresh` | `checkpoint_save::landed_checkpoint`가 목록을 맞출 때 기억하기 앞에 `refresh` |
+  | `saveLocalEdits` → `rememberGit` → `refresh` | `local_edits::save_local_edits`의 맨 끝에 `refresh`(아래) |
+  | `revertRunDetailed`의 문서 체크포인트·다시 읽기 → `rememberGit` → `refresh` | `close_revert::revert_run`의 `DocsCheckpoint`·`Reread` 갈래에서 기억하기 앞에 `refresh` |
+  | `revertRunDetailed`의 버린 뒤 `invalidate` | `close_revert::revert_run`의 버리기 뒤 `invalidate`(버리다 실패해도) |
+  | `realignGit`의 `uncommitTo`·`restoreRememberedHead`의 `.finally(invalidate)` | `close_revert::realign_git`의 풀기·되돌리기 뒤 `invalidate`(실패해도) |
+  | `commitWorkingCopyDocs`·`restoreCheckpoint`·`runBaseCatchUp`·`undoBaseSync` → `rememberGit` | Rust에 그 길이 없음(옮기지 않은 기능) |
+  | 이어서 작업의 버리기(`discardWorkingCopy`, 부르지 않음) | `resume_run::apply`의 버리기 뒤 `invalidate`(Node보다 더 버림, 화면용 값이라 모름 쪽) |
+- 끊김: 기다림(`refresh`)을 넣은 자리는 모두 `tokio::spawn`으로 끝까지 도는 작업 안이다(턴 끝 `judge_turn`·CLI 종료·턴 실패의 태스크, 취소·멈추기·이어서 작업의 태스크, 감시 위반의 태스크, 관문 훅의 태스크). 직접 수정 저장은 stop 처리기의 `after_close`가 spawn 밖에서 실행을 열며 부를 수 있어, 기다림을 함수 맨 끝(체크포인트·기억·저장이 끝난 뒤)에 둠. 그 자리에서 버려져도 바뀐 것이 이미 모두 적혔고 실행 열기 보호자가 점유를 되돌림. `refresh`의 Future가 버려져도 기억은 이미 버렸으므로 남는 것은 기다리는 자리뿐이고 다음 읽기가 치움. `invalidate`는 기다리지 않음.
+- 고치기 전 출력(시험을 먼저 씀, 캐시를 표로 옮기는 구조 변경만 한 코드): `engine_checkpoint_state` 2개가 `left: Some(1) right: Some(0)`("체크포인트를 남긴 뒤에도 남기기 전에 기억한 바뀐 파일 수가 남았다"), `engine_close_revert` 4개가 `Some(2)`≠`Some(0)`·`Some(2)`==`Some(2)`·`Some(0)`==`Some(0)`·`Some(1)`==`Some(1)`로 실패함. 직접 수정·이어서 작업 시험은 고친 뒤에 더해 그 줄을 빼는 변이로 실패를 봄(`left: Some(2)` 등).
+- 시험: 캐시 단위 11개(멈춘 tokio 시계), 순서 단위 7개(가짜 효과: 커밋 뒤 기억하기 앞 `refresh`, 변경 없음·커밋 실패면 부르지 않음, 목록이 이미 맞으면 부르지 않음, 버린 뒤 `invalidate`, 버리기 실패에도 `invalidate`, 풀기·되돌리기 성공·실패에도 `invalidate`, 맞출 것이 없으면 건드리지 않음), 진짜 git 8개(체크포인트 남김, 남은 체크포인트 맞추기, 버리기, 문서 체크포인트, 풀기, 되돌리기 맞추기, 내 폴더 직접 수정, 이어서 작업). 값을 기다리는 진짜 git 시험은 기다림 상한을 60초로 늘려 기계가 바빠도 흔들리지 않게 함(상한 2초는 단위 시험이 봄).
+- 변이(파일 복사본으로 바꾸고 `cp`로 되돌린 뒤 `cmp`로 대조, 12개): 모두 잡힘. 세대 확인 빼기(단위 2개), 상한 빼기(단위 1개), 체크포인트 남김·남은 체크포인트 맞추기·직접 수정 저장의 `refresh` 빼기, 버리기·풀기·되돌리기 맞추기·이어서 작업의 `invalidate` 빼기, 진짜 효과의 `refresh`·`invalidate` 잇기 빼기(진짜 git 시험과 순서 단위 시험). 문서 체크포인트 기억 앞의 `refresh` 빼기는 순서 단위 시험만 잡음: 진짜 git 시험에서는 버린 뒤의 `invalidate`가 띄운 읽기가 뒤 단계의 git 호출 동안 끝나 결과가 같음.
+- 사진 재현(로컬, 1회): 그대로 돌리면 통과함(첫 목록의 읽기가 5초 안이라 요청 중 목록이 다시 읽지 않음). 느린 CI를 흉내 내려고 `TTL`을 1ms, 잊기 배수(`FORGET_AFTER_TTLS`)를 크게 바꿔(배수를 두면 잊기 기준도 61ms로 줄어 값이 사라짐) `session-rust-baseline.test.ts -t desk-agents-overview`를 돌림: 고친 코드는 통과, `after_commit`의 `refresh`만 뺀 코드는 "통과한 뒤 목록" 항목이 `-"pendingFiles": 0` `+"pendingFiles": 1`로 실패해 CI 증상과 같음. 바꾼 상수는 파일 복사본으로 되돌림.
+- 남은 것: 고침이 CI 경쟁을 실제로 막는지는 CI에서 지켜봐야 함. 파일이 바뀌기만 한 때(체크포인트 없이)는 Node와 같게 최대 5초 옛 값임.
+
+## 1111. Rust에서 세대를 올린 뒤 기다리는 자리를 따로 달면 그 사이 끝난 옛 읽기가 기다림을 옛 값으로 풀 수 있다(#1895)
+- 구분: 옮기면서 대비한 것(재현하지 않음).
+- 증상: Node의 `refresh`는 `invalidate`(세대 올리기) 뒤 같은 동기 구간에서 대기자를 단다. 한 스레드라 사이에 읽기가 끝나지 못함. Rust는 읽기가 다른 작업에서 끝나므로, 세대를 올리는 잠금과 대기자를 다는 잠금이 나뉘면 그 사이에 끝난 새 읽기는 대기자를 보지 못해 기다림이 상한(2초)까지 이어지고, 순서를 거꾸로 하면(대기자를 먼저 닮) 옛 세대의 읽기가 새 대기자를 옛 값으로 풂.
+- 고침: 세대 올리기·값 버리기·다시 읽기 예약·대기자 달기를 한 잠금 안에서 함(`Inner::invalidate` + 같은 잠금의 `waiters.push`). 읽기를 띄우는 것은 잠금을 놓은 뒤.
+- 시험: 순서를 바꾼 판을 결정적으로 만드는 시험은 쓰지 못함(두 잠금 사이에 읽기를 끝내야 함). "돌던 옛 읽기가 끝나도 refresh가 풀리지 않는다"는 단위 시험은 세대 확인을 지키며, 세대 확인을 빼는 변이가 잡힘.
+
