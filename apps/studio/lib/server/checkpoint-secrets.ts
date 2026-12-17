@@ -201,6 +201,11 @@ export interface SessionSecretFinder extends ResumeSecretFinder {
   onlyWorkingSpecInvalid: boolean;
   /** 구한 값(쥔 값 ∪ `added`)으로 찾는다. `known`이 거짓이어도 던지지 않는다 */
   findKnown: (text: string) => string[];
+  /**
+   * 찾기를 만들 때 **선언을 읽기 전에** 잡은 작업 복사본 studio.yaml의 지문(#1879 ③). 호출한 쪽이 채운다(`refreshSessionSecrets`).
+   * 커밋 직전에 같은 지문인지 다시 보려고 찾기와 함께 둔다
+   */
+  specStamp?: string;
 }
 
 /**

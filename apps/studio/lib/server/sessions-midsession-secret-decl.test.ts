@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,7 @@ const execFileAsync = promisify(execFile);
  * 진짜로 하는 것: 파일 시스템의 git 저장소·체크포인트·게이트·되돌리기·시크릿 찾기(Rust). 가짜로 바꾸는 것: 샌드박스(Docker)·세션 터미널·findProject.
  * 가짜 샌드박스의 시크릿 찾기는 진짜와 같게 **만들 때 받은 값**으로만 찾는다. 시크릿 값은 지어낸 값이다. 실제 Docker·모델·GitHub를 부르지 않는다.
  */
-const fake = vi.hoisted(() => ({ root: '', held: [] as string[][] }));
+const fake = vi.hoisted(() => ({ root: '', held: [] as string[][], onFind: undefined as undefined | ((text: string) => void) }));
 
 vi.mock('@jangseung/sandbox', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@jangseung/sandbox')>();
@@ -54,7 +55,10 @@ vi.mock('@jangseung/sandbox', async (importOriginal) => {
         return { exitCode: 0, stdout: '', stderr: '' };
       },
       redact: (text: string) => redactor.redact(text),
-      findSecrets: (text: string) => redactor.find(text),
+      findSecrets: (text: string) => {
+        fake.onFind?.(text);
+        return redactor.find(text);
+      },
       async callExternal() {
         return { decision: 'deny' as const, status: 404, body: '', masked: 0 };
       },
@@ -137,6 +141,7 @@ async function everyCommittedText(gitDir: string): Promise<string> {
 
 beforeEach(async () => {
   fake.held = [];
+  fake.onFind = undefined;
   root = await mkdtemp(path.join(tmpdir(), 'b-studio-midsession-secret-decl-'));
   process.env.JANGSEUNG_MODE = 'api';
   process.env.JANGSEUNG_AUTH = 'none';
@@ -205,6 +210,86 @@ async function commitDocsError(id: string, paths: string[]): Promise<{ message: 
   });
   return error;
 }
+
+/**
+ * 이슈 #1879의 ③: 시크릿 찾기를 만든 뒤 커밋하기 전에 studio.yaml이 바뀌는 틈. 찾기는 만든 시점의 선언으로 값을 구한다. 커밋은 그 뒤 파일을 읽고 스테이징한다.
+ * 그 사이에 선언이 바뀌면 새로 선언된 시크릿의 값이 든 파일이 검사 없이 커밋될 수 있다. 가짜 샌드박스의 `findSecrets`(커밋이 파일을 읽는 동안 불린다)가 선언을 바꾼다.
+ * 커밋 직전에 찾기를 만든 근거(studio.yaml의 지문)를 다시 보고 달라졌으면 커밋하지 않는다
+ */
+describe('시크릿 찾기를 만든 뒤 커밋 전에 studio.yaml이 바뀌면 커밋하지 않는다(#1879 ③)', () => {
+  it('문서 체크포인트: 찾기를 만든 뒤 선언이 바뀌면 값이 든 문서를 남기지 않는다', async () => {
+    const { id, workDir } = await startCopySession();
+    await mkdir(path.join(workDir, 'docs'), { recursive: true });
+    await writeFile(path.join(workDir, 'docs/notes.md'), `결제 키: ${SECRET_VALUE}\n`);
+    // 찾기는 선언이 없는 지금 만들어진다. 커밋이 문서를 읽는 동안 선언이 바뀐다(찾기는 모른다)
+    fake.onFind = () => {
+      fake.onFind = undefined;
+      writeFileSync(path.join(workDir, 'studio.yaml'), studioYaml(['PAYMENT_KEY']));
+    };
+    const error = await commitDocsError(id, ['docs/notes.md']);
+    expect(fake.onFind).toBeUndefined();
+    expect(await everyCommittedText(path.join(workDir, '.git'))).not.toContain(SECRET_VALUE);
+    expect(error?.message).toContain('studio.yaml이 바뀌었거나');
+    expect(error?.message).not.toContain(SECRET_VALUE);
+    expect(error?.message).not.toContain(workDir);
+    await stopSession(id).catch(() => {});
+  }, 30_000);
+
+  it('내 폴더 방식의 직접 수정: 찾기를 만든 뒤 선언이 바뀌면 값이 든 파일을 체크포인트로 남기지 않고 요청을 시작하지 않는다', async () => {
+    const source = await setupRepo();
+    const created = await createSession('midsecret', 'kim', 'local');
+    const id = created.id;
+    expect(await waitForSettled(id)).toBe('ready');
+    await writeFile(path.join(source, 'api/src/Order.java'), `class Order { String key = "${SECRET_VALUE}"; }\n`);
+    fake.onFind = (text) => {
+      if (!text.startsWith('직접 수정')) return;
+      fake.onFind = undefined;
+      writeFileSync(path.join(source, 'studio.yaml'), studioYaml(['PAYMENT_KEY']));
+    };
+    const answer = await terminalRunOf(id).gateway.prompt({ prompt: '다음 일' });
+    expect(fake.onFind).toBeUndefined();
+    expect(await everyCommittedText(path.join(created.stateDir!, '.git'))).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(answer)).toContain('studio.yaml이 바뀌었거나');
+    expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
+    await stopSession(id).catch(() => {});
+  }, 30_000);
+
+  it('선언이 그대로면 같은 문서가 지금처럼 남는다(오탐 없음)', async () => {
+    const { id, workDir } = await startCopySession();
+    await mkdir(path.join(workDir, 'docs'), { recursive: true });
+    await writeFile(path.join(workDir, 'docs/notes.md'), '평범한 메모\n');
+    let calls = 0;
+    fake.onFind = () => void (calls += 1);
+    const error = await commitDocsError(id, ['docs/notes.md']);
+    expect(error).toBeUndefined();
+    expect(calls).toBeGreaterThan(0);
+    expect(await git(workDir, 'log', '-1', '--format=%s')).toContain('docs');
+    await stopSession(id).catch(() => {});
+  }, 30_000);
+
+  it('게이트 체크포인트: 찾기를 만든 뒤 studio.yaml이 다시 쓰이면(내용이 같아도) 체크포인트를 남기지 않는다', async () => {
+    const { id, workDir } = await startCopySession();
+    const events: StudioEvent[] = [];
+    const unsubscribe = subscribe(id, (event) => events.push(event));
+    const run = await openTerminalRunWithFiles(id, '메모를 넣는다', { 'api/src/Order.java': 'class Order { int n = 1; }\n' });
+    const before = getSnapshot(id)!.checkpoints.length;
+    // 게이트의 누출 검사는 파일을 먼저 읽는다(통과). 체크포인트는 커밋 메시지로 찾기를 처음 부르고(이때 찾기는 이미 만들어졌다) 그 뒤에 파일을 읽는다: 메시지를 읽을 때 선언을 바꾼다
+    fake.onFind = (text) => {
+      if (!text.includes('검증 통과')) return;
+      fake.onFind = undefined;
+      // 게이트 체크포인트는 내용이 달라진 studio.yaml을 스테이징 대조(`StagedMismatch`)가 먼저 잡는다. 이 시험은 그 대조가 못 보는 쪽을 본다:
+      // 내용은 그대로 다시 쓰인 것(선언을 바꿨다 되돌린 것과 같다)을 커밋 직전의 지문 확인이 잡는다
+      writeFileSync(path.join(workDir, 'studio.yaml'), readFileSync(path.join(workDir, 'studio.yaml')));
+    };
+    await stopTerminalTurn(run);
+    expect(fake.onFind).toBeUndefined();
+    await failTerminalTurn(run);
+    await waitFor(() => events.find((event) => event.type === 'run_finished'));
+    expect(getSnapshot(id)!.checkpoints.length).toBe(before);
+    unsubscribe();
+    await stopSession(id).catch(() => {});
+  }, 40_000);
+});
 
 describe('세션 중에 새로 선언한 시크릿도 체크포인트의 시크릿 찾기에 든다(#1862)', () => {
   it('문서 체크포인트: 작업 복사본의 studio.yaml에 새로 선언한 시크릿의 값이 문서에 있으면 남기지 않는다', async () => {
