@@ -289,7 +289,7 @@ async fn 작업_복사본의_저장소_설명과_git_기억이_진짜_ts와_같�
         };
         let prepared = prepare_workdir(request).await.unwrap_or_else(|failure| panic!("{name}: 작업 복사본을 만들지 못했습니다: {failure:?}"));
         let env = env_of(fixture.get("env"), &[("HOME", home.to_str().unwrap().to_owned())]);
-        let place = RepoPlace { root: prepared.work_dir.clone(), git_bin: "git".to_owned() };
+        let place = RepoPlace { root: prepared.work_dir.clone(), git_bin: "git".to_owned(), git_dir: None };
         let before = walk(Path::new(&prepared.work_dir), &[]);
         let repository = describe_repository(&env, &place, prepared.source_dirty_files).await.unwrap_or_else(|failure| panic!("{name}: 저장소 설명이 모름: {failure:?}"));
         let memory = initial_git_memory(&place).await.unwrap_or_else(|failure| panic!("{name}: git 기억이 모름: {failure:?}"));
@@ -311,11 +311,11 @@ async fn git이_없거나_저장소가_아니면_git_기억과_저장소_설명�
     let root = real(temp.path());
     let env = Env::from_pairs([("JANGSEUNG_AUTH", "none")]);
     // 실행 파일이 없다: HEAD를 읽지 못해 기억이 없다(Node의 `headState` 실패와 같다). 저장소 정보도 코어(Node가 부르는 같은 함수)가 읽기 실패를 "없음"으로 본다
-    let place = RepoPlace { root: root.to_str().unwrap().to_owned(), git_bin: root.join("no-such-git").to_str().unwrap().to_owned() };
+    let place = RepoPlace { root: root.to_str().unwrap().to_owned(), git_bin: root.join("no-such-git").to_str().unwrap().to_owned(), git_dir: None };
     assert_eq!(initial_git_memory(&place).await, Ok(None));
     assert_eq!(describe_repository(&env, &place, 0).await, Ok(None));
     // 저장소가 아닌 폴더도 같다
-    let place = RepoPlace { root: root.to_str().unwrap().to_owned(), git_bin: "git".to_owned() };
+    let place = RepoPlace { root: root.to_str().unwrap().to_owned(), git_bin: "git".to_owned(), git_dir: None };
     assert_eq!(describe_repository(&env, &place, 0).await, Ok(None));
     assert_eq!(initial_git_memory(&place).await, Ok(None));
 }
@@ -345,7 +345,7 @@ async fn git은_읽는_명령만_부른다() {
     let wrapper = root.join("git-wrapper");
     common::write_executable(&wrapper, &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec git \"$@\"\n", log.display()));
     let env = Env::from_pairs([("JANGSEUNG_AUTH", "proxy"), ("JANGSEUNG_AUTH_PROXY_SECRET", "P".repeat(32).as_str()), ("HOME", home.to_str().unwrap())]);
-    let place = RepoPlace { root: prepared.work_dir.clone(), git_bin: wrapper.to_str().unwrap().to_owned() };
+    let place = RepoPlace { root: prepared.work_dir.clone(), git_bin: wrapper.to_str().unwrap().to_owned(), git_dir: None };
     describe_repository(&env, &place, 0).await.unwrap();
     initial_git_memory(&place).await.unwrap();
     let calls = std::fs::read_to_string(&log).unwrap();
@@ -379,7 +379,7 @@ async fn 분리된_head는_git_기억이_없다() {
     })
     .await
     .unwrap();
-    let place = RepoPlace { root: prepared.work_dir.clone(), git_bin: "git".to_owned() };
+    let place = RepoPlace { root: prepared.work_dir.clone(), git_bin: "git".to_owned(), git_dir: None };
     assert!(initial_git_memory(&place).await.unwrap().is_some());
     common::workdir_shape::git(Path::new(&prepared.work_dir), &["checkout", "-q", "--detach"]).unwrap();
     assert_eq!(initial_git_memory(&place).await, Ok(None));
@@ -416,6 +416,7 @@ async fn 스냅샷과_저장_파일_본문이_진짜_ts와_같다() {
             project_id: text(fixed, "projectId"),
             project: &project,
             work_dir: text(fixed, "workDir"),
+            state_dir: None,
             mode: text(case, "mode"),
             backend: text(case, "backend"),
             model: &model,
@@ -471,7 +472,7 @@ async fn 스냅샷_조립은_좁은_대상만_받고_모르면_모른다() {
     let make = |mode: &'static str, backend: &'static str, project: &JsValue| {
         new_session_snapshot(
             &env,
-            &SnapshotInput { id: "abc12345", project_id: "demo", project, work_dir: "/w", mode, backend, model: &model, token_limit: None, owner: "local", off_services: &[], first_checkpoint: first, repository: None },
+            &SnapshotInput { id: "abc12345", project_id: "demo", project, work_dir: "/w", state_dir: None, mode, backend, model: &model, token_limit: None, owner: "local", off_services: &[], first_checkpoint: first, repository: None },
         )
     };
     assert!(make("claude-code", "claude-code", &project).is_ok());

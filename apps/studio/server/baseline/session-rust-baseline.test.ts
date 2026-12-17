@@ -25,7 +25,12 @@ const EXCLUDED: Record<string, Exclusion> = {
   // 사진이 갈리는 것(`kind: 'diff'`)은 지금 없다. 파일 감시(`files_changed`·`fileRevision`) 차이로 빠져 있던 18개는 파일 감시를 옮겨(ADR-346) 모두 돌린다
 
   // ── 엔진에 아직 없어 돌 수 없는 것 ──
-  'terminal-local-workspace-platform-failure': { kind: 'missing', reason: '로컬 방식(workspace: local) 세션 만들기가 501이다', piece: '로컬 방식 만들기' },
+  // 내 폴더 방식 만들기는 옮겼다(ADR-351, `create-success-local` 사진). 이 시나리오는 그 세션에서 터미널을 열고 실행해야 한다
+  'terminal-local-workspace-platform-failure': {
+    kind: 'missing',
+    reason: '내 폴더 방식(workspace: local) 세션의 터미널 열기·샌드박스 켜기가 501이다(saveLocalEdits·keepAgentChanges·플랫폼 실패 되돌리기·relayChanges를 옮기지 않았다)',
+    piece: '내 폴더 방식 터미널 실행',
+  },
   'fleet-terminal-two-candidates': { kind: 'missing', reason: 'Fleet 만들기가 없어 501이다(agentScenarios)', piece: 'Fleet' },
   'task-plan-terminal-two-lanes': { kind: 'missing', reason: '작업 분해 만들기가 없어 501이다(agentScenarios)', piece: '작업 분해' },
 };

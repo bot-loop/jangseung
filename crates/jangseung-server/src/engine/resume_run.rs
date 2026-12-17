@@ -384,7 +384,7 @@ async fn apply(app: &Arc<EngineApp>, shared: &Shared, id: &str, checked: Checked
         Ok(backup) => backup,
         Err(reason) => return not_implemented(&format!("보관본을 읽지 못했습니다: {reason}")),
     };
-    let place = RepoPlace { root: work_dir.clone(), git_bin };
+    let place = RepoPlace { root: work_dir.clone(), git_bin, git_dir: None };
     // 기억한 Git(이슈 #699): 기억이 없거나 이어서 시작하며 HEAD를 움직였으면(문서 체크포인트) 지금 값을 다시 읽는다
     let git = match old.git_memory() {
         Some(memory) if docs.is_none() => Some(memory),

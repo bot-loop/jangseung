@@ -7,7 +7,8 @@ import { normalizer } from './normalize';
 
 /**
  * 세션 만들기의 **성공 길**(ADR-263, #1541)을 Node 서버(앞단 + Node)와 Rust 엔진(`--engine rust`, Node 없음)에 같은 요청으로 보내 응답·저장 파일·docker 호출·설정 파일의 글자를 기준 사진으로 고정한다.
- * 거절하는 갈래의 사진(`create-scenarios.ts`)은 세션을 하나도 만들지 않지만 이 사진은 세션을 만든다. 만드는 대상은 **좁은 대상**(작업 복사본 방식 + 기본 계정 + claude-code, 라우트는 늘 지연 기동)뿐이다.
+ * 거절하는 갈래의 사진(`create-scenarios.ts`)은 세션을 하나도 만들지 않지만 이 사진은 세션을 만든다. 만드는 대상은 **좁은 대상**(작업 복사본·내 폴더 방식 + 기본 계정 + claude-code, 라우트는 늘 지연 기동)뿐이다.
+ * 내 폴더 방식(ADR-351)의 세션은 체크포인트 저장소가 세션 폴더의 `.git`이고 작업 트리가 사용자 폴더(프로젝트 폴더)라, 그렇게 읽는다. 지운 세션은 디스크를 읽지 않는다.
  *
  * 사진에는 다음이 든다.
  * - `http`: 만들기 응답(201의 스냅샷)·목록·상세·실패 응답. `events.streams`: 이벤트 되감기.
@@ -54,14 +55,19 @@ export async function setClaudeLoggedIn(world: World, loggedIn: boolean): Promis
 export class SuccessDriver extends CreateDriver {
   /** 만든 세션들: 별명(사진에 남는 이름) → id */
   readonly sessions = new Map<string, string>();
+  /** 내 폴더 방식으로 만든 세션의 별명(`workspace: 'local'`) */
+  readonly locals = new Set<string>();
+  /** 지운 세션의 별명(디스크를 읽지 않는다) */
+  readonly deleted = new Set<string>();
 
   /** 만들기를 보내고 201이면 세션 id를 별명으로 기억한다 */
   async create(step: string, alias: string, body: Record<string, unknown>): Promise<string | undefined> {
     await this.post(step, { projectId: this.world.projectId, ...body });
     const last = this.exchanges.at(-1)!;
     if (last.status !== 201) return undefined;
-    const id = (last.body as { id: string }).id;
+    const { id, workspace } = last.body as { id: string; workspace?: string };
     this.sessions.set(alias, id);
+    if (workspace === 'local') this.locals.add(alias);
     return id;
   }
 
@@ -129,10 +135,13 @@ export async function runCreateSuccessScenario(scenario: CreateSuccessScenario, 
     const n = normalizer(world, '\u0000none', aliases);
     const disks: Record<string, unknown> = {};
     for (const [alias, id] of driver.sessions) {
-      const workDir = path.join(world.sessionsDir, `${world.projectId}-${id}`);
-      const disk = await readDisk({ workDir });
+      if (driver.deleted.has(alias)) continue;
+      const home = path.join(world.sessionsDir, `${world.projectId}-${id}`);
+      // 내 폴더 방식: 작업 트리는 사용자 폴더, 체크포인트 저장소는 세션 폴더의 .git. 남은 파일은 세션 폴더(.git 밖)에서 센다(없어야 한다)
+      const local = driver.locals.has(alias);
+      const disk = await readDisk(local ? { workDir: world.projectRoot, stateDir: home } : { workDir: home });
       n.learnShas([...disk.commits.map((commit) => commit.sha), ...disk.refs.map((ref) => ref.sha)]);
-      const files = (await readdir(workDir, { recursive: true }).catch(() => [] as string[])).filter((file) => !file.split(path.sep).includes('.git')).sort();
+      const files = (await readdir(home, { recursive: true }).catch(() => [] as string[])).filter((file) => !file.split(path.sep).includes('.git')).sort();
       disks[`<${alias}>`] = { commits: disk.commits, refs: disk.refs, status: disk.status, files, sessionJson: disk.sessionJson };
     }
     const claudeConfig = await readText(path.join(world.home, '.claude.json'));
@@ -224,6 +233,37 @@ export const createSuccessScenarios: CreateSuccessScenario[] = [
       driver.observe('설정 파일은 그대로', 'claude.json', await readText(path.join(world.home, '.claude.json')));
       if (id) await driver.get('상세', `/api/sessions/${id}`);
       await driver.observeWorld('만든 뒤 세계');
+    },
+  },
+  {
+    name: 'create-success-local',
+    covers:
+      '내 폴더 방식(workspace: local)의 만들기 201(ADR-351): 작업 복사본 없이 사용자 폴더가 작업 폴더이고 체크포인트 저장소·저장 파일은 세션 폴더에 둔다. 폴더 신뢰를 적지 않고 사용자 저장소를 건드리지 않는다. 같은 폴더의 두 번째 내 폴더 세션은 409, 멈춘 뒤에는 다시 만들고, 지우기는 세션 폴더만 지운다',
+    run: async (driver) => {
+      const { world } = driver;
+      const userStatus = () => git(world.projectRoot, ['status', '--porcelain', '--untracked-files=all']);
+      await writeClaudeConfig(world, trustOf(world.projectRoot));
+      const first = await driver.create('내 폴더 방식 만들기', 'mine', { workspace: 'local' });
+      if (!first) throw new Error('내 폴더 방식 세션을 만들지 못했습니다');
+      // 내 폴더 방식의 첫 체크포인트는 만들 때 새로 남기는 커밋이라(작업 복사본은 프로젝트의 커밋을 복제한다) sha가 커밋 시각(초)에 달린다.
+      // 같은 폴더로 다시 만든 세션과 같은 초에 남기면 두 sha가 같아지고 다른 초면 달라져, 사진의 sha 번호가 기계 속도에 달린다(트러블슈팅 1022).
+      // 다시 만들기 전에 다음 초까지 기다려 두 커밋의 시각이 늘 다르게 한다
+      const firstSecond = Math.floor(Date.now() / 1000);
+      driver.observe('폴더 신뢰를 적지 않는다', 'claude.json', await readText(path.join(world.home, '.claude.json')));
+      driver.observe('사용자 저장소는 그대로', 'user-git-status', await userStatus());
+      await driver.create('같은 폴더의 두 번째 내 폴더 세션', 'busy', { workspace: 'local' });
+      await driver.get('상세', `/api/sessions/${first}`);
+      await driver.get('목록', '/api/sessions');
+      await driver.stream('이벤트 되감기', `/api/sessions/${first}/events`);
+      await driver.request('멈추기', 'DELETE', `/api/sessions/${first}`);
+      while (Math.floor(Date.now() / 1000) <= firstSecond) await new Promise((resolve) => setTimeout(resolve, 20));
+      const again = await driver.create('멈춘 뒤 같은 폴더로 다시 만들기', 'again', { workspace: 'local' });
+      if (!again) throw new Error('멈춘 뒤 내 폴더 방식 세션을 다시 만들지 못했습니다');
+      await driver.request('멈춘 세션 지우기', 'POST', `/api/sessions/${first}/delete`);
+      driver.deleted.add('mine');
+      driver.observe('지운 뒤 사용자 저장소', 'user-git-status', await userStatus());
+      await driver.get('목록: 다시 만든 하나', '/api/sessions');
+      await driver.observeWorld('끝난 뒤 세계');
     },
   },
   {

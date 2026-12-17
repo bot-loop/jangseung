@@ -228,7 +228,8 @@ async fn 좁은_대상이_아닌_요청은_501이고_디스크와_docker와_clau
     let engine = start_with(&world, &[("JANGSEUNG_BACKENDS", "codex,commandcode,opencode"), ("JANGSEUNG_EXPERIMENTAL", "1")], None).await;
     let before = world.tree();
     let cases: [(&str, &str, &str); 9] = [
-        ("내 폴더 방식(인증을 끈 개인 PC)", r#"{"projectId":"demo","workspace":"local"}"#, "세션을 만드는 단계"),
+        // 내 폴더 방식의 일반 만들기는 옮겼다(ADR-351, `engine_create_local.rs`). 계정을 고른 내 폴더 방식은 여전히 좁은 대상이 아니다
+        ("내 폴더 방식 + 기본 계정 고름(인증을 끈 개인 PC)", r#"{"projectId":"demo","workspace":"local","accountId":"claude-code"}"#, "세션을 만드는 단계"),
         ("백엔드·모델 지정(claude-code가 아닌 AI)", r#"{"projectId":"demo","backend":"codex","model":"gpt","workspace":"copy"}"#, "세션을 만드는 단계"),
         ("기본 계정을 고르면 좁은 대상이 아니다", r#"{"projectId":"demo","accountId":"claude-code"}"#, "세션을 만드는 단계"),
         ("Command Code는 모델 목록을 읽어야 해서(CLI 실행) 판정하지 않는다", r#"{"projectId":"no-such","backend":"commandcode"}"#, "모델 목록"),
@@ -259,7 +260,7 @@ async fn 만들지_않는_요청은_터미널_요청도_복구를_하지_않는�
     let world = World::new();
     let engine = start(&world).await;
     for _ in 0..3 {
-        assert_eq!(post(&engine, r#"{"projectId":"demo","workspace":"local"}"#).await.status(), 501);
+        assert_eq!(post(&engine, r#"{"projectId":"demo","workspace":"local","accountId":"claude-code"}"#).await.status(), 501);
         assert_eq!(post(&engine, r#"{"projectId":"no-such"}"#).await.status(), 404);
         assert_eq!(post(&engine, r#"{"projectId":"demo","terminal":true}"#).await.status(), 400);
         assert_eq!(post(&engine, r#"{"projectId":"demo","route":"direct","backend":"claude-code","request":"x","terminal":true}"#).await.status(), 501);

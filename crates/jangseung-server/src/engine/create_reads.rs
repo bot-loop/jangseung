@@ -254,10 +254,13 @@ pub struct RepoPlace {
     pub root: String,
     /// git 실행 파일(Node: `PATH`의 `git`). 시험이 바꿔 끼운다
     pub git_bin: String,
+    /// 내 폴더 방식의 체크포인트 저장소(`<세션 폴더>/.git`, Node의 `CheckpointStore`의 `gitDir`). 작업 복사본 방식은 없다(작업 폴더의 `.git`).
+    /// 없으면 내 폴더 방식의 작업 폴더(사용자 폴더)에서 **사용자의** `.git`을 읽게 되므로, 내 폴더 방식은 반드시 준다
+    pub git_dir: Option<String>,
 }
 
 fn open_repo(place: &RepoPlace) -> Repo {
-    Repo { root: place.root.clone(), git_bin: place.git_bin.clone(), git_dir: None, start: None, subdir: None, hook: None, author_email: None, author_name: None, has_excluded_files: false }
+    Repo { root: place.root.clone(), git_bin: place.git_bin.clone(), git_dir: place.git_dir.clone(), start: None, subdir: None, hook: None, author_email: None, author_name: None, has_excluded_files: false }
 }
 
 /// `decodeURIComponent`: `%XX`가 짝이 맞고 풀린 바이트가 올바른 UTF-8이어야 한다. 아니면 JS는 `URIError`를 던진다
@@ -431,13 +434,15 @@ pub async fn initial_git_memory(place: &RepoPlace) -> Result<Option<GitMemory>, 
 
 // ───────────────────────── 스냅샷 조립과 저장 파일 본문 ─────────────────────────
 
-/// 새 세션의 스냅샷을 채우는 입력. **좁은 대상만** 옮겼다: 작업 복사본 방식, 지연 기동(`idle`), 기본 계정, claude-code, 데모 아님
+/// 새 세션의 스냅샷을 채우는 입력. **좁은 대상만** 옮겼다: 작업 복사본·내 폴더 방식, 지연 기동(`idle`), 기본 계정, claude-code, 데모 아님
 pub struct SnapshotInput<'a> {
     pub id: &'a str,
     pub project_id: &'a str,
-    /// 작업 복사본에서 읽은 `load_project`의 값
+    /// 작업 폴더에서 읽은 `load_project`의 값
     pub project: &'a JsValue,
     pub work_dir: &'a str,
+    /// 내 폴더 방식이면 세션 상태 폴더(`stateDir`, 세션 폴더). 있으면 `workspace`가 `local`이고 `stateDir`를 싣는다. 작업 복사본 방식은 없다
+    pub state_dir: Option<&'a str>,
     /// 서버 모드(`JANGSEUNG_MODE`)
     pub mode: &'a str,
     /// 이 세션이 쓰는 백엔드(`claude-code`만)
@@ -584,6 +589,9 @@ pub fn new_session_snapshot(env: &Env, input: &SnapshotInput<'_>) -> Result<JsVa
     for (text, what) in [(input.id, "세션 id"), (input.project_id, "프로젝트 id"), (input.work_dir, "작업 폴더"), (input.owner, "소유자")] {
         check_text(text, what)?;
     }
+    if let Some(state_dir) = input.state_dir {
+        check_text(state_dir, "세션 상태 폴더")?;
+    }
     for text in [&input.model.model_id, &input.model.effort].into_iter().flatten() {
         check_text(text, "모델·노력 기본값")?;
     }
@@ -595,7 +603,9 @@ pub fn new_session_snapshot(env: &Env, input: &SnapshotInput<'_>) -> Result<JsVa
         ("projectId", Some(JsValue::str(input.project_id))),
         ("projectName", Some(JsValue::str(project_name))),
         ("workDir", Some(JsValue::str(input.work_dir))),
-        ("workspace", Some(JsValue::str("copy"))),
+        // `workspace`, `stateDir`(내 폴더 방식만, 없으면 키가 빠진다)의 순서는 Node의 객체와 같다
+        ("workspace", Some(JsValue::str(if input.state_dir.is_some() { "local" } else { "copy" }))),
+        ("stateDir", input.state_dir.map(JsValue::str)),
         // 지연 기동 세션은 샌드박스가 꺼진 채 idle로 시작한다
         ("status", Some(JsValue::str("idle"))),
         ("mode", Some(JsValue::str(input.mode))),
