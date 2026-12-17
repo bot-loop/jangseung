@@ -437,6 +437,92 @@ async fn 바뀐_문서는_체크포인트로_지키고_나머지는_보관본을
     stop(&engine, &session.id).await;
 }
 
+// ── 세션 중에 선언한 시크릿(#1862): 이 엔진은 시크릿 값을 쥐지 않아 찾을 수 없다. 그 시점에 선언이 있거나 읽지 못하면 문서를 체크포인트로 남기지 않는다 ──
+
+/// 지어낸 시크릿 값(8자 이상)
+const FAKE_SECRET: &str = "pk_test_fake_1862_qwerty";
+
+fn studio_yaml_with_secret() -> String {
+    format!("{STUDIO_YAML}secrets:\n  PAYMENT_KEY:\n    services: [app]\n")
+}
+
+/// 작업 복사본 저장소의 모든 커밋(모든 ref와 reflog)의 내용
+fn every_committed_text(world: &World, work: &std::path::Path) -> String {
+    git(world, work, &["log", "--all", "--reflog", "-p", "--no-color"])
+}
+
+/// 문서를 체크포인트로 남기지 않고 보관본으로만 남겼는지 본다: 문서 체크포인트 없음·값이 어느 커밋에도 없음·HEAD 그대로·문서는 보관본에 있음·알림
+async fn assert_docs_kept_out(world: &World, engine: &Engine, session: &Session, tap: &EventTap, done: &Reverted, first: &str) {
+    let work = world.work_dir(&session.id);
+    assert!(done.kept_docs.is_empty(), "문서 체크포인트를 남기면 안 됩니다: {:?}", done.kept_docs);
+    assert!(done.files.contains(&"docs/a.md".to_owned()), "문서는 보관본을 남기고 버렸다: {:?}", done.files);
+    assert_eq!(head_sha(world, &session.id), first, "HEAD는 그대로다");
+    assert!(!every_committed_text(world, &work).contains(FAKE_SECRET), "시크릿 값이 커밋에 들어갔다");
+    assert_eq!(backup_dirs(world, &session.id).len(), 1, "보관본");
+    assert!(!work.join("docs/a.md").exists());
+    wait_until("시크릿 알림", || tap.notices().iter().any(|text| text.contains("시크릿") && text.contains("보관본"))).await;
+    assert!(tap.notices().iter().all(|text| !text.contains(FAKE_SECRET)));
+    assert!(!tap.frames().iter().any(|frame| frame["type"] == "docs_checkpoint"));
+    let _ = engine;
+}
+
+#[tokio::test]
+async fn 세션_중에_작업_복사본이_시크릿을_선언하면_바뀐_문서를_체크포인트로_남기지_않고_보관본으로만_남긴다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let work = world.work_dir(&session.id);
+    let first = head_sha(&world, &session.id);
+    write(&work.join("studio.yaml"), &studio_yaml_with_secret());
+    write(&work.join("docs/a.md"), &format!("결제 키: {FAKE_SECRET}\n"));
+    let tap = EventTap::open(&engine, &session.id).await;
+
+    let done = revert(&engine, &session, RevertOptions::default()).await.expect("되돌리기");
+
+    assert_docs_kept_out(&world, &engine, &session, &tap, &done, &first).await;
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 마지막_체크포인트가_시크릿을_선언하면_작업_복사본에서_지워도_바뀐_문서를_체크포인트로_남기지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let work = world.work_dir(&session.id);
+    // 게이트를 지난 저장이 시크릿 선언을 체크포인트에 남긴 것처럼: 선언을 커밋하고 기억을 그 커밋으로 옮긴다
+    write(&work.join("studio.yaml"), &studio_yaml_with_secret());
+    let declared = commit_all(&world, &work, "시크릿 선언");
+    let (boot, shared) = engine.app.live_session(&session.id).unwrap();
+    boot.remember_git(&shared, &session.id, Some(&declared), Some("main"), Some(&declared));
+    // 작업 복사본에서만 선언을 지운다
+    write(&work.join("studio.yaml"), STUDIO_YAML);
+    write(&work.join("docs/a.md"), &format!("결제 키: {FAKE_SECRET}\n"));
+    let tap = EventTap::open(&engine, &session.id).await;
+
+    let done = revert(&engine, &session, RevertOptions::default()).await.expect("되돌리기");
+
+    assert_docs_kept_out(&world, &engine, &session, &tap, &done, &declared).await;
+    stop(&engine, &session.id).await;
+}
+
+#[tokio::test]
+async fn 작업_복사본의_studio_yaml이_밖을_가리키는_링크면_모르는_것으로_보고_바뀐_문서를_체크포인트로_남기지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let work = world.work_dir(&session.id);
+    let first = head_sha(&world, &session.id);
+    let outside = world.root.join("outside-studio.yaml");
+    std::fs::write(&outside, STUDIO_YAML).unwrap();
+    std::fs::remove_file(work.join("studio.yaml")).unwrap();
+    std::os::unix::fs::symlink(&outside, work.join("studio.yaml")).unwrap();
+    write(&work.join("docs/a.md"), &format!("결제 키: {FAKE_SECRET}\n"));
+    let tap = EventTap::open(&engine, &session.id).await;
+
+    let done = revert(&engine, &session, RevertOptions::default()).await.expect("되돌리기");
+
+    assert_docs_kept_out(&world, &engine, &session, &tap, &done, &first).await;
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), STUDIO_YAML, "링크 너머는 그대로다");
+    stop(&engine, &session.id).await;
+}
+
 #[tokio::test]
 async fn 읽기만_요청의_위반은_문서도_보관본으로만_남기고_체크포인트를_만들지_않는다() {
     let _serial = SERIAL.lock().await;
