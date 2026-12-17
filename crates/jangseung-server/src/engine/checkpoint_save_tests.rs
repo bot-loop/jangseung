@@ -26,6 +26,8 @@ struct Fake {
     reconciled: Mutex<Reconciled>,
     violation: Mutex<Option<String>>,
     ignored: Mutex<Result<Vec<String>, String>>,
+    /// 바뀐 파일 수 다시 읽기(`refresh`)도 기록에 남긴다(#1895). 끄면 기존 순서 시험이 그대로다
+    track_pending: bool,
 }
 
 impl Fake {
@@ -46,6 +48,7 @@ impl Fake {
             reconciled: Mutex::new(Reconciled { failed: false, summary: String::new() }),
             violation: Mutex::new(None),
             ignored: Mutex::new(Ok(Vec::new())),
+            track_pending: false,
         }
     }
 
@@ -73,6 +76,12 @@ impl SaveEffects for Fake {
         self.push("head_state");
         let result = self.head_state.lock().unwrap().clone();
         Box::pin(async move { result })
+    }
+    fn refresh_pending(&self) -> BoxFut<'_, ()> {
+        if self.track_pending {
+            self.push("refresh");
+        }
+        Box::pin(async {})
     }
     fn latest_checkpoint(&self) -> BoxFut<'_, Result<Option<Value>, String>> {
         self.push("list");
@@ -528,4 +537,42 @@ async fn 맞추다_기억을_정하지_못하거나_기록이_실패하면_모�
     let fake = Fake::new(Err(error(CommitFailure::Other(OtherFailure::Hook), None)));
     *fake.snapshot_head.lock().unwrap() = Err("읽지 못함".to_owned());
     assert_eq!(landed_checkpoint(&fake, "r", Some(SHA)).await.state, Landed::Unknown);
+}
+
+// ── desk 목록의 바뀐 파일 수(#1895) ──
+
+#[tokio::test]
+async fn 커밋이_오르면_기억하기_전에_바뀐_파일_수를_새로_읽는다() {
+    let mut fake = Fake::new(Ok(committed(false)));
+    fake.track_pending = true;
+    let result = save(&fake).await;
+    assert!(matches!(result, SaveResult::Passed(_)), "{result:?}");
+    assert_eq!(fake.log()[..4], ["commit", "refresh", "head_state", &format!("record:run-1:{SHA}")], "Node `rememberGit`의 첫 줄과 같은 자리: 체크포인트 이벤트보다 앞이다");
+}
+
+#[tokio::test]
+async fn 남길_변경이_없거나_커밋이_실패하면_바뀐_파일_수를_다시_읽지_않는다() {
+    let mut fake = Fake::new(Ok(CommitOutcome::NoChange { excluded_changed: vec![], refreshed: false, reload_project: false }));
+    fake.track_pending = true;
+    save(&fake).await;
+    assert!(!fake.log().iter().any(|entry| entry == "refresh"), "{:?}", fake.log());
+
+    let mut failed = Fake::new(Err(error(CommitFailure::Other(OtherFailure::Hook), None)));
+    failed.track_pending = true;
+    save(&failed).await;
+    assert!(!failed.log().iter().any(|entry| entry == "refresh"), "{:?}", failed.log());
+}
+
+#[tokio::test]
+async fn 남은_체크포인트를_목록에_맞출_때만_바뀐_파일_수를_새로_읽는다() {
+    let mut fake = Fake::new(Err(error(CommitFailure::Other(OtherFailure::Hook), None)));
+    fake.track_pending = true;
+    assert_eq!(landed_checkpoint(&fake, "run-9", Some(SHA)).await.state, Landed::Yes);
+    assert_eq!(fake.log()[..3], ["list", "refresh", "head_state"]);
+
+    let mut listed = Fake::new(Err(error(CommitFailure::Other(OtherFailure::Hook), None)));
+    listed.track_pending = true;
+    *listed.snapshot_head.lock().unwrap() = Ok(Some(SHA.to_owned()));
+    assert_eq!(landed_checkpoint(&listed, "r", Some(SHA)).await.state, Landed::Yes);
+    assert_eq!(listed.log(), ["list"], "목록이 이미 맞으면 기준이 바뀌지 않았다");
 }
