@@ -335,6 +335,45 @@ describe('CLI가 시작 창에서 멈춘 세션(#966)', () => {
   });
 });
 
+describe('시작 창에서 CLI가 끝나 셸이 앞에 남은 세션(#1873)', () => {
+  const pending = { cliAlive: false, startPendingSince: NOW - 10_000 };
+
+  it('앞 프로세스가 셸이면 시작 창이 아니라 CLI가 떠 있지 않다고만 알린다(쓰다 만 글은 그대로)', () => {
+    expect(terminalStatusOf({ ...pending, foreground: () => 'shell' }, snapshot(), NOW)).toEqual({ cli: 'down' });
+    expect(terminalStatusOf({ ...pending, draft: '쓰던 글', foreground: () => 'shell' }, snapshot(), NOW)).toEqual({ cli: 'down', draft: '쓰던 글' });
+  });
+
+  it('앞이 우리 CLI·다른 프로그램·모름이거나 판정이 던지면 시작 창 알림을 그대로 둔다(모를 때 끝났다고 단정하지 않는다)', () => {
+    for (const foreground of [() => 'cli' as const, () => 'other' as const, () => 'unknown' as const]) {
+      expect(terminalStatusOf({ ...pending, foreground }, snapshot(), NOW), foreground()).toMatchObject({ cli: 'down', waiting: 'input' });
+    }
+    const throwing = () => {
+      throw new Error('읽지 못함');
+    };
+    expect(terminalStatusOf({ ...pending, foreground: throwing }, snapshot(), NOW)).toMatchObject({ cli: 'down', waiting: 'input' });
+    expect(terminalStatusOf(pending, snapshot(), NOW)).toMatchObject({ cli: 'down', waiting: 'input' });
+  });
+
+  it('시작 창이 아니면 앞 프로세스를 읽지 않는다(목록 응답마다 세션 수만큼 읽지 않는다)', () => {
+    let asked = 0;
+    const foreground = () => {
+      asked += 1;
+      return 'shell' as const;
+    };
+    terminalStatusOf({ cliAlive: true, foreground }, snapshot(), NOW);
+    terminalStatusOf({ cliAlive: false, foreground }, snapshot(), NOW);
+    terminalStatusOf({ cliAlive: false, startPendingSince: NOW - 2_000, foreground }, snapshot(), NOW);
+    expect(asked).toBe(0);
+    terminalStatusOf({ ...pending, foreground }, snapshot(), NOW);
+    expect(asked).toBe(1);
+  });
+
+  it('카드 항목에도 실린다', () => {
+    const { items } = overview({ sessions: [source({ snapshot: snapshot({ status: 'idle' }), terminal: { ...pending, foreground: () => 'shell' } })] });
+    expect(items[0]!.terminal).toEqual({ cli: 'down' });
+  });
+});
+
 describe('상태 줄 사용량(usage)', () => {
   it('세션의 활동 보기에 있는 사용량을 항목에 그대로 싣고, 없으면 키를 만들지 않는다', () => {
     const usage = { fiveHour: { usedPct: 30, resetsAt: '2026-11-27T05:00:00.000Z' }, cacheHitRatio: 0.9, effort: 'high' };

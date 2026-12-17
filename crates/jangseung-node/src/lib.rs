@@ -693,6 +693,12 @@ impl HostPty {
     pub fn kill(&self) -> Result<()> {
         self.inner.kill().map_err(|error| Error::from_reason(error.to_string()))
     }
+
+    /// 앞(전경) 프로세스 그룹 번호(`tcgetpgrp`, #1873). 키 입력은 이 그룹이 받는다. 읽지 못하면 null(모름)
+    #[napi]
+    pub fn foreground_pgid(&self) -> Option<i32> {
+        self.inner.foreground_process_group()
+    }
 }
 
 // === 양방향 exec 세션(ADR-193, 2c-4b): docker exec -i 터미널 ===

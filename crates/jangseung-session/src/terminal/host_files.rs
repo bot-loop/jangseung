@@ -197,6 +197,14 @@ fn host_shell_launch(gateway_dir: Option<&str>, env: &[(String, String)], kind: 
     ShellLaunch { file: "/bin/sh".to_owned(), args: vec!["-c".to_owned(), host_fallback_command(dir, kind)], env: Vec::new() }
 }
 
+/// 이 관문 폴더·환경으로 띄우는 셸이 시작 파일에서 띄운 CLI에 자기 작업 그룹을 주는가(#1873, Node `HostAgentTerminal.shellJobControl`).
+/// zsh(`.zlogin`)만 참이다(2026-12-17 잼). bash(`--rcfile`)는 시작 파일을 도는 동안 작업 제어가 없어 CLI가 셸 그룹에서 돌고,
+/// fish 등은 `/bin/sh -c`로 감싸개를 띄운다. 띄우기와 같은 결정(`host_shell_launch`)을 쓴다
+pub fn host_shell_job_control(gateway_dir: Option<&str>, env: &[(String, String)]) -> bool {
+    let launch = host_shell_launch(gateway_dir, env, CliKind::Claude);
+    Path::new(&launch.file).file_name().and_then(|name| name.to_str()) == Some("zsh")
+}
+
 /// 자바스크립트 객체 펼치기(`{...a, ...b}`)처럼 합친다: 이미 있는 이름은 자리를 지키고 값만 바꾼다
 fn merge_env(into: &mut Vec<(String, String)>, more: &[(String, String)]) {
     for (key, value) in more {

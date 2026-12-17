@@ -273,12 +273,40 @@ export async function keys(ctx: Ctx, ref: string, names: readonly string[]): Pro
   }
   if (bytes.length === 0) throw new CtlError('보낼 키가 없습니다', EXIT.usage);
   const item = await findSession(ctx, ref);
+  // CLI가 떠 있지 않은 터미널(no-cli)은 원래 거절한다. 상태가 시작 창을 알린 때에만 스튜디오에 물어 보낸다(#1873)
+  if (typeBlock(item, 'keys') === 'no-cli' && startScreenShown(item)) return startScreenKeys(ctx, item, names, bytes);
   assertTypable(item, 'keys');
   for (let at = 0; at < bytes.length; at++) {
     if (at > 0) await sleep(ctx.timing.keyGapMs);
     await ctx.client.input(item.id, bytes[at]!);
   }
   if (ctx.json) emitJson(ctx, { ok: true, session: item.id, keys: names });
+  return EXIT.ok;
+}
+
+/**
+ * 상태가 "CLI 시작 창(폴더 신뢰 등)에서 입력을 기다린다"고 알린 세션인가(#1873). 스튜디오(두 엔진)는 CLI가 떠 있지 않을 때 시작 창 판정이 참일 때만
+ * terminal.waiting을 싣는다(waiting: input, cli: down). 이것은 스튜디오에 물어볼지만 정한다 — **막는 쪽도 여는 쪽도 아니다**.
+ * 보내도 되는지는 스튜디오가 키마다 확인한다(같은 시작 창 판정 + 앞 프로세스가 우리 CLI인지 + 키 묶음). 모르면 스튜디오가 거절한다
+ */
+export function startScreenShown(item: DeskItem): boolean {
+  return item.terminal?.cli === 'down' && item.terminal.waiting === 'input';
+}
+
+/** 시작 창 키를 스튜디오의 시작 창 길로 보낸다. 거절되면 그 까닭을 그대로 알린다(보통 터미널 입력으로 돌아가지 않는다) */
+async function startScreenKeys(ctx: Ctx, item: DeskItem, names: readonly string[], bytes: readonly string[]): Promise<number> {
+  try {
+    await ctx.client.startKeys(item.id, bytes);
+  } catch (error) {
+    if (!(error instanceof StudioRequestError)) throw error;
+    if (error.status === 404 || error.status === 501) {
+      throw new CtlError('이 스튜디오는 CLI 시작 창에 키를 보내는 길이 없습니다. 그 칸에서 직접 답하세요', EXIT.failed);
+    }
+    if (error.status === 400) throw new CtlError(`CLI 시작 창에 키를 보내지 않았습니다: ${clean(error.message)}`, EXIT.usage);
+    if (error.status === 409) throw new CtlError(`CLI 시작 창에 키를 보내지 않았습니다: ${clean(error.message)}`, EXIT.failed);
+    throw error;
+  }
+  if (ctx.json) emitJson(ctx, { ok: true, session: item.id, keys: names, startScreen: true });
   return EXIT.ok;
 }
 

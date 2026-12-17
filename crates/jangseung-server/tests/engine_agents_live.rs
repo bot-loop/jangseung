@@ -10,7 +10,7 @@ use jangseung_guard::js_json;
 use jangseung_server::auth::Env;
 use jangseung_server::engine::sandbox_boot::{BootOptions, ReadinessOverride};
 use jangseung_server::engine::serve::EngineApp;
-use jangseung_server::engine::terminal_core::{BoxFut, OpenOptions, PtyHandle, SizeRequest, TerminalBackend, TerminalTarget};
+use jangseung_server::engine::terminal_core::{BoxFut, Foreground, OpenOptions, PtyHandle, SizeRequest, TerminalBackend, TerminalTarget};
 use jangseung_server::engine::terminal_gateway::GatewayHandlers;
 use common::{raw_request, RawResponse};
 use serde_json::Value;
@@ -222,6 +222,32 @@ async fn open_fake(engine: &Engine, id: &str) {
     engine.app.terminals().open(id, target, SizeRequest { cols: Some(80.0), rows: Some(24.0) }, Arc::new(FakeBackend), None).await.unwrap();
 }
 
+/// 첫 요청을 받는 가짜 백엔드. 앞 프로세스를 정한 값으로 답한다(#1873)
+struct StartBackend(Foreground);
+
+impl TerminalBackend for StartBackend {
+    fn prepare<'a>(&'a self, target: &'a TerminalTarget, gateway: Option<&'a str>) -> BoxFut<'a, Result<String, String>> {
+        FakeBackend.prepare(target, gateway)
+    }
+    fn open<'a>(&'a self, place: &'a str, options: OpenOptions) -> BoxFut<'a, Result<Arc<dyn PtyHandle>, String>> {
+        FakeBackend.open(place, options)
+    }
+    fn remove<'a>(&'a self, sandbox_id: &'a str) -> BoxFut<'a, Result<(), String>> {
+        FakeBackend.remove(sandbox_id)
+    }
+    fn reachable<'a>(&'a self, place: &'a str) -> BoxFut<'a, bool> {
+        FakeBackend.reachable(place)
+    }
+    fn unreachable_message(&self) -> String {
+        FakeBackend.unreachable_message()
+    }
+    fn accepts_initial_prompt(&self) -> bool {
+        true
+    }
+    fn foreground(&self, _place: &str, _handle: &Arc<dyn PtyHandle>) -> Foreground {
+        self.0
+    }
+}
 
 fn agents_of(value: &Value) -> Vec<Value> {
     value["items"].as_array().unwrap().clone()
@@ -331,4 +357,26 @@ async fn 다른_사람이_만든_세션도_세션_목록과_같은_집합으로�
     assert_eq!(agent_ids, session_ids);
     assert_eq!(agent_ids, [id.as_str()]);
     stop(&engine, &id).await;
+}
+
+/// 목록의 터미널 상태가 코어의 앞 프로세스 판정을 쓴다(#1873, Node `terminalStatusOf`와 같다): 시작 창으로 보이는 세션에서 앞이 셸이면 CLI가 떠 있지 않다고만, 우리 CLI면 시작 창을 알린다
+#[tokio::test]
+async fn 시작_창에서_앞이_셸이면_목록은_시작_창이_아니라_cli가_떠_있지_않다고만_알린다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &[]).await;
+    let ended = make_session(&world, &engine).await;
+    let waiting = make_session(&world, &engine).await;
+    for (id, foreground) in [(&ended, Foreground::Shell), (&waiting, Foreground::Cli)] {
+        let target = Arc::new(TerminalTarget { sandbox_id: format!("sb-{id}"), root: "/work".to_owned(), ..Default::default() });
+        engine.app.terminals().open(id, target, SizeRequest { cols: Some(80.0), rows: Some(24.0) }, Arc::new(StartBackend(foreground)), Some("주문 화면 고쳐 줘".to_owned())).await.unwrap();
+    }
+    // 시작 창 판정은 첫 요청으로 연 뒤 8초(Node START_PENDING_MS)
+    tokio::time::sleep(Duration::from_millis(8_300)).await;
+    let items = agents_of(&json_of(&send(&engine, "GET", "/api/agents", None).await));
+    let terminal_of = |id: &str| items.iter().find(|item| item["id"] == id).unwrap_or_else(|| panic!("{id} 없음: {items:?}"))["terminal"].clone();
+    assert_eq!(terminal_of(&ended), serde_json::json!({"cli": "down"}));
+    assert_eq!(terminal_of(&waiting), serde_json::json!({"cli": "down", "waiting": "input", "message": "그 칸에서 폴더 신뢰 등 CLI 시작 창에 답하세요"}));
+    stop(&engine, &ended).await;
+    stop(&engine, &waiting).await;
 }

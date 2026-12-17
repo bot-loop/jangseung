@@ -19,6 +19,8 @@ export interface FakeSession {
   pending?: string;
   /** 받은 입력 전부 */
   inputs: string[];
+  /** 시작 창 길(`/terminal/start-keys`)로 받은 키 묶음(#1873). 받아들인 것만 */
+  startKeys: string[][];
   /** 받아들인 요청 */
   requests: string[];
   /** 터미널을 못 여는 까닭(권한 없음 등). 있으면 터미널 통로가 닫힘으로만 답한다 */
@@ -48,6 +50,11 @@ export interface FakeOptions {
   loginSetCookie?: string[];
   /** 이 주소로 보내는 302로 로그인과 다른 모든 요청에 답한다(리다이렉트 시험) */
   redirectTo?: string;
+  /**
+   * 시작 창 길(`POST /api/sessions/:id/terminal/start-keys`, #1873)의 답. 없으면 받아들인다(200). status를 주면 그 상태와 error로 거절하고 아무것도 받지 않는다
+   * (404·501은 그 길이 없는 옛 스튜디오·다른 엔진)
+   */
+  startKeysRefusal?: { status: number; error: string };
 }
 
 export class FakeStudio {
@@ -87,7 +94,7 @@ export class FakeStudio {
   addSession(partial: Partial<DeskItem> = {}, screen = ''): FakeSession {
     const id = partial.id ?? `s-${++this.#counter}`;
     const item: DeskItem = { kind: 'session', id, title: `세션 ${id}`, projectName: 'demo', state: 'idle', backend: 'claude-code', lastActivityAt: new Date().toISOString(), terminal: { cli: 'up', waiting: 'idle' }, gate: { state: 'none', checkpoints: 0 }, ...partial };
-    const session: FakeSession = { item, screen, inputs: [], requests: [] };
+    const session: FakeSession = { item, screen, inputs: [], startKeys: [], requests: [] };
     this.sessions.set(id, session);
     this.notify();
     return session;
@@ -243,6 +250,14 @@ export class FakeStudio {
       }
       if (sub === '' && req.method === 'GET') return json(200, { id: session.item.id, status: 'ready', running: false, checkpoints: [{ sha: 'abc1234def', shortSha: 'abc1234', message: '로그인 추가', createdAt: new Date().toISOString(), files: ['src/a.ts'], verify: 'full' }] });
       if (sub === '/changes') return json(200, { files: [{ file: 'src/b.ts', change: 'modified', added: 3, removed: 1 }], truncated: false });
+      if (sub === '/terminal/start-keys' && req.method === 'POST') {
+        const body = await this.#body(req);
+        const refusal = this.options.startKeysRefusal;
+        if (refusal) return json(refusal.status, { error: refusal.error });
+        const keys = Array.isArray(body.keys) ? body.keys.map(String) : [];
+        session.startKeys.push(keys);
+        return json(200, { ok: true, sent: keys.length });
+      }
       if (sub === '/terminal' && req.method === 'POST') {
         const body = await this.#body(req);
         if (this.options.auth && (body.action === 'input' || body.action === 'resize') && session.owner !== undefined && session.owner !== user) return json(403, { error: '다른 사람이 만든 세션에는 쓸 수 없습니다' });
