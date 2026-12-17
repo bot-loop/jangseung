@@ -24,7 +24,14 @@
 //! 3. **그 시점의 studio.yaml(작업 복사본·마지막 체크포인트)이 시크릿을 선언했거나 그 선언을 읽지 못하면 문서를 지키지 않는다**(#1862). 이 엔진은 시크릿 값을 쥐지 않아 문서에서 값을 찾을 수 없다.
 //!    Node는 그 시점의 선언으로 값을 찾아 찾으면 되돌리기를 실패로 끝낸다. 이 엔진은 찾을 수 없으니 매번 실패로 끝내는 대신 다른 점 2와 같이 보관본으로만 남기고 알림 한 줄을 낸다(커밋하지 않는 쪽은 같다).
 //! 4. 닫기에 쓰이지 않는 갈래를 옮기지 않았다: 풀기(`unwound`)는 되돌리기가 아니라 턴 끝·열기 앞 맞추기(`realign_git(allow_unwind:true)`, H6e-4)에서 쓴다, 컨테이너 방식의 다시 읽어 기억하기(`Reread`는 이 엔진에서 닿지 않으나 판정이 돌려주면 처리한다),
-//!    `keptAgentChanges`(내 폴더 방식은 거절된다), DB 복원(켜기 거름이 `databases` 선언을 거절한다).
+//!    DB 복원(켜기 거름이 `databases` 선언을 거절한다). 되돌리지 못했을 때의 `keepAgentChanges`는 닫기(`close_run`)가 한다(ADR-353).
+//! 5. **내 폴더 방식에서 사용자 폴더 자리가 만들 때의 폴더가 아니면(링크·파일·없는 경로로 바뀜) git을 부르지 않고 실패로 돌려준다**(ADR-353). Node는 바뀐 자리를 그대로 작업 트리로 읽어
+//!    링크 너머의 다른 폴더를 되돌리고 추적 안 된 파일을 지운다(보관본은 남긴다).
+//!
+//! # 내 폴더 방식(ADR-353)
+//! 작업 트리는 사용자 폴더, 저장소는 세션 폴더의 `.git`이다(`LiveBoot::repo`). git을 부르는 모든 입력은 저장소 자리(`gitDir`)를 싣는다(`call`이 `checkpoint_commit::call_input`을 쓴다).
+//! 버리기(`reset --hard`·`clean -fd`)가 지우는 범위는 Node와 같은 코드(`checkpoint_local`)다: 추적하는 파일은 마지막 체크포인트로, 체크포인트에 없는 추적 안 된 파일·폴더와 링크는 보관본을 남기고 지운다(링크는 링크 자체만).
+//! 무시된(.gitignore) 파일, 사용자 폴더 맨 위의 `.git`(git이 늘 건너뛴다)은 지우지 않는다.
 //!
 //! # 끊기면 무엇이 남나
 //! 단계마다 앞 단계의 결과를 되돌리지 않는다(Node와 같다). Future가 버려지거나 패닉하면 그 시점의 상태가 남는다: ① 문서 체크포인트를 만든 뒤·기억하기 전이면 HEAD가 기억과 달라 다음 실행 열기 앞의 맞추기가
@@ -385,7 +392,7 @@ pub struct EngineRevertEffects {
 }
 
 /// `commitPaths`의 `tempIndexId`: 같은 프로세스 안에서 겹치지 않는 이름이다(인덱스 파일 이름에 프로세스 번호가 따로 붙는다)
-fn temp_index_id() -> String {
+pub(super) fn temp_index_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     format!("revert-{}", NEXT.fetch_add(1, Ordering::SeqCst))
 }
@@ -448,20 +455,17 @@ impl EngineRevertEffects {
         repo
     }
 
-    /// `checkpoint_remote::run`의 입력 앞부분(저장소 정보)에 `extra`를 얹는다
+    /// `checkpoint_remote::run`의 입력 앞부분(저장소 정보)에 `extra`를 얹는다. 저장소 정보는 체크포인트 저장의 것과 같은 함수로 만든다(`checkpoint_commit::call_input`):
+    /// 내 폴더 방식의 저장소 자리(`gitDir`, 세션 폴더의 `.git`)가 빠지면 git이 사용자 폴더의 `.git`을 저장소로 읽어 **사용자 저장소를 되돌리고 추적 안 된 파일을 지운다**(ADR-353, 트러블슈팅 1050)
     pub(super) async fn call(&self, op: &str, extra: Value) -> Result<Value, String> {
         let repo = self.repo();
-        let mut input = json!({
-            "root": repo.root,
-            "gitBin": repo.git_bin,
-            "authorEmail": repo.author_email,
-            "authorName": repo.author_name,
-            "hasExcludedFiles": repo.has_excluded_files,
-        });
-        if let (Some(base), Some(more)) = (input.as_object_mut(), extra.as_object()) {
-            base.extend(more.clone());
-        }
+        let input = super::checkpoint_commit::call_input(&repo, extra);
         answer_value(op, &run(op, &input.to_string(), repo.hook.clone()).await)
+    }
+
+    /// 사용자 폴더를 git으로 건드리기 전에 그 자리가 만들 때의 폴더인지 본다(내 폴더 방식만, 작업 복사본 방식은 늘 통과). **막는 쪽**이다(`LiveBoot::local_folder_unchanged`)
+    fn guard(&self) -> Result<(), String> {
+        self.boot.local_folder_unchanged()
     }
 }
 
@@ -477,6 +481,7 @@ impl RevertEffects for EngineRevertEffects {
 
     fn head_state(&self) -> BoxFut<'_, Result<HeadState, String>> {
         Box::pin(async move {
+            self.guard()?;
             let state = self.repo().head_state_value().await.map_err(|fail| format!("작업 복사본의 HEAD·브랜치를 읽지 못했습니다: {}", fail_text(&fail)))?;
             let head = state.get("head").and_then(Value::as_str).ok_or_else(|| "작업 복사본의 HEAD를 읽지 못했습니다".to_owned())?.to_owned();
             Ok(HeadState { head, branch: state.get("branch").and_then(Value::as_str).map(str::to_owned) })
@@ -486,6 +491,7 @@ impl RevertEffects for EngineRevertEffects {
     fn restore_remembered_head(&self, remembered: &GitMemory) -> BoxFut<'_, Result<RestoreOutcome, String>> {
         let remembered = Remembered { branch: remembered.branch.clone(), last_checkpoint: remembered.last_checkpoint.clone(), origin_url: remembered.origin_url.clone() };
         Box::pin(async move {
+            self.guard()?;
             let mut repo = self.repo();
             let value = restore_remembered_head_with_sidecar(&mut repo, &remembered).await.map_err(|fail| fail_text(&fail))?;
             outcome_of(&value)
@@ -501,6 +507,7 @@ impl RevertEffects for EngineRevertEffects {
 
     fn uncommit_to<'a>(&'a self, sha: &'a str) -> BoxFut<'a, Result<u64, String>> {
         Box::pin(async move {
+            self.guard()?;
             let value = self.call("uncommitTo", json!({ "sha": sha })).await?;
             // 푼 커밋 수. 숫자가 아니거나 음수·소수면 알아보지 못한 답이다(풀었는지 모르니 Err로 닫는다)
             match value.as_f64() {
@@ -516,6 +523,7 @@ impl RevertEffects for EngineRevertEffects {
 
     fn pending_files(&self) -> BoxFut<'_, Result<Vec<String>, String>> {
         Box::pin(async move {
+            self.guard()?;
             let mut repo = self.repo();
             pending_files(&mut repo).await.map_err(|fail| fail_text(&fail))
         })
@@ -527,6 +535,7 @@ impl RevertEffects for EngineRevertEffects {
             // 이 엔진은 시크릿 값을 쥐지 않아 문서에서 값을 찾을 수 없다. 켜기 거름은 만들 때·다시 켤 때만 보므로 세션 중에 선언이 들어올 수 있다(#1862):
             // 그 시점에 선언이 있거나 확인하지 못하면 커밋하지 않는다. 남길 문서가 없던 것처럼 돌려주면 버리기가 보관본을 남기고 버린다.
             // 그 앞에 HEAD가 기억한 곳인지 먼저 본다: 움직였으면 지금처럼 실패다(이 확인이 버리기로 가는 길을 열지 않는다). 커밋 안에서도 다시 본다
+            self.guard()?;
             let state = self.head_state().await?;
             if state.head != expected_head {
                 return Err(format!("HEAD가 기억한 곳({expected_head})에서 움직였습니다({}). 체크포인트를 남기지 않았습니다", state.head));
@@ -555,7 +564,10 @@ impl RevertEffects for EngineRevertEffects {
     }
 
     fn discard(&self) -> BoxFut<'_, Result<RestoreOutcome, String>> {
-        Box::pin(async move { outcome_of(&self.call("discard", json!({})).await?) })
+        Box::pin(async move {
+            self.guard()?;
+            outcome_of(&self.call("discard", json!({})).await?)
+        })
     }
 
     fn ignored_changed_since(&self, sha: &str) -> BoxFut<'_, Result<Vec<String>, String>> {

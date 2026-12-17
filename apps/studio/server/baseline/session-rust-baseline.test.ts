@@ -25,10 +25,11 @@ const EXCLUDED: Record<string, Exclusion> = {
   // 사진이 갈리는 것(`kind: 'diff'`)은 지금 없다. 파일 감시(`files_changed`·`fileRevision`) 차이로 빠져 있던 18개는 파일 감시를 옮겨(ADR-346) 모두 돌린다
 
   // ── 엔진에 아직 없어 돌 수 없는 것 ──
-  // 내 폴더 방식 만들기는 옮겼다(ADR-351, `create-success-local` 사진). 이 시나리오는 그 세션에서 터미널을 열고 실행해야 한다
+  // 내 폴더 방식 만들기는 옮겼다(ADR-351, `create-success-local` 사진). 이 시나리오는 그 세션에서 터미널을 열고 실행해야 한다.
+  // 직접 수정 저장·에이전트 변경 기억·플랫폼 실패 되돌리기는 옮겼지만(ADR-353) 실행이 첫 쓰기에서 켜는 샌드박스 켜기(relayChanges)가 남아 열기가 501이다
   'terminal-local-workspace-platform-failure': {
     kind: 'missing',
-    reason: '내 폴더 방식(workspace: local) 세션의 터미널 열기·샌드박스 켜기가 501이다(saveLocalEdits·keepAgentChanges·플랫폼 실패 되돌리기·relayChanges를 옮기지 않았다)',
+    reason: '내 폴더 방식(workspace: local) 세션의 터미널 열기·샌드박스 켜기가 501이다(켜기와 relayChanges를 옮기지 않았다)',
     piece: '내 폴더 방식 터미널 실행',
   },
   'fleet-terminal-two-candidates': { kind: 'missing', reason: 'Fleet 만들기가 없어 501이다(agentScenarios)', piece: 'Fleet' },

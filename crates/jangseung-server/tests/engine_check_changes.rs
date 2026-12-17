@@ -268,6 +268,10 @@ struct Effects {
 }
 
 impl RunEffects for Effects {
+    fn save_local_edits(&self) -> jangseung_server::engine::terminal_core::BoxFut<'_, Result<Option<jangseung_guard::js_json::JsValue>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn relaying(&self) -> BoxFut<'_, Result<(), String>> {
         let fail = self.fail_relaying;
         Box::pin(async move { if fail { Err("준비 실패".to_owned()) } else { Ok(()) } })

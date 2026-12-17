@@ -172,6 +172,8 @@ impl RunHost for FakeHost {
 struct FakeEffects {
     log: Log,
     realign_error: Mutex<Option<String>>,
+    /// `save_local_edits`의 답(내 폴더 방식의 직접 수정 저장). 기본은 남길 것이 없음
+    local_edits: Mutex<Result<Option<Value>, String>>,
     fingerprint: Mutex<Result<String, String>>,
     violation: Mutex<Option<String>>,
     panic_realign: AtomicBool,
@@ -191,6 +193,7 @@ impl FakeEffects {
         Arc::new(FakeEffects {
             log: host.log.clone(),
             realign_error: Mutex::new(None),
+            local_edits: Mutex::new(Ok(None)),
             fingerprint: Mutex::new(Ok("fp-1".to_owned())),
             violation: Mutex::new(None),
             panic_realign: AtomicBool::new(false),
@@ -209,6 +212,13 @@ impl FakeEffects {
 }
 
 impl RunEffects for FakeEffects {
+    fn save_local_edits(&self) -> jangseung_server::engine::terminal_core::BoxFut<'_, Result<Option<jangseung_guard::js_json::JsValue>, String>> {
+        Box::pin(async move {
+            self.note("local_edits");
+            guard(&self.local_edits).clone().map(|value| value.map(|value| jangseung_session::json_text::parse_encoded(&value.to_string()).ok().expect("JSON")))
+        })
+    }
+
     fn relaying(&self) -> BoxFut<'_, Result<(), String>> {
         Box::pin(async move {
             self.relaying_calls.fetch_add(1, Ordering::SeqCst);
@@ -294,7 +304,7 @@ async fn 사람의_요청이_여는_실행은_node와_같은_순서로_효과를
     // sessions.ts 6919~7020: 점유 → relaying → realign → (환경 읽기) → 지문(읽기만) → 감시 위반 → [붙이기] → 경고 → 허용 지움(읽기만이라 안 가져감) → 거울 → run_started → 정체 감시 → 취소 듣개
     assert_eq!(
         host.log(),
-        vec!["relaying", "realign", "fingerprint", "watch", "before_install", "emit:agent", "mirror:true", "emit:run_started", "stall:120000", "watch_cancel:run1"],
+        vec!["relaying", "realign", "local_edits", "fingerprint", "watch", "before_install", "emit:agent", "mirror:true", "emit:run_started", "stall:120000", "watch_cancel:run1"],
         "단계 순서가 Node와 다르다"
     );
     assert_eq!(host.event_types(), vec!["agent", "run_started"]);
@@ -349,7 +359,7 @@ async fn 도구가_여는_실행은_허용을_가져가지_않고_사람의_요�
     let run = opened(begin(&host, &effects, "고쳐 주세요", prompt_options()).await);
     assert!(run.terminal().allow_check_changes);
     assert!(!host.allow_next.load(Ordering::SeqCst));
-    assert_eq!(host.log(), vec!["relaying", "realign", "watch", "before_install", "clear_allow", "mirror:true", "emit:run_started", "stall:120000", "watch_cancel:run1"]);
+    assert_eq!(host.log(), vec!["relaying", "realign", "local_edits", "watch", "before_install", "clear_allow", "mirror:true", "emit:run_started", "stall:120000", "watch_cancel:run1"]);
     assert!(run.terminal().read_only_fingerprint.is_none(), "읽기만이 아니면 지문을 잡지 않는다");
     // 도구가 연 실행은 가져가지 않는다
     let host = FakeHost::new();
@@ -458,6 +468,34 @@ async fn 준비가_실패하면_점유를_풀고_node와_같은_글로_거절한
     // 풀린 점유로 다음 요청이 열린다
     *guard(&effects.realign_error) = None;
     opened(begin(&host, &effects, "다시", prompt_options()).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn 내_폴더_방식의_직접_수정을_남기면_run_started_앞에_local_edits_saved를_내고_남기지_못하면_node와_같은_글로_거절한다() {
+    // 남겼다: Node `beginTerminalRun`처럼 준비 단계에서 바로 이벤트를 낸다(실행 이벤트보다 앞)
+    let host = FakeHost::new();
+    let effects = FakeEffects::new(&host);
+    let checkpoint = json!({"sha": "a".repeat(40), "message": "직접 수정: 파일 1개", "files": ["app/human.txt"]});
+    *guard(&effects.local_edits) = Ok(Some(checkpoint.clone()));
+    opened(begin(&host, &effects, "고쳐 주세요", prompt_options()).await);
+    assert_eq!(host.event_types(), vec!["local_edits_saved", "run_started"]);
+    assert_eq!(host.events()[0], json!({"type": "local_edits_saved", "checkpoint": checkpoint, "reason": "request"}));
+    // 남기지 못했다: 점유를 풀고 거절한다. 실행·이벤트가 없다
+    let host = FakeHost::new();
+    let effects = FakeEffects::new(&host);
+    *guard(&effects.local_edits) = Err("시크릿 선언".to_owned());
+    let text = busy(begin(&host, &effects, "고쳐 주세요", prompt_options()).await);
+    assert_eq!(text, "[jangseung] 스튜디오 밖에서 바꾼 파일을 체크포인트로 남기지 못해 요청을 시작하지 않았습니다: 시크릿 선언");
+    assert_eq!(host.log(), vec!["relaying", "realign", "local_edits", "mirror:false"]);
+    assert!(host.event_types().is_empty());
+    assert_clean(&host);
+    // 맞추기가 실패하면 직접 수정 저장을 부르지 않는다(Node: 같은 try 안의 앞 단계)
+    let host = FakeHost::new();
+    let effects = FakeEffects::new(&host);
+    *guard(&effects.realign_error) = Some("Git 맞추기 실패".to_owned());
+    *guard(&effects.local_edits) = Ok(Some(checkpoint));
+    busy(begin(&host, &effects, "고쳐 주세요", prompt_options()).await);
+    assert!(!host.log().contains(&"local_edits".to_owned()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
