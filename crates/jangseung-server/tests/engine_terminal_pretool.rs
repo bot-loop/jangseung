@@ -1236,7 +1236,8 @@ async fn 진짜_세션에서_읽기_도구는_샌드박스도_실행도_열지_�
     let engine = start(&world, false).await;
     let session = make_session(&world, &engine, success_answers()).await;
     let handlers: Arc<dyn GatewayHandlers> = engine.app.terminal_handlers(&session.id).await.unwrap();
-    let got = hook(&handlers, "/pre-tool", &json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "x"}, "session_id": "c"})).await;
+    // CLI는 훅 입력에 cwd를 싣는다. 없으면 상대 경로가 어디를 가리키는지 몰라 로컬 토큰 판정이 막는다(#1850)
+    let got = hook(&handlers, "/pre-tool", &json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "x"}, "session_id": "c", "cwd": "/w"})).await;
     assert_eq!(got, json!({}));
     assert!(world.calls().is_empty());
     let host = host_of(&engine, &session.id).await;

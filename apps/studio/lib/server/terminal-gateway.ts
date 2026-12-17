@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { readEnv } from '@jangseung/spec/env';
 import { startHookServer, startToolServer, type HookInput, type HookMeta, type HookServer, type ToolOutcome, type ToolServer, type ToolServerOptions } from '@jangseung/agent';
 import { AGENT_GATEWAY_HOST, HOST_GATEWAY_HOST, native, type AgentGatewayAddress, type AgentHookEvent } from '@jangseung/sandbox';
 import { sessionTerminalMode } from './session-terminal';
@@ -83,6 +85,28 @@ export const FAILED_PROMPT_BLOCK = '[jangseung] 요청을 시작하기 전의 �
 /** 쓰기 직전 처리가 던졌을 때 주는 거절 글(#1498) */
 export const FAILED_PRE_TOOL_DENY = '[jangseung] 쓰기 범위를 확인하지 못해 파일을 바꿀 수 있는 도구를 막았습니다. 스튜디오의 로그를 확인한 뒤 다시 시도해 주세요.';
 
+/** 본문을 읽지 못한 읽기 도구 훅(`/read-guard`, #1850)에 주는 거절 글. 무엇을 읽는지 모르면 로컬 토큰 파일이 아니라고 말할 수 없다 */
+export const UNREADABLE_READ_DENY = '[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.';
+/** 로컬 토큰 판정을 부르지 못했을 때(네이티브 모듈 오류)의 거절 글 */
+const LOCAL_TOKEN_CHECK_FAILED = '[jangseung] 이 도구 호출이 스튜디오의 로컬 토큰 파일을 가리키지 않는지 확인하지 못해 막았습니다.';
+
+/** 관문 경로의 선택. `env`는 로컬 토큰 자리를 정하는 환경이다(기본은 이 서버 프로세스의 환경, 시험만 임시 HOME을 준다) */
+export interface TerminalHookRouteOptions {
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * 도구 호출이 이 서버의 로컬 토큰 파일을 가리키면 막는 글(#1850). 판정은 Rust 관문과 같은 함수(`local_token_guard`)다. 토큰 자리는 `localTokenPath`와 같은 값
+ * (`env.HOME ?? homedir()`, `JANGSEUNG_LOCAL_TOKEN_FILE`)으로 정하고 두 기본 자리를 함께 막는다. 받아들인 한계(같은 사용자의 프로세스는 막지 못한다)를 바꾸지 않는 이중 방어다
+ */
+function localTokenRefusal(input: HookInput, env: Readonly<Record<string, string | undefined>>): string | undefined {
+  try {
+    return native.terminalLocalTokenDeny(JSON.stringify(input), env.HOME ?? homedir(), readEnv(env, 'JANGSEUNG_LOCAL_TOKEN_FILE') ?? null) ?? undefined;
+  } catch {
+    return LOCAL_TOKEN_CHECK_FAILED;
+  }
+}
+
 /** 막는 판정을 하는 처리가 던진 것을 서버 로그에 남긴다. 훅의 답에는 싣지 않는다 */
 function logJudgeFailure(hook: string, error: unknown): void {
   console.error(`[b-studio] ${hook} 훅의 처리가 실패해 막았습니다:`, error instanceof Error ? error.message : String(error));
@@ -92,8 +116,8 @@ function logJudgeFailure(hook: string, error: unknown): void {
 const readable = (meta: HookMeta | undefined): boolean => meta === undefined || meta.body === 'object';
 
 /** 훅 종류 → 처리. 핸들러가 던지면 훅 서버가 5xx로 답하고, 훅 스크립트는 CLI를 막지 않는다(판정은 호스트의 게이트가 한다). 막는 판정을 하는 요청 시작·쓰기 직전만은 던지면 막는 답을 준다(#1498) */
-export function terminalHookRoutes(handlers: TerminalGatewayHandlers): Record<`/${AgentHookEvent | 'ping'}` | '/v1/logs' | '/startup-check', (input: HookInput, meta?: HookMeta) => Promise<Record<string, unknown>>> {
-  const routes = hookRoutes(handlers);
+export function terminalHookRoutes(handlers: TerminalGatewayHandlers, options: TerminalHookRouteOptions = {}): Record<`/${AgentHookEvent | 'ping'}` | '/v1/logs' | '/startup-check', (input: HookInput, meta?: HookMeta) => Promise<Record<string, unknown>>> {
+  const routes = hookRoutes(handlers, options.env ?? process.env);
   // CLI의 훅 입력에는 대화 id(session_id)가 실린다(Claude Code는 모든 훅, Codex도 같은 이름). 텔레메트리와 ping은 훅 입력이 아니다
   for (const name of ['/session-start', '/prompt', '/pre-tool', '/stop', '/notification', '/session-end', '/stop-failure', '/activity'] as const) {
     const route = routes[name];
@@ -111,7 +135,7 @@ export function terminalHookRoutes(handlers: TerminalGatewayHandlers): Record<`/
   return routes;
 }
 
-function hookRoutes(handlers: TerminalGatewayHandlers): Record<`/${AgentHookEvent | 'ping'}` | '/v1/logs' | '/startup-check', (input: HookInput, meta?: HookMeta) => Promise<Record<string, unknown>>> {
+function hookRoutes(handlers: TerminalGatewayHandlers, env: Readonly<Record<string, string | undefined>>): Record<`/${AgentHookEvent | 'ping'}` | '/v1/logs' | '/startup-check', (input: HookInput, meta?: HookMeta) => Promise<Record<string, unknown>>> {
   return {
     // CLI의 텔레메트리 로그(OTLP/HTTP JSON). 받아서 실행에 붙이고 빈 답(200)을 준다
     '/v1/logs': async (input, meta) => {
@@ -143,6 +167,9 @@ function hookRoutes(handlers: TerminalGatewayHandlers): Record<`/${AgentHookEven
     '/pre-tool': async (input, meta) => {
       // 본문을 읽지 못한 도구 호출은 `{}`(도구 이름 없음)로 판정하면 읽기 도구도 아니고 경로도 없어 카드 쓰기 범위를 지나 허용이 된다: 막는다
       if (!readable(meta)) return answer('pre_tool_deny', UNREADABLE_PRE_TOOL_DENY);
+      // 로컬 토큰 파일을 가리키는 셸·쓰기 도구는 세션의 처리(실행 열기·변경 전 기준)까지 가지 않고 막는다(#1850)
+      const refusal = localTokenRefusal(input, env);
+      if (refusal) return answer('pre_tool_deny', refusal);
       // 요청 시작과 같다: 쓰기 범위 판정이 던졌으면 허용이 아니라 거절이다(#1498)
       let outcome: Awaited<ReturnType<TerminalGatewayHandlers['preTool']>>;
       try {
@@ -153,6 +180,12 @@ function hookRoutes(handlers: TerminalGatewayHandlers): Record<`/${AgentHookEven
       }
       if (outcome.deny) return answer('pre_tool_deny', outcome.deny);
       return answer('message', outcome.message);
+    },
+    // 경로를 받는 읽기 도구(#1850): 로컬 토큰 파일을 가리키는지만 본다. 세션의 처리를 부르지 않는다
+    '/read-guard': async (input, meta) => {
+      if (!readable(meta)) return answer('pre_tool_deny', UNREADABLE_READ_DENY);
+      const refusal = localTokenRefusal(input, env);
+      return refusal ? answer('pre_tool_deny', refusal) : answer('none');
     },
     '/stop': async (input) => {
       const { feedback, message } = await handlers.stop(input);

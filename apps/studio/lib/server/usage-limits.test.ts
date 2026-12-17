@@ -526,3 +526,136 @@ describe('limitAccounts', () => {
     expect(limitAccounts(list, home).map((account) => account.id)).toEqual(['claude-code', 'acct-2', 'acct-4']);
   });
 });
+
+describe('소모 속도 표본(#1864)', () => {
+  const account = { id: 'claude-code', backend: 'claude-code' };
+  const RESET = '2026-10-23T13:50:00.000Z';
+  const MIN = 60_000;
+
+  /** 토큰이 오래 가는 자격(표본을 여러 번 쌓는 시험용) */
+  async function longHome() {
+    await import('node:fs/promises').then((fs) => fs.mkdir(path.join(dir, '.claude'), { recursive: true }));
+    await writeFile(path.join(dir, '.claude', '.credentials.json'), credentials({ expiresAt: NOW + 30 * 24 * 3_600_000 }));
+  }
+
+  /** 읽을 때마다 사용률을 바꿔 주는 사용량 API. status가 200이 아니면 그 상태로 답한다 */
+  function usageApi() {
+    const state = { used: 20, status: 200 };
+    const fetch = vi.fn(async () =>
+      state.status === 200 ? Response.json({ five_hour: { utilization: state.used, resets_at: RESET }, seven_day: { utilization: 30, resets_at: '2026-10-26T02:00:00Z' } }) : new Response('', { status: state.status }),
+    );
+    return { state, fetch };
+  }
+
+  it('읽기에 성공할 때마다 5시간 창의 표본(읽은 시각·사용률·초기화 시각)을 쌓고, 묻지 않은 읽기는 쌓지 않는다', async () => {
+    await longHome();
+    let now = NOW;
+    const api = usageApi();
+    const limits = createUsageLimits(deps({ fetch: api.fetch, now: () => now }));
+    await limits.read([account]);
+    now += 5 * MIN; // 10분 안: 묻지 않고 캐시를 준다
+    await limits.read([account]);
+    now += 15 * MIN;
+    api.state.used = 40;
+    await limits.read([account]);
+
+    expect(api.fetch).toHaveBeenCalledTimes(2);
+    expect(limits.fiveHourSamples(account)).toEqual([
+      { at: new Date(NOW).toISOString(), usedPercent: 20, resetsAt: RESET },
+      { at: new Date(NOW + 20 * MIN).toISOString(), usedPercent: 40, resetsAt: RESET },
+    ]);
+    // 토큰·응답 원문은 표본에 싣지 않는다
+    expect(JSON.stringify(limits.fiveHourSamples(account))).not.toContain('tok-123');
+  });
+
+  it('표본은 마지막 24개만 둔다', async () => {
+    await longHome();
+    let now = NOW;
+    const api = usageApi();
+    const limits = createUsageLimits(deps({ fetch: api.fetch, now: () => now }));
+    for (let index = 0; index < 30; index++) {
+      api.state.used = index;
+      await limits.read([account]);
+      now += 10 * MIN;
+    }
+    const samples = limits.fiveHourSamples(account);
+    expect(samples).toHaveLength(24);
+    expect(samples[0]?.usedPercent).toBe(6);
+    expect(samples.at(-1)?.usedPercent).toBe(29);
+  });
+
+  it('실패한 읽기(429 포함)는 쌓지 않고, 실패한 동안은 표본을 넘기지 않는다', async () => {
+    await longHome();
+    let now = NOW;
+    const api = usageApi();
+    const limits = createUsageLimits(deps({ fetch: api.fetch, now: () => now }));
+    await limits.read([account]);
+    api.state.status = 429;
+    now += 11 * MIN;
+    const [stale] = await limits.read([account]);
+    expect(stale?.stale).toBe(true);
+    expect(limits.fiveHourSamples(account)).toEqual([]);
+    api.state.status = 500;
+    now += 30 * MIN;
+    await limits.read([account]);
+    api.state.status = 200;
+    api.state.used = 50;
+    now += 30 * MIN;
+    await limits.read([account]);
+    expect(limits.fiveHourSamples(account).map((sample) => sample.usedPercent)).toEqual([20, 50]);
+  });
+
+  it('Claude 사용량 API를 꺼 두면 묻지도 쌓지도 않는다. Codex 한도는 쌓지 않는다', async () => {
+    await longHome();
+    const api = usageApi();
+    const off = createUsageLimits(deps({ fetch: api.fetch, env: { JANGSEUNG_CLAUDE_USAGE_API: '0' } }));
+    await off.read([account]);
+    expect(api.fetch).not.toHaveBeenCalled();
+    expect(off.fiveHourSamples(account)).toEqual([]);
+
+    const readCodex = vi.fn(async () => ({ reached: false, windows: [{ kind: 'five_hour' as const, usedPercent: 10, resetsAt: RESET }] }));
+    const codex = createUsageLimits(deps({ readCodex }));
+    await codex.read([{ id: 'codex', backend: 'codex' }]);
+    expect(codex.fiveHourSamples({ id: 'codex', backend: 'codex' })).toEqual([]);
+  });
+
+  it('5시간 창이나 초기화 시각이 없는 읽기는 쌓지 않는다', async () => {
+    await longHome();
+    const fetch = vi.fn(async () => Response.json({ five_hour: { utilization: 10 }, seven_day: { utilization: 30, resets_at: '2026-10-26T02:00:00Z' } }));
+    const limits = createUsageLimits(deps({ fetch }));
+    await limits.read([account]);
+    expect(limits.fiveHourSamples(account)).toEqual([]);
+  });
+
+  it('routingQuota가 표본을 고르기 입력에 싣는다(주지 않으면 싣지 않는다)', () => {
+    const fresh: AccountLimits = { id: 'claude-code', backend: 'claude-code', status: 'ok', source: 'claude-oauth', fetchedAt: '2026-10-23T12:00:00.000Z', windows: [{ kind: 'five_hour', usedPercent: 37, resetsAt: RESET }] };
+    const samples = [{ at: '2026-10-23T12:00:00.000Z', usedPercent: 37, resetsAt: RESET }];
+    expect(routingQuota(fresh, samples)).toEqual({ fetchedAt: '2026-10-23T12:00:00.000Z', windows: [{ kind: 'five_hour', usedPercent: 37, resetsAt: RESET }], fiveHourSamples: samples });
+    expect(routingQuota(fresh)).not.toHaveProperty('fiveHourSamples');
+    expect(routingQuota({ ...fresh, stale: true }, samples)).toBeUndefined();
+  });
+
+  it('읽은 한도에 5시간 창 바닥 예상을 싣는다(모델 고르기와 같은 계산). Claude 계정만이다', async () => {
+    await longHome();
+    let now = NOW;
+    const api = usageApi();
+    const readCodex = vi.fn(async () => ({ reached: false, windows: [{ kind: 'five_hour' as const, usedPercent: 10, resetsAt: RESET }] }));
+    const limits = createUsageLimits(deps({ fetch: api.fetch, readCodex, now: () => now }));
+    const accounts = [account, { id: 'codex', backend: 'codex' }];
+    const [first, codex] = await limits.read(accounts);
+    expect(first?.fiveHourBurn).toMatchObject({ state: 'unknown' });
+    expect(codex).not.toHaveProperty('fiveHourBurn');
+    // 40분에 40%(시간당 60%) → 남은 40%는 40분 뒤. 초기화(13:50)보다 30분 이르다
+    for (const used of [40, 60]) {
+      now += 20 * MIN;
+      api.state.used = used;
+      await limits.read(accounts);
+    }
+    const [hot] = await limits.read(accounts);
+    expect(hot?.fiveHourBurn).toEqual({ state: 'before_reset', ratePerHour: 60, exhaustsAt: '2026-10-23T13:20:00.000Z', resetsAt: RESET });
+    // 고르기에 넘기는 값과 같은 입력이다
+    expect(routingQuota(limits.cached(account), limits.fiveHourSamples(account))?.fiveHourSamples).toHaveLength(3);
+    // 캐시에 남은 값에는 싣지 않는다(읽을 때마다 새로 셈한다)
+    expect(limits.cached(account)).not.toHaveProperty('fiveHourBurn');
+  });
+});

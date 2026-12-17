@@ -5,7 +5,8 @@
   "FAILED_PRE_TOOL_DENY": "[jangseung] 쓰기 범위를 확인하지 못해 파일을 바꿀 수 있는 도구를 막았습니다. 스튜디오의 로그를 확인한 뒤 다시 시도해 주세요.",
   "FAILED_PROMPT_BLOCK": "[jangseung] 요청을 시작하기 전의 확인(사용 한도 등)을 끝내지 못해 보내지 않았습니다. 스튜디오의 로그를 확인한 뒤 다시 보내 주세요.",
   "UNREADABLE_PRE_TOOL_DENY": "[jangseung] 도구 호출의 본문을 읽지 못해 파일을 바꿀 수 있는 도구를 막았습니다. 다시 시도해 주세요.",
-  "UNREADABLE_PROMPT_BLOCK": "[jangseung] 요청의 본문을 읽지 못해 보내지 않았습니다. 다시 보내 주세요."
+  "UNREADABLE_PROMPT_BLOCK": "[jangseung] 요청의 본문을 읽지 못해 보내지 않았습니다. 다시 보내 주세요.",
+  "UNREADABLE_READ_DENY": "[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요."
  },
  "routeNames": [
   "/v1/logs",
@@ -13,6 +14,7 @@
   "/session-start",
   "/prompt",
   "/pre-tool",
+  "/read-guard",
   "/stop",
   "/session-end",
   "/stop-failure",
@@ -459,6 +461,46 @@
   },
   {
    "set": "missing",
+   "route": "/read-guard",
+   "kind": "object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{}"
+   }
+  },
+  {
+   "set": "missing",
+   "route": "/read-guard",
+   "kind": "empty",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "missing",
+   "route": "/read-guard",
+   "kind": "not_object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "missing",
+   "route": "/read-guard",
+   "kind": "invalid",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "missing",
    "route": "/stop",
    "kind": "object",
    "withSession": false,
@@ -935,6 +977,46 @@
    "expect": {
     "status": 200,
     "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 파일을 바꿀 수 있는 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "empty",
+   "route": "/read-guard",
+   "kind": "object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{}"
+   }
+  },
+  {
+   "set": "empty",
+   "route": "/read-guard",
+   "kind": "empty",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "empty",
+   "route": "/read-guard",
+   "kind": "not_object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "empty",
+   "route": "/read-guard",
+   "kind": "invalid",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
    }
   },
   {
@@ -1415,6 +1497,46 @@
    "expect": {
     "status": 200,
     "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 파일을 바꿀 수 있는 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "plain",
+   "route": "/read-guard",
+   "kind": "object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{}"
+   }
+  },
+  {
+   "set": "plain",
+   "route": "/read-guard",
+   "kind": "empty",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "plain",
+   "route": "/read-guard",
+   "kind": "not_object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "plain",
+   "route": "/read-guard",
+   "kind": "invalid",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
    }
   },
   {
@@ -1899,6 +2021,46 @@
   },
   {
    "set": "blocking",
+   "route": "/read-guard",
+   "kind": "object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{}"
+   }
+  },
+  {
+   "set": "blocking",
+   "route": "/read-guard",
+   "kind": "empty",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "blocking",
+   "route": "/read-guard",
+   "kind": "not_object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "blocking",
+   "route": "/read-guard",
+   "kind": "invalid",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "blocking",
    "route": "/stop",
    "kind": "object",
    "withSession": false,
@@ -2375,6 +2537,46 @@
    "expect": {
     "status": 200,
     "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 파일을 바꿀 수 있는 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "falsy",
+   "route": "/read-guard",
+   "kind": "object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{}"
+   }
+  },
+  {
+   "set": "falsy",
+   "route": "/read-guard",
+   "kind": "empty",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "falsy",
+   "route": "/read-guard",
+   "kind": "not_object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "falsy",
+   "route": "/read-guard",
+   "kind": "invalid",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
    }
   },
   {
@@ -2859,6 +3061,46 @@
   },
   {
    "set": "nasty",
+   "route": "/read-guard",
+   "kind": "object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{}"
+   }
+  },
+  {
+   "set": "nasty",
+   "route": "/read-guard",
+   "kind": "empty",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "nasty",
+   "route": "/read-guard",
+   "kind": "not_object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "nasty",
+   "route": "/read-guard",
+   "kind": "invalid",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "nasty",
    "route": "/stop",
    "kind": "object",
    "withSession": false,
@@ -3339,6 +3581,46 @@
   },
   {
    "set": "throwing",
+   "route": "/read-guard",
+   "kind": "object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{}"
+   }
+  },
+  {
+   "set": "throwing",
+   "route": "/read-guard",
+   "kind": "empty",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "throwing",
+   "route": "/read-guard",
+   "kind": "not_object",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "throwing",
+   "route": "/read-guard",
+   "kind": "invalid",
+   "withSession": false,
+   "expect": {
+    "status": 200,
+    "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.\"}}"
+   }
+  },
+  {
+   "set": "throwing",
    "route": "/stop",
    "kind": "object",
    "withSession": false,
@@ -3689,6 +3971,14 @@
    "expect": {
     "status": 200,
     "text": "{\"systemMessage\":\"알림\"}"
+   }
+  },
+  {
+   "route": "/read-guard",
+   "seenAfter": 0,
+   "expect": {
+    "status": 200,
+    "text": "{}"
    }
   },
   {

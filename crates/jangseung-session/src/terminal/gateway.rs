@@ -350,6 +350,11 @@ fn hook_settings(hook_command: &dyn Fn(&str) -> String) -> JsValue {
                     ("matcher", string(AGENT_READ_TOOL_MATCHER)),
                     ("hooks", array(vec![observe("activity")])),
                 ]),
+                // 경로를 받는 읽기 도구는 로컬 토큰 파일을 가리키는지만 기다려 본다(#1850). 관문은 그 판정만 하고 실행을 열지 않는다
+                obj(vec![
+                    ("matcher", string(AGENT_READ_GUARD_MATCHER)),
+                    ("hooks", array(vec![hook("read-guard")])),
+                ]),
             ]),
         ),
         (
@@ -436,6 +441,7 @@ fn hook_timeout(event: &str) -> u32 {
         "session-start" => 15,
         "prompt" => 60,
         "pre-tool" => 1800,
+        "read-guard" => 10,
         "stop" => 3600,
         "session-end" => 10,
         "stop-failure" => 120,
@@ -454,6 +460,11 @@ const AGENT_WRITE_TOOL_MATCHER: &str = concat!(
     "Read|Glob|Grep|WebFetch|WebSearch|TodoWrite|ToolSearch|AskUserQuestion|Agent|Task",
     ")$).+"
 );
+/**
+ * 로컬 토큰 파일을 가리키는지 기다려 보는 읽기 도구(#1850). 읽기 도구 표 가운데 경로를 받는 셋이다. 나머지 읽기 도구는 파일을 읽지 않는다
+ * (WebFetch·WebSearch·TodoWrite·ToolSearch·AskUserQuestion), 서브에이전트(Agent·Task)는 그 안의 도구 호출에 이 훅이 다시 걸린다
+ */
+const AGENT_READ_GUARD_MATCHER: &str = "^(?:Read|Glob|Grep)$";
 /** 읽기 도구에만 거는 패턴(#920). 쓰기 직전의 훅과 겹치지 않는다 — 한 도구에는 둘 중 하나만 걸린다 */
 const AGENT_READ_TOOL_MATCHER: &str = concat!(
     "^(?:",
@@ -959,6 +970,30 @@ mod tests {
                 assert!(after_env.starts_with("'/n/bin/node' '/gw/b-studio-hook.mjs' "), "{command}");
             }
         }
+    }
+
+    /// 로컬 토큰을 가리키는 읽기를 막는 훅(#1850): 경로를 받는 읽기 도구(Read·Glob·Grep)에는 기다리는(막을 수 있는) 훅이 걸리고,
+    /// 세 도구는 쓰기 직전 훅의 matcher(읽기 도구가 아닌 모든 것)에 맞지 않는다. 관찰 훅은 그대로 남는다
+    #[test]
+    fn read_tools_get_a_blocking_read_guard_hook() {
+        let json = host_gateway_settings_json("/gw", "/n/bin/node", "http://127.0.0.1:1", "t");
+        let value = js_json::parse(&json).unwrap();
+        let Some(JsValue::Arr(entries)) = value.prop("hooks").and_then(|hooks| hooks.prop("PreToolUse")) else { panic!("PreToolUse가 없다: {json}") };
+        let guard = entries
+            .iter()
+            .find(|entry| matches!(entry.prop("hooks"), Some(JsValue::Arr(hooks)) if hooks.iter().any(|hook| hook.prop("command").and_then(JsValue::as_str).is_some_and(|c| c.ends_with(" read-guard")))))
+            .unwrap_or_else(|| panic!("read-guard 훅이 없다: {json}"));
+        assert_eq!(guard.prop("matcher").and_then(JsValue::as_str), Some("^(?:Read|Glob|Grep)$"));
+        let Some(JsValue::Arr(hooks)) = guard.prop("hooks") else { unreachable!() };
+        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks[0].prop("async"), None, "기다리지 않는 훅은 막지 못한다");
+        assert_eq!(hooks[0].prop("timeout"), Some(&JsValue::Num(10.0)));
+        assert_eq!(hook_timeout("read-guard"), 10);
+        for tool in ["Read", "Glob", "Grep"] {
+            assert!(AGENT_WRITE_TOOL_MATCHER.contains(&format!("{tool}|")), "{tool}는 쓰기 직전 훅에서 빠지는 읽기 도구다");
+        }
+        let observed = entries.iter().filter(|entry| entry.prop("matcher").and_then(JsValue::as_str) == Some(AGENT_READ_TOOL_MATCHER)).count();
+        assert_eq!(observed, 1, "관찰 훅은 그대로다");
     }
 
     #[test]

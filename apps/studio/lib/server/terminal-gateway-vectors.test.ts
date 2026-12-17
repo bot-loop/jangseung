@@ -76,8 +76,11 @@ describe('관문 훅 답: 옛 TS가 낸 값과 키 순서까지 같다', () => {
         }
       }
     }
-    // 경로 표의 이름과 순서. 고정한 벡터 뒤에 감싸개의 exec 직전 검사 경로(`/startup-check`, #1475)가 더해졌다(옛 TS에는 없던 경로라 판정 벡터에는 없다)
-    expect(Object.keys(terminalHookRoutes(handlers({})))).toEqual([...(OLD.get('route names') as string[]), '/startup-check']);
+    // 경로 표의 이름과 순서. 고정한 벡터 뒤에 감싸개의 exec 직전 검사 경로(`/startup-check`, #1475)가 더해졌고, 쓰기 직전 경로 바로 뒤에 읽기 도구의 로컬 토큰 확인 경로(`/read-guard`, #1850)가 더해졌다
+    // (둘 다 옛 TS에는 없던 경로라 판정 벡터에는 없다. 새 경로의 답은 Rust와 견주는 생성 벡터 `crates/jangseung-server/tests/vectors/terminal-gateway-vectors.json`이 고정한다)
+    const oldNames = OLD.get('route names') as string[];
+    const preTool = oldNames.indexOf('/pre-tool');
+    expect(Object.keys(terminalHookRoutes(handlers({})))).toEqual([...oldNames.slice(0, preTool + 1), '/read-guard', ...oldNames.slice(preTool + 1), '/startup-check']);
     expect(compared).toBe(outcomeSets.length * ROUTES.length * META.length);
   });
 

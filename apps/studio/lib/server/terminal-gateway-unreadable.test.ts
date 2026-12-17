@@ -113,8 +113,9 @@ describe('읽지 못한 훅 본문(N18, ADR-219)', () => {
   it('읽은 본문은 지금처럼 처리로 간다(회귀 방지)', async () => {
     const calls = newCalls();
     const { call } = await serve(calls);
-    expect((await call('/pre-tool', '{"tool_name":"Write","tool_input":{"file_path":"a"}}')).body).toEqual({});
-    expect(calls.preTool).toEqual([{ tool_name: 'Write', tool_input: { file_path: 'a' } }]);
+    // CLI는 훅 입력에 cwd를 싣는다(없으면 상대 경로를 몰라 로컬 토큰 판정이 막는다, #1850)
+    expect((await call('/pre-tool', '{"tool_name":"Write","tool_input":{"file_path":"a"},"cwd":"/w"}')).body).toEqual({});
+    expect(calls.preTool).toEqual([{ tool_name: 'Write', tool_input: { file_path: 'a' }, cwd: '/w' }]);
     expect((await call('/prompt', '{"prompt":"안녕"}')).body).toEqual({});
     expect(calls.prompt).toEqual([{ prompt: '안녕' }]);
   });

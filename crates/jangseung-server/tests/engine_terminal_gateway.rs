@@ -17,7 +17,7 @@ use std::time::Duration;
 use jangseung_server::engine::terminal_core::BoxFut;
 use jangseung_server::engine::terminal_gateway::{
     start_terminal_gateway, start_terminal_gateway_with, GatewayAddress, GatewayHandlers, HookInput, NoHandlers, PreToolOutcome, PromptOutcome, SessionGateways, StopOutcome, TerminalGateway, AGENT_GATEWAY_HOST, FAILED_PRE_TOOL_DENY,
-    FAILED_PROMPT_BLOCK, HOOK_ROUTES, HOST_GATEWAY_HOST, NO_HANDLER, UNREADABLE_PRE_TOOL_DENY, UNREADABLE_PROMPT_BLOCK,
+    FAILED_PROMPT_BLOCK, HOOK_ROUTES, HOST_GATEWAY_HOST, NO_HANDLER, UNREADABLE_PRE_TOOL_DENY, UNREADABLE_PROMPT_BLOCK, UNREADABLE_READ_DENY,
 };
 use common::{raw_request, RawResponse};
 use serde_json::{json, Value};
@@ -174,6 +174,7 @@ fn 상수와_라우트_이름이_TS와_같다() {
     assert_eq!(FAILED_PRE_TOOL_DENY, v["constants"]["FAILED_PRE_TOOL_DENY"].as_str().unwrap());
     assert_eq!(UNREADABLE_PROMPT_BLOCK, v["constants"]["UNREADABLE_PROMPT_BLOCK"].as_str().unwrap());
     assert_eq!(UNREADABLE_PRE_TOOL_DENY, v["constants"]["UNREADABLE_PRE_TOOL_DENY"].as_str().unwrap());
+    assert_eq!(UNREADABLE_READ_DENY, v["constants"]["UNREADABLE_READ_DENY"].as_str().unwrap());
     assert_eq!(NO_HANDLER, v["missingMessage"].as_str().unwrap(), "처리기가 없을 때의 글은 생성기가 흉내 낸 글과 같아야 한다");
     let names: Vec<&str> = v["routeNames"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
     assert_eq!(HOOK_ROUTES.to_vec(), names, "라우트 이름과 순서");
@@ -828,7 +829,7 @@ async fn 진짜_훅_스크립트가_핑으로_닿고_요청_시작과_쓰기_직
     let prompt = run_hook(dir.path(), "prompt", r#"{"prompt":"고쳐 줘"}"#).await;
     assert_eq!(prompt.code, Some(0));
     assert_eq!(prompt.stdout, BLOCK_ANSWER);
-    let pre_tool = run_hook(dir.path(), "pre-tool", r#"{"tool_name":"Write","tool_input":{"file_path":"a.ts"}}"#).await;
+    let pre_tool = run_hook(dir.path(), "pre-tool", r#"{"tool_name":"Write","tool_input":{"file_path":"a.ts"},"cwd":"/w"}"#).await;
     assert_eq!(pre_tool.stdout, deny_answer(FAILED_PRE_TOOL_DENY));
     // 읽지 못한 본문도 막는 답이다
     let unreadable = run_hook(dir.path(), "pre-tool", "{bad").await;

@@ -6089,7 +6089,9 @@ async function chooseAutoTerminalModel(session: Session, initialPrompt: string |
   let quota;
   try {
     const { configDir } = await sessionAccount(session.snapshot);
-    quota = routingQuota(usageLimits().cached({ id: session.snapshot.accountId ?? 'claude-code', backend: 'claude-code', ...(configDir ? { configDir } : {}) }));
+    const account = { id: session.snapshot.accountId ?? 'claude-code', backend: 'claude-code', ...(configDir ? { configDir } : {}) };
+    // 소모 속도 표본도 함께 넘긴다(#1864). 바닥 예상이 초기화보다 이르면 한 단계 내린다
+    quota = routingQuota(usageLimits().cached(account), usageLimits().fiveHourSamples(account));
   } catch {
     quota = undefined;
   }

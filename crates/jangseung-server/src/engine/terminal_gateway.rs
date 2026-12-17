@@ -11,6 +11,10 @@
 //!   훅 스크립트는 5xx에 CLI를 막지 않으므로(판정은 호스트의 게이트가 한다) 5xx로 두면 한도 확인 없이 요청이 시작된다(#1498).
 //! - 그 밖의 훅은 5xx다. `/ping`(닿는지 확인)만 처리기 없이 답한다. `/startup-check`는 처리기가 없으면 거절이다("확인했고 문제가 없다"만 열린 쪽이다).
 //! - 이 모듈은 어떤 요청도 스스로 "허용"으로 답하지 않는다. 처리기가 늦으면 답을 쓰지 않고(훅 스크립트가 시간이 지나면 스스로 판단한다), 서버를 닫으면 걸린 요청은 답 없이 끊긴다.
+//! - 로컬 토큰 파일(#1850): `/pre-tool`은 처리기를 부르기 전에, `/read-guard`(경로를 받는 읽기 도구)는 처리기 없이 도구 호출이 그 파일을 가리키는지 본다
+//!   (`jangseung_guard::local_token_guard`, Node 관문과 같은 함수). 걸리면 막는다. `/read-guard`가 "허용"(`{}`)으로 답하는 것은 이 판정이 걸리지 않았을 때뿐이다.
+//!   막을 자리의 기본값만은 실패가 아니라 이 서버 프로세스의 환경이다(`GatewayHandlers::local_token_targets`): 비워 두면 아무것도 막지 않게 되기 때문이다.
+//!   이 판정은 쉬운 길만 막는 이중 방어다. 같은 사용자로 도는 CLI가 스크립트로 그 파일을 읽는 것은 막지 못한다(받아들인 한계).
 //!
 //! 라우트 이름은 요청 대상 원문과 글자 그대로 견준다(끝 슬래시·대소문자·쿼리·`#`가 붙으면 404). 같은 규칙을 Node의 훅 서버도 쓴다(전송은 같은 Rust 코드다).
 //! Host는 루프백 이름만 받는다(Node의 `allowedHosts=[]`). 컨테이너 방식(`host.docker.internal`)만 그 이름을 더 받는다.
@@ -36,6 +40,9 @@ use jangseung_session::terminal::gateway::hook_response;
 use jangseung_session::terminal::watch::{hook_body_kind, HookBodyKind};
 use tokio::sync::watch;
 
+use crate::auth::{home_dir, Env};
+use jangseung_guard::local_token_guard::{local_token_deny, local_token_targets, LocalTokenTargets, LOCAL_TOKEN_DENY, LOCAL_TOKEN_ENV};
+
 use super::create_run::CatchPanic;
 use super::local_token::random_hex;
 
@@ -47,8 +54,8 @@ pub const HOST_GATEWAY_HOST: &str = "127.0.0.1";
 pub const AGENT_GATEWAY_HOST: &str = "host.docker.internal";
 
 /// 훅 라우트 이름과 순서(Node `terminalHookRoutes`의 키 순서). 이 밖의 이름은 404다
-pub const HOOK_ROUTES: [&str; 12] =
-    ["/v1/logs", "/ping", "/session-start", "/prompt", "/pre-tool", "/stop", "/session-end", "/stop-failure", "/notification", "/activity", "/statusline", "/startup-check"];
+pub const HOOK_ROUTES: [&str; 13] =
+    ["/v1/logs", "/ping", "/session-start", "/prompt", "/pre-tool", "/read-guard", "/stop", "/session-end", "/stop-failure", "/notification", "/activity", "/statusline", "/startup-check"];
 
 /// 처리기가 없을 때(기본 구현) 내는 오류 글. 막는 판정 훅은 이 글 대신 막는 답을 내고, 나머지는 이 글을 `{"error": …}`로 5xx에 싣는다
 pub const NO_HANDLER: &str = "관문의 처리기가 없습니다";
@@ -63,6 +70,8 @@ pub const UNREADABLE_PROMPT_BLOCK: &str = "[jangseung] 요청의 본문을 읽�
 pub const FAILED_PROMPT_BLOCK: &str = "[jangseung] 요청을 시작하기 전의 확인(사용 한도 등)을 끝내지 못해 보내지 않았습니다. 스튜디오의 로그를 확인한 뒤 다시 보내 주세요.";
 /// 쓰기 직전 처리가 실패했을 때 주는 거절 글(Node `FAILED_PRE_TOOL_DENY`)
 pub const FAILED_PRE_TOOL_DENY: &str = "[jangseung] 쓰기 범위를 확인하지 못해 파일을 바꿀 수 있는 도구를 막았습니다. 스튜디오의 로그를 확인한 뒤 다시 시도해 주세요.";
+/// 본문을 읽지 못한 읽기 도구 훅(`/read-guard`, #1850)에 주는 거절 글(Node `UNREADABLE_READ_DENY`). 무엇을 읽는지 모르면 로컬 토큰 파일이 아니라고 말할 수 없다
+pub const UNREADABLE_READ_DENY: &str = "[jangseung] 도구 호출의 본문을 읽지 못해 읽기 도구를 막았습니다. 다시 시도해 주세요.";
 
 /// 처리가 중간에 멈췄을 때(패닉) 5xx에 싣는 글. 패닉의 원문은 싣지 않는다
 const HANDLER_STOPPED: &str = "처리기가 중간에 멈췄습니다";
@@ -158,6 +167,24 @@ pub trait GatewayHandlers: Send + Sync {
     }
     /// 훅 입력에 실린 CLI 대화 id. 판정에 쓰지 않는다. 패닉해도 훅의 답은 그대로 간다
     fn conversation(&self, _id: &str) {}
+    /// 막을 로컬 토큰 파일 자리(#1850). **기본은 이 서버 프로세스의 환경**이다(서버가 토큰을 쓰는 자리와 같은 규칙). 시험만 임시 HOME으로 덮어쓴다
+    fn local_token_targets(&self) -> LocalTokenTargets {
+        local_token_targets_for(&Env::from_process())
+    }
+}
+
+/// 환경에서 막을 로컬 토큰 자리를 만든다: 서버의 홈(`auth::home_dir`, Node `env.HOME ?? homedir()`)과 `JANGSEUNG_LOCAL_TOKEN_FILE`(옛 이름 포함).
+/// 판정은 Node 관문과 같은 함수(`jangseung_guard::local_token_guard`)다
+pub fn local_token_targets_for(env: &Env) -> LocalTokenTargets {
+    local_token_targets(home_dir(env).as_deref(), env.get(LOCAL_TOKEN_ENV))
+}
+
+/// 도구 호출이 로컬 토큰 파일을 가리키면 막는 글(#1850). 처리기의 자리 읽기나 판정이 패닉하면 모르는 것이라 막는다
+fn local_token_refusal(handlers: &dyn GatewayHandlers, input: &HookInput) -> Option<&'static str> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| local_token_deny(input, &handlers.local_token_targets()))) {
+        Ok(deny) => deny,
+        Err(_) => Some(LOCAL_TOKEN_DENY),
+    }
 }
 
 /// 도구 호출의 결과(이미지 없음). `ok: false`는 CLI에게 도구 오류로 간다
@@ -289,6 +316,10 @@ pub async fn dispatch(handlers: &Arc<dyn GatewayHandlers>, route: usize, body: &
             if !readable {
                 return reply(200, answer("pre_tool_deny", Some(UNREADABLE_PRE_TOOL_DENY)));
             }
+            // 로컬 토큰 파일을 가리키는 셸·쓰기 도구는 세션의 처리(실행 열기·변경 전 기준)까지 가지 않고 막는다(#1850)
+            if let Some(deny) = local_token_refusal(h, input) {
+                return reply(200, answer("pre_tool_deny", Some(deny)));
+            }
             match guarded(async { h.pre_tool(input).await }).await {
                 Ok(outcome) => match truthy(&outcome.deny) {
                     Some(deny) => reply(200, answer("pre_tool_deny", Some(deny))),
@@ -298,6 +329,16 @@ pub async fn dispatch(handlers: &Arc<dyn GatewayHandlers>, route: usize, body: &
                     log_judge_failure("쓰기 직전", &error);
                     reply(200, answer("pre_tool_deny", Some(FAILED_PRE_TOOL_DENY)))
                 }
+            }
+        }
+        // 경로를 받는 읽기 도구(#1850): 로컬 토큰 파일을 가리키는지만 본다. 세션의 처리를 부르지 않는다
+        "/read-guard" => {
+            if !readable {
+                return reply(200, answer("pre_tool_deny", Some(UNREADABLE_READ_DENY)));
+            }
+            match local_token_refusal(h, input) {
+                Some(deny) => reply(200, answer("pre_tool_deny", Some(deny))),
+                None => reply(200, answer("none", None)),
             }
         }
         "/stop" => match guarded(async { h.stop(input).await }).await {
