@@ -68,11 +68,43 @@ export interface QuotaWindowInput {
   resetsAt?: string;
 }
 
+/** 한도를 읽는 데 성공한 때의 5시간 창 하나(#1864). 소모 속도를 재는 표본이다 */
+export interface QuotaSample {
+  /** 읽은 시각(ISO) */
+  at: string;
+  /** 0~100 */
+  usedPercent: number;
+  /** 그때의 초기화 시각(ISO) */
+  resetsAt: string;
+}
+
 /** 고르는 순간에 새로 묻지 않고 캐시에서 꺼낸 한도. 없으면(undefined) 모름이다 */
 export interface QuotaInput {
   windows: readonly QuotaWindowInput[];
   /** 읽은 시각(ISO). 없거나 30분보다 오래됐으면 모름으로 본다 */
   fetchedAt?: string;
+  /**
+   * 5시간 창의 표본(오래된 것부터, #1864). 마지막 표본은 windows·fetchedAt과 같은 읽기여야 한다. 없으면 소모 속도를 보지 않는다(결과에 burn 없음).
+   * Rust는 마지막 `QUOTA_SAMPLE_LIMIT`개만 읽는다
+   */
+  fiveHourSamples?: readonly QuotaSample[];
+}
+
+/** 소모 속도 표본의 개수 상한. Rust 판정(cli_router.rs의 BURN_MAX_SAMPLES)과 같은 수다 */
+export const QUOTA_SAMPLE_LIMIT = 24;
+
+/**
+ * 최근 소모 속도로 본 5시간 창(#1864). unknown 모름 · not_exhausting 속도 0(바닥나지 않음) · after_reset 초기화 뒤에 바닥(이 창에서는 바닥나지 않음) ·
+ * near_reset 초기화 전 10분 안쪽에 바닥 · before_reset 초기화보다 10분 넘게 일찍 바닥(모델 고르기가 한 단계 내린다)
+ */
+export interface QuotaBurn {
+  state: 'unknown' | 'not_exhausting' | 'after_reset' | 'near_reset' | 'before_reset';
+  unknownReason?: string;
+  /** 시간당 사용률(%, 소수 넷째 자리) */
+  ratePerHour?: number;
+  /** 이 속도면 바닥나는 시각(epoch ms) */
+  exhaustsAtMs?: number;
+  resetsAtMs?: number;
 }
 
 export interface QuotaRouteRequest {
@@ -102,7 +134,8 @@ export interface QuotaRouteDecision {
   base: CliTier;
   /** 한도 때문에 올렸는지 내렸는지(stickiness를 넣은 단계와 견준다) */
   adjustment: 'up' | 'down' | 'none';
-  quota: { known: boolean; unknownReason?: string; pressure: boolean; severe: boolean; windows: QuotaWindowView[] };
+  /** pressure는 지금의 압박(여유·사용률)과 바닥 예상(burn.state가 before_reset)을 합친 것이다. burn은 표본을 넘겼을 때만 있다 */
+  quota: { known: boolean; unknownReason?: string; pressure: boolean; severe: boolean; windows: QuotaWindowView[]; burn?: QuotaBurn };
 }
 
 function epochMs(iso: string | undefined): number | undefined {
@@ -120,14 +153,32 @@ function epochMs(iso: string | undefined): number | undefined {
  *    압박일 때만 stickiness를 깬다. 만들기는 sonnet 아래로 가지 않고, 질문은 언제나 haiku.
  *  - 모름(값 없음·읽은 시각 없음·30분 넘음·쓸 수 있는 창 없음)이면 `routeCliTier`와 같은 단계·이유다(fable 없음).
  *  - 초기화 시각이 지난 창은 옛 값이라 쓰지 않는다.
+ *  - 바닥 예상(#1864): `quota.fiveHourSamples`가 있으면 최근 소모 속도로 5시간 창이 바닥나는 때를 예상한다(`estimateFiveHourBurn`과 같은 계산).
+ *    초기화보다 10분 넘게 일찍 바닥나면 압박으로 보고 한 단계 내린다(지금의 압박과 합쳐도 한 번만, 그때는 fable로 올리지 않는다).
+ *    모름이면 판정·이유가 표본 없이 고른 것과 같다. "바닥나지 않음"은 지금의 내리기를 풀지 않는다.
  */
 export function routeCliTierWithQuota(request: QuotaRouteRequest, quota: QuotaInput | undefined, nowMs: number): QuotaRouteDecision {
-  const quotaJson =
-    quota === undefined
-      ? undefined
-      : JSON.stringify({
-          windows: quota.windows.map((window) => ({ kind: window.kind, usedPercent: window.usedPercent, resetsAtMs: epochMs(window.resetsAt) ?? null })),
-          fetchedAtMs: epochMs(quota.fetchedAt) ?? null,
-        });
+  const quotaJson = quota === undefined ? undefined : quotaToJson(quota);
   return JSON.parse(native.routeCliTierWithQuota(request.prompt, request.intent, request.stickyTier, quotaJson, nowMs)) as QuotaRouteDecision;
+}
+
+/** 한도 값을 Rust 입력으로. 읽지 못하는 시각은 null(Rust가 모름으로 본다) */
+function quotaToJson(quota: QuotaInput): string {
+  return JSON.stringify({
+    windows: quota.windows.map((window) => ({ kind: window.kind, usedPercent: window.usedPercent, resetsAtMs: epochMs(window.resetsAt) ?? null })),
+    fetchedAtMs: epochMs(quota.fetchedAt) ?? null,
+    ...(quota.fiveHourSamples !== undefined
+      ? { fiveHourSamples: quota.fiveHourSamples.map((sample) => ({ atMs: epochMs(sample.at) ?? null, usedPercent: sample.usedPercent, resetsAtMs: epochMs(sample.resetsAt) ?? null })) }
+      : {}),
+  });
+}
+
+/**
+ * 5시간 창이 최근 소모 속도로 바닥나는 때(#1864). 사용량 카드가 쓴다. 모델 고르기(`routeCliTierWithQuota`)의 `quota.burn`과 같은 Rust 계산·같은 입력이다.
+ *  - 같은 주기의 표본만 쓴다(초기화 시각이 1분 넘게 달라졌거나 사용률이 줄었으면 그 앞은 버린다). 시각이 같거나 거꾸로 간 표본에서도 끊는다.
+ *  - 속도 = 최근 60분 안의 가장 이른 표본과 마지막 표본의 사용률 차이 / 시간. 표본 둘 미만·간격 15분 미만·틀린 값·한도 모름이면 모름.
+ *  - 바닥 예상 = 마지막 표본 시각 + 남은 사용률 / 속도. 속도가 0이면 바닥나지 않음.
+ */
+export function estimateFiveHourBurn(quota: QuotaInput, nowMs: number): QuotaBurn {
+  return JSON.parse(native.estimateFiveHourBurn(quotaToJson(quota), nowMs)) as QuotaBurn;
 }

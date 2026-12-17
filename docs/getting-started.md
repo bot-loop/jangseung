@@ -35,8 +35,8 @@ jangseung
 ## 2. 저장소 설치
 
 ```bash
-git clone https://github.com/dj258255/b-studio.git
-cd b-studio
+git clone https://github.com/dj258255/jangseung.git
+cd jangseung
 corepack enable
 pnpm install
 ```
