@@ -104,6 +104,10 @@ impl RunHost for FakeHost {
 struct Passing;
 
 impl RunEffects for Passing {
+    fn save_local_edits(&self) -> jangseung_server::engine::terminal_core::BoxFut<'_, Result<Option<jangseung_guard::js_json::JsValue>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn relaying(&self) -> BoxFut<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
@@ -133,6 +137,14 @@ impl FakeClose {
 }
 
 impl CloseHost for FakeClose {
+    fn local(&self) -> bool {
+        false
+    }
+
+    fn keep_agent_changes(&self) -> jangseung_server::engine::terminal_core::BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
+
     fn run_host(&self) -> &dyn RunHost {
         &*self.host
     }

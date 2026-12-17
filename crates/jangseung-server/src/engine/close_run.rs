@@ -7,7 +7,7 @@
 //! 닫기 시작(`begin_terminal_close`가 `None`이면 아무것도 하지 않는다) → 중단 신호 올리기 → 되돌리기 또는 알림 → 끝 글 → 떼기 → (코어가 점유를 `await` 없이 푼다) → 끝 알림.
 //! 단계마다 효과는 **던지지 않는다**(코어는 콜백이 끝나면 다음 단계로 간다). 실패는 삼키지 않고 글(되돌리지 못한 이유 `revertError`)이나 `eprintln!`로 남긴다.
 //! - `revert_run`·`revert_host_only`: 파일을 되돌리고(`close_revert::revert_run`) 서비스를 다시 띄운다(`revert_restart::finish_revert`). 어느 쪽이 `Err`이든 되돌리지 못한 것이고 이유는 `revertError`에 글로 남아
-//!   끝 글이 "변경을 되돌리지 못했습니다: …"로 말한다. Node는 `keepAgentChanges`로 폴백하지만 내 폴더 방식은 이 엔진이 열지 않아 닿지 않는다.
+//!   끝 글이 "변경을 되돌리지 못했습니다: …"로 말한다. 내 폴더 세션이면 남은 변경을 검증 안 된 에이전트 변경으로 기억한다(`keepAgentChanges`, ADR-353).
 //!   파일을 이미 되돌린 뒤 서비스 다시 띄우기가 `Err`여도 같은 글이 나간다(Node의 `revert` `catch`와 같다). 되돌린 파일이 있으면 다음 요청의 에이전트에게 알리는 글(`reverted_terminal_note`)을 쌓는다.
 //! - `notice_platform`: 샌드박스·도커 쪽 문제를 알리는 글(`platform_notice_text`)을 낸다. 되돌리지 않는다.
 //! - `build_summary`: 되돌리기가 끝난 뒤 결과를 말하는 글을 붙인다(`closed_summary`). 사유 글에는 "되돌렸다"를 미리 쓰지 않는다. 글을 만들지 못하면(한도 설정 오류) 로그를 남기고 요약을 바꾸지 않는다(Node는 던지고 코어가 로그만 남긴다).
@@ -40,7 +40,7 @@
 //!   끝 알림 단계는 신호를 다시 읽어 `run_finished`와 관측 기록을 건너뛴다.
 //!
 //! # Node와 다른 점
-//! 1. `keepAgentChanges`(켜는 중이거나 되돌리기 실패의 폴백)를 옮기지 않았다. 내 폴더 방식은 `check_eligibility`가 거절해 이 엔진에서는 늘 아무것도 하지 않는 함수다.
+//! 1. (ADR-353으로 옮겼다) `keepAgentChanges`: 켜는 중이거나 켜지 못해 되돌리지 않는 닫기(`kept`)와 되돌리기 실패에서 부른다. 내 폴더 세션의 터미널 열기는 아직 501이라(`check_eligibility`) 바깥 요청으로는 닿지 않는다.
 //! 2. 정체 감시를 멈추지 않는다(감시가 없다). 3. 실행 시작 시각은 `opened_ms`다. 4. 닫기 Future를 버려도 열린 실행 자리를 비운다(Node는 끝까지 돈다).
 //!
 //! # 이음 때 고칠 곳
@@ -139,6 +139,10 @@ pub trait CloseHost: Send + Sync {
     fn ready(&self) -> bool;
     /// `session.bootPromise !== undefined`: 샌드박스를 켠 적 있다
     fn booted(&self) -> bool;
+    /// `session.snapshot.workspace === 'local'`: 내 폴더 세션이다(만들 때 정했다)
+    fn local(&self) -> bool;
+    /// `keepAgentChanges(session)`: 되돌리지 않고 닫는 실행이 남긴 바뀐 파일을 검증 안 된 에이전트 변경으로 기억한다(내 폴더 방식만, ADR-218·353). 던지지 않는다
+    fn keep_agent_changes(&self) -> BoxFut<'_, ()>;
     /// 사람 한도 설정을 읽는 환경
     fn env(&self) -> &Env;
     /// `session.snapshot.tokenLimit`. 한도가 없으면 `Ok(None)`, 읽지 못하는 꼴이면 `Err`
@@ -213,8 +217,8 @@ async fn abandon_inner(host: &dyn CloseHost, run: &Arc<ActiveRun>, input: &Aband
         status: input.status,
         stopping: host.stopping(),
         platform_failure: platform_failure.is_some(),
-        // 내 폴더 방식은 이 엔진이 열지 않는다(`check_eligibility`)
-        local: false,
+        // 내 폴더 세션은 플랫폼 실패에도 되돌린다(코어: 다음 요청이 직접 수정으로 커밋하므로 남겨 둘 수 없다)
+        local: host.local(),
         ready: host.ready(),
         booted: host.booted(),
         has_reason: reason.is_some(),
@@ -232,6 +236,11 @@ async fn abandon_inner(host: &dyn CloseHost, run: &Arc<ActiveRun>, input: &Aband
         rh.state().begin_terminal_close(run.ticket, CloseKind::Abandon(facts))
     };
     let decision = decision?;
+    // 켜는 중이거나 켜지 못해 되돌리지 않고 닫는다. 그 파일은 이 실행이 바꾼 것이다: 다음 요청이 직접 수정으로 커밋하지 않게 기억한다(내 폴더 세션, ADR-218).
+    // 점유를 푸는 단계 앞에서 한다 — 푼 뒤에 기억하면 그 사이 온 요청이 먼저 커밋한다
+    if decision.text == CloseText::Kept {
+        host.keep_agent_changes().await;
+    }
     let stopped = decision.text == CloseText::Stopped;
     let cancelled = input.status == EndStatus::Cancelled;
     // 부른 쪽에 돌려주는 글. 멈추는 중이면 끝 글은 정해진 글이지만 돌려주는 것은 사유 그대로다
@@ -306,6 +315,8 @@ async fn revert_step(host: &dyn CloseHost, run: &ActiveRun, cancelled: bool, hos
             eprintln!("[b-studio] 되돌리기 실패: {error}");
             *lock(reverted) = None;
             *lock(revert_error) = error;
+            // 되돌리지 못한 변경은 이 실행이 바꾼 것이다. 다음 요청이 직접 수정으로 커밋하지 않게 기억한다(내 폴더 세션, ADR-218)
+            host.keep_agent_changes().await;
         }
     }
 }
@@ -526,6 +537,14 @@ impl CloseHost for EngineCloseHost {
 
     fn booted(&self) -> bool {
         self.boot().boot_done().is_some()
+    }
+
+    fn local(&self) -> bool {
+        self.boot().is_local()
+    }
+
+    fn keep_agent_changes(&self) -> BoxFut<'_, ()> {
+        Box::pin(async move { super::local_edits::keep_agent_changes(self.boot(), self.shared(), self.id(), None).await })
     }
 
     fn env(&self) -> &Env {

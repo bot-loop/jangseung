@@ -328,6 +328,10 @@ impl FakeEffects {
 }
 
 impl RunEffects for FakeEffects {
+    fn save_local_edits(&self) -> jangseung_server::engine::terminal_core::BoxFut<'_, Result<Option<jangseung_guard::js_json::JsValue>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn relaying(&self) -> BoxFut<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }

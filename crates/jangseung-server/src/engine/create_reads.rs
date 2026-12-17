@@ -627,7 +627,7 @@ fn to_value(value: &Value) -> Result<JsValue, ReadFailure> {
     parse_encoded(&value.to_string()).map_err(|_| ReadFailure::Unknown("값을 JS 값으로 읽지 못했습니다".to_owned()))
 }
 
-/// 저장 파일 본문의 입력(`persistedBody(session)`). `agentLedger`는 터미널 텔레메트리를 받은 뒤에만 있다(#1816). `keptAgentChanges`는 없다(이 엔진은 만들지 않는다). `terminalConversation`은 훅이 기억한 뒤에만 있다(ADR-279)
+/// 저장 파일 본문의 입력(`persistedBody(session)`). `agentLedger`는 터미널 텔레메트리를 받은 뒤에만 있다(#1816). `keptAgentChanges`는 내 폴더 방식에서 기억이 있을 때만 있다(ADR-353). `terminalConversation`은 훅이 기억한 뒤에만 있다(ADR-279)
 pub struct PersistedInput<'a> {
     /// 사용량 장부(`agentLedger`, #1816). 요청을 받은 뒤에만 있다. 없으면 키를 적지 않는다
     pub agent_ledger: Option<&'a JsValue>,
@@ -644,6 +644,8 @@ pub struct PersistedInput<'a> {
     pub provider: &'a str,
     pub preview_token: &'a str,
     pub git: Option<&'a GitMemory>,
+    /// 검증 안 된 에이전트 변경 기억(`session.keptAgentChanges`, 내 폴더 방식만, ADR-353). 비면 키를 적지 않는다(옛 파일과 바이트가 같다)
+    pub kept_agent_changes: &'a [String],
     /// 게이트를 거친 체크포인트 sha(`session.gatedCheckpoints`, H6d-1). 비면 키를 적지 않는다(옛 파일과 바이트가 같다). 40자리 소문자 16진수가 아닌 글자가 있으면 모른다(`Unknown`)
     pub gated_checkpoints: &'a [String],
 }
@@ -681,7 +683,9 @@ pub fn persisted_session_bytes_with(input: &PersistedInput<'_>, record: &Session
         ("sandbox", Some(object(vec![("id", Some(JsValue::str(input.sandbox_id))), ("provider", Some(JsValue::str(input.provider)))]))),
         ("previewToken", Some(JsValue::str(input.preview_token))),
         ("git", input.git.map(GitMemory::to_value)),
-        // `keptAgentChanges` 다음(이 엔진은 만들지 않는다). 비면 키를 적지 않는다: `...(gatedCheckpoints?.length > 0 ? { gatedCheckpoints } : {})`
+        // `git` 다음, `gatedCheckpoints` 앞. 비면 키를 적지 않는다: `...(keptAgentChanges?.length > 0 ? { keptAgentChanges } : {})`
+        ("keptAgentChanges", (!input.kept_agent_changes.is_empty()).then(|| JsValue::Arr(input.kept_agent_changes.iter().map(JsValue::str).collect()))),
+        // 비면 키를 적지 않는다: `...(gatedCheckpoints?.length > 0 ? { gatedCheckpoints } : {})`
         ("gatedCheckpoints", (!input.gated_checkpoints.is_empty()).then(|| JsValue::Arr(input.gated_checkpoints.iter().map(JsValue::str).collect()))),
     ]);
     build_session_bytes(record, &json_out::stringify(&head), &json_out::stringify(&tail), true).map_err(ReadFailure::Unknown)

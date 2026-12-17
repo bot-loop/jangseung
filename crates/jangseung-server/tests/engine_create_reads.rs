@@ -449,6 +449,7 @@ async fn 스냅샷과_저장_파일_본문이_진짜_ts와_같다() {
             provider: text(fixed, "provider"),
             preview_token: text(fixed, "previewToken"),
             git: git.as_ref(),
+            kept_agent_changes: &[],
             gated_checkpoints: &gated,
         })
         .unwrap();
