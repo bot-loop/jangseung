@@ -36,13 +36,15 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 const REFRESH: Duration = Duration::from_secs(5);
 
 fn overview_of(app: &Arc<EngineApp>, shared: &Shared) -> Result<Overview, String> {
-    compute(&Ports { shared, terminals: app.terminals(), env: app.env(), pending: app.pending_files() })
+    let pending = super::agents_pending::of(shared);
+    compute(&Ports { shared, terminals: app.terminals(), env: app.env(), pending: &pending })
 }
 
 /// 시험용: `GET /api/agents`가 계산하는 목록을 계산하되, 세션 표 잠금을 쥔 동안 세션마다 `gap`을 부른다(`compute_gap`, #1849)
 #[doc(hidden)]
 pub fn overview_gap(app: &Arc<EngineApp>, shared: &Shared, gap: &dyn Fn()) -> Result<Overview, String> {
-    super::agents_overview::compute_gap(&Ports { shared, terminals: app.terminals(), env: app.env(), pending: app.pending_files() }, gap)
+    let pending = super::agents_pending::of(shared);
+    super::agents_overview::compute_gap(&Ports { shared, terminals: app.terminals(), env: app.env(), pending: &pending }, gap)
 }
 
 fn refuse(reason: &str) -> Response {

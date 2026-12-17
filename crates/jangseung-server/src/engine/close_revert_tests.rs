@@ -32,6 +32,8 @@ struct Fake {
     reload_ok: bool,
     ancestor: bool,
     uncommit: Result<u64, String>,
+    /// 바뀐 파일 수 기억 버리기(`invalidate`·`refresh`)도 기록에 남긴다(#1895). 끄면 기존 순서 시험이 그대로다
+    track_pending: bool,
 }
 
 impl Fake {
@@ -51,6 +53,7 @@ impl Fake {
             reload_ok: true,
             ancestor: false,
             uncommit: Ok(0),
+            track_pending: false,
         }
     }
 
@@ -145,6 +148,17 @@ impl RevertEffects for Fake {
         self.push("reload".to_owned());
         let ok = self.reload_ok;
         Box::pin(async move { ok })
+    }
+    fn invalidate_pending(&self) {
+        if self.track_pending {
+            self.push("invalidate".to_owned());
+        }
+    }
+    fn refresh_pending(&self) -> BoxFut<'_, ()> {
+        if self.track_pending {
+            self.push("refresh".to_owned());
+        }
+        Box::pin(async {})
     }
 }
 
@@ -673,4 +687,59 @@ async fn 열기_앞_맞추기는_되돌렸으면_알림과_글을_남기고_되�
     bad.restores.lock().unwrap().push_back(Err("실패".to_owned()));
     let error = realign_before_run(&bad).await.unwrap_err();
     assert!(error.contains("되돌리지 못했습니다: 실패"), "{error}");
+}
+
+// ───────────────────────── desk 목록의 바뀐 파일 수(#1895) ─────────────────────────
+
+#[tokio::test]
+async fn 바뀐_파일_수_기억은_버린_뒤에_버리고_문서_체크포인트를_기억하기_전에_새로_읽는다() {
+    let mut fx = Fake::new().heads(vec![head("cp1", Some("main")), head("d1", Some("main")), head("d1", Some("main"))]);
+    fx.pending = Ok(vec!["docs/a.md".to_owned(), "src/x.ts".to_owned()]);
+    fx.commit = Ok(Some(docs_checkpoint("d1", &["docs/a.md"])));
+    fx.track_pending = true;
+    run(&fx).await.unwrap();
+    assert_eq!(
+        fx.log(),
+        ["head_state", "pending", "commit_docs:docs/a.md@cp1", "discard", "invalidate", "ignored:cp1", "docs_checkpoint:d1", "refresh", "head_state", "remember:d1/main/d1", "head_state"],
+        "Node: 버린 뒤 invalidate, `rememberGit`의 첫 줄에서 refresh"
+    );
+}
+
+#[tokio::test]
+async fn 버리기가_실패해도_바뀐_파일_수_기억은_버린다() {
+    let mut fx = Fake::new();
+    fx.discard = Err("보관본을 쓰지 못함".to_owned());
+    fx.track_pending = true;
+    assert!(run(&fx).await.is_err());
+    assert_eq!(fx.log(), ["head_state", "pending", "discard", "invalidate"], "버리다 실패해도 일부 바뀌었을 수 있다");
+}
+
+#[tokio::test]
+async fn 풀기와_되돌리기는_성공하든_실패하든_바뀐_파일_수_기억을_버린다() {
+    let mut fx = ahead();
+    fx.track_pending = true;
+    realign_git(&fx, &memory("cp1"), true).await.unwrap();
+    assert_eq!(fx.log()[..3], ["head_state", "uncommit:cp1", "invalidate"]);
+
+    let mut failed = ahead();
+    failed.uncommit = Err("풀지 못함".to_owned());
+    failed.track_pending = true;
+    assert!(realign_git(&failed, &memory("cp1"), true).await.is_err());
+    assert_eq!(failed.log(), ["head_state", "uncommit:cp1", "invalidate"]);
+
+    for restored in [Ok(outcome(&["x.txt"], "p", None)), Err("되돌리지 못함".to_owned())] {
+        let mut fx = Fake::new().heads(vec![head("c2", Some("other")), head("cp1", Some("main"))]);
+        fx.track_pending = true;
+        fx.restores.lock().unwrap().push_back(restored);
+        realign_git(&fx, &memory("cp1"), true).await.unwrap();
+        assert_eq!(fx.log()[..3], ["head_state", "restore:main/cp1", "invalidate"]);
+    }
+}
+
+#[tokio::test]
+async fn 맞출_것이_없으면_바뀐_파일_수_기억을_건드리지_않는다() {
+    let mut fx = Fake::new();
+    fx.track_pending = true;
+    assert!(matches!(realign_git(&fx, &memory("cp1"), true).await.unwrap(), Realignment::Same));
+    assert_eq!(fx.log(), ["head_state"]);
 }

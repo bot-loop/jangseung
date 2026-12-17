@@ -52,7 +52,7 @@ use serde_json::{json, Value};
 use super::boot_run::{LiveBoot, ResumeInfo};
 use super::cancel_run::driver_refusal;
 use super::cleanup::iso_now;
-use super::close_revert::{discard_working_copy, EngineRevertEffects};
+use super::close_revert::{discard_working_copy, EngineRevertEffects, RevertEffects};
 use super::create;
 use super::create_reads::{describe_repository, initial_git_memory, resolve_service_selection, starting_project_views, token_limit, ReadFailure, RepoPlace};
 use super::create_run::{declares_evaluation_assets, non_empty_list, CatchPanic};
@@ -350,7 +350,10 @@ async fn apply(app: &Arc<EngineApp>, shared: &Shared, id: &str, checked: Checked
     let fx = EngineRevertEffects::new(old.clone(), shared.clone(), id);
 
     // 끝내지 못한 요청이 남긴 변경은 게이트를 지나지 않았으므로 버린다. 문서는 먼저 지키고 남은 변경은 보관본을 남긴 뒤 버린다(`discardWorkingCopy`)
-    let (docs, discarded, notices) = match discard_working_copy(&fx, old.git_memory().as_ref(), true).await {
+    let discarded = discard_working_copy(&fx, old.git_memory().as_ref(), true).await;
+    // 버린 작업 복사본의 바뀐 파일 수는 멈추기 전에 기억한 값과 다르다(#1895. Node는 여기서 버리지 않는다: 화면용 값이라 더 버리는 쪽이다)
+    fx.invalidate_pending();
+    let (docs, discarded, notices) = match discarded {
         Ok(done) => done,
         Err(reason) => return error_json(500, &format!("작업 복사본을 마지막 체크포인트로 돌리지 못해 이어서 작업하지 않았습니다: {reason}")),
     };

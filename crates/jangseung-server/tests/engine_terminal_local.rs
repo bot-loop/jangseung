@@ -509,3 +509,33 @@ fn 멈출_때_열린_실행이_있는_내_폴더_세션만_모든_파일을_기�
     assert_eq!(kept_on_stop(true, false, &existing), None, "열린 실행이 없으면 그대로");
     assert_eq!(kept_on_stop(false, true, &existing), None, "작업 복사본 방식은 기억하지 않는다");
 }
+
+// ═════════════════════════ desk 목록의 바뀐 파일 수(#1895) ═════════════════════════
+
+#[tokio::test]
+async fn 직접_수정을_체크포인트로_남긴_직후_목록의_바뀐_파일_수는_새로_읽은_0이다() {
+    use jangseung_server::engine::agents_pending;
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    user_repository(&world);
+    let (engine, id) = local_session(&world).await;
+    let user = world.project_dir();
+    write(&user.join("app/readme.txt"), "사람이 IDE에서 고침\n");
+    write(&user.join("app/human.txt"), "사람이 만듦\n");
+    let (_, shared) = engine.app.live_session(&id).expect("세션");
+    let cache = agents_pending::of(&shared);
+    // 기다림 상한은 단위 시험이 본다: 기계가 바빠 읽기가 2초를 넘겨도 흔들리지 않게 넉넉히 둔다
+    cache.set_refresh_timeout(std::time::Duration::from_secs(60));
+    // 목록이 읽어 2를 기억했다(5초 동안 다시 읽지 않는다)
+    let mut seen = None;
+    for _ in 0..400 {
+        seen = cache.get(&id, &shared);
+        if seen == Some(2) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(seen, Some(2), "목록이 바뀐 파일 수를 기억하지 못했다");
+    save(&engine, &id).await.expect("저장").expect("체크포인트");
+    assert_eq!(cache.get(&id, &shared), Some(0), "직접 수정을 남긴 뒤에도 남기기 전에 기억한 바뀐 파일 수가 남았다");
+}

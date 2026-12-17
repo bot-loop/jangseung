@@ -127,8 +127,6 @@ pub struct EngineApp {
     first_request_wait: (Duration, Duration),
     /// 지금 열린 에이전트 목록 통로 수(`open`, ADR-341)
     agent_streams: AtomicUsize,
-    /// 세션마다 기억하는 바뀐 파일 수(`pendingFilesCache`, ADR-341). 서버마다 하나다
-    pending_files: Arc<super::agents_pending::PendingFiles>,
     /// 규칙으로 고르기의 규칙 파일 캐시(Node `readBackendRules`의 `cache`, ADR-349). 서버마다 하나다
     backend_rules: Arc<super::backend_rules::RulesCache>,
 }
@@ -317,7 +315,6 @@ impl EngineApp {
             host_backend: Mutex::new(None),
             first_request_wait: (Duration::from_millis(10_000), Duration::from_millis(250)),
             agent_streams: AtomicUsize::new(0),
-            pending_files: Arc::default(),
             backend_rules: Arc::default(),
         }
     }
@@ -328,10 +325,6 @@ impl EngineApp {
 
     pub(super) fn agent_streams(&self) -> &AtomicUsize {
         &self.agent_streams
-    }
-
-    pub(super) fn pending_files(&self) -> &Arc<super::agents_pending::PendingFiles> {
-        &self.pending_files
     }
 
     /// 시험용: 첫 요청의 실행 시작을 기다리는 상한과 확인 간격
