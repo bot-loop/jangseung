@@ -100,6 +100,10 @@ impl RunHost for FakeHost {
 struct Passing;
 
 impl RunEffects for Passing {
+    fn save_local_edits(&self) -> jangseung_server::engine::terminal_core::BoxFut<'_, Result<Option<jangseung_guard::js_json::JsValue>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn relaying(&self) -> BoxFut<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
@@ -132,6 +136,8 @@ struct FakeClose {
     stopping: Mutex<Vec<bool>>,
     ready: AtomicBool,
     booted: AtomicBool,
+    /// 내 폴더 세션인가(`local()`)
+    local: AtomicBool,
     revert: Mutex<RevertBehavior>,
     /// 되돌리기가 불린 순간 중단 신호가 이미 올라 있었는가
     cancel_seen: Mutex<Vec<bool>>,
@@ -151,6 +157,7 @@ impl FakeClose {
             stopping: Mutex::new(vec![false]),
             ready: AtomicBool::new(true),
             booted: AtomicBool::new(true),
+            local: AtomicBool::new(false),
             revert: Mutex::new(RevertBehavior::Ok(ClosedRevert { files: vec![], kept_docs: vec![] })),
             cancel_seen: Mutex::new(Vec::new()),
             run: Mutex::new(None),
@@ -197,6 +204,14 @@ impl FakeClose {
 }
 
 impl CloseHost for FakeClose {
+    fn local(&self) -> bool {
+        self.local.load(Ordering::SeqCst)
+    }
+
+    fn keep_agent_changes(&self) -> jangseung_server::engine::terminal_core::BoxFut<'_, ()> {
+        Box::pin(async move { self.note("keep") })
+    }
+
     fn run_host(&self) -> &dyn RunHost {
         &*self.host
     }
@@ -286,7 +301,8 @@ fn files(names: &[&str]) -> Vec<String> {
 
 // ───────────────────────── 단계 순서 ─────────────────────────
 
-/// 진짜 TS의 닫기 판정 벡터 전부(내 폴더 방식은 이 엔진이 열지 않으니 뺀다)로: 판정이 내린 일이 이 모듈의 단계로 그대로 나타나고, 끝 알림이 판정의 끝 상태로 나간다
+/// 진짜 TS의 닫기 판정 벡터 전부(내 폴더 방식 포함, ADR-353)로: 판정이 내린 일이 이 모듈의 단계로 그대로 나타나고, 끝 알림이 판정의 끝 상태로 나간다.
+/// 내 폴더 세션이 되돌리지 않고 닫으면(`kept`) 점유를 풀기 전에 남은 변경을 기억한다(`keepAgentChanges`)
 #[tokio::test]
 async fn 닫기_판정_벡터_전부에서_판정이_내린_단계만_순서대로_돈다() {
     let vectors: Value = serde_json::from_str(include_str!("../../../apps/studio/lib/server/session-terminal-close-vectors.json")).expect("벡터 파일");
@@ -295,11 +311,10 @@ async fn 닫기_판정_벡터_전부에서_판정이_내린_단계만_순서대�
         let Some(rest) = key.strip_prefix("session-terminal-close-legacy:legacyClose(") else { continue };
         let facts: Value = serde_json::from_str(rest.strip_suffix(')').unwrap()).unwrap();
         let facts = &facts[0];
-        if facts["local"].as_bool().unwrap() {
-            continue;
-        }
+        let local = facts["local"].as_bool().unwrap();
         let expected = &vector["v"];
         let fake = FakeClose::new();
+        fake.local.store(local, Ordering::SeqCst);
         let run = fake.open("요청").await;
         fake.set_stopping(&[facts["stopping"].as_bool().unwrap()]);
         fake.ready.store(facts["ready"].as_bool().unwrap(), Ordering::SeqCst);
@@ -320,6 +335,14 @@ async fn 닫기_판정_벡터_전부에서_판정이_내린_단계만_순서대�
             Some(want) => assert!(steps.len() == 1 && steps[0].starts_with(want.as_str()), "{key}: 단계 {steps:?} != {want}"),
             None => assert!(steps.is_empty(), "{key}: 단계가 없어야 한다: {steps:?}"),
         }
+        // 기억하기: 되돌리지 않는 닫기(`kept`)에서만, 그리고 점유를 풀기 전에
+        let keep_at = log.iter().position(|line| line == "keep");
+        let mirror_at = log.iter().position(|line| line == "mirror:busy=false,slot_empty=true");
+        if expected["text"] == "kept" {
+            assert!(keep_at.is_some() && keep_at < mirror_at, "{key}: 되돌리지 않고 닫으면 점유를 풀기 전에 기억한다: {log:?}");
+        } else {
+            assert!(keep_at.is_none(), "{key}: 기억하지 않는다: {log:?}");
+        }
         // 끝 알림은 늘 있고, 멈추는 중이 아니면 판정의 끝 상태로 `run_finished`가 나간다
         assert!(log.iter().any(|line| line == "mirror:busy=false,slot_empty=true"), "{key}: 떼고 푼 뒤에 끝 알림이어야 한다: {log:?}");
         let finished: Vec<Value> = fake.events().into_iter().filter(|event| event["type"] == "run_finished").collect();
@@ -333,8 +356,8 @@ async fn 닫기_판정_벡터_전부에서_판정이_내린_단계만_순서대�
         assert!(!fake.host.state.busy(), "{key}: 점유가 풀려야 한다");
         seen += 1;
     }
-    // 내 폴더 방식이 아닌 사례: 상태 3 x 멈춤 2 x 플랫폼 2 x 준비 2 x 켬 2 x 사유 2 = 96
-    assert_eq!(seen, 96, "벡터가 모두 돌아야 한다");
+    // 상태 3 x 멈춤 2 x 플랫폼 2 x 내 폴더 2 x 준비 2 x 켬 2 x 사유 2 = 192
+    assert_eq!(seen, 192, "벡터가 모두 돌아야 한다");
 }
 
 #[tokio::test]
@@ -439,6 +462,42 @@ async fn 되돌리지_못하면_이유를_글로_남기고_알림을_쌓지_않�
     assert!(!log.iter().any(|line| line.starts_with("note:")), "되돌리지 못했으면 알림을 쌓지 않는다: {log:?}");
     assert_eq!(fake.events()[0]["summary"], summary.as_str(), "끝 알림은 되돌리지 못했다고 말한다");
     assert!(!fake.host.state.busy() && fake.host.runs.current().is_none());
+}
+
+#[tokio::test]
+async fn 내_폴더_세션은_되돌리지_못하면_점유를_풀기_전에_남은_변경을_기억하고_작업_복사본_세션은_아니다() {
+    for local in [true, false] {
+        let fake = FakeClose::new();
+        fake.local.store(local, Ordering::SeqCst);
+        fake.set_revert(RevertBehavior::Err("보관본을 쓰지 못했습니다".to_owned()));
+        let run = fake.open("요청").await;
+        close(&fake, &run, abandon(EndStatus::Failed, Some("사유"))).await;
+        let log = fake.log();
+        let keep_at = log.iter().position(|line| line == "keep");
+        let mirror_at = log.iter().position(|line| line == "mirror:busy=false,slot_empty=true");
+        // 가짜는 내 폴더 여부와 상관없이 부름을 적는다(진짜 효과가 작업 복사본 세션에서 아무것도 하지 않는다). 부르는 자리와 순서만 본다
+        assert!(keep_at.is_some() && keep_at < mirror_at, "local={local}: {log:?}");
+    }
+    // 되돌렸으면 기억하지 않는다
+    let fake = FakeClose::new();
+    fake.local.store(true, Ordering::SeqCst);
+    let run = fake.open("요청").await;
+    close(&fake, &run, abandon(EndStatus::Failed, Some("사유"))).await;
+    assert!(!fake.log().contains(&"keep".to_owned()), "{:?}", fake.log());
+}
+
+#[tokio::test]
+async fn 내_폴더_세션의_플랫폼_쪽_문제는_알리지_않고_되돌린다() {
+    let fake = FakeClose::new();
+    fake.local.store(true, Ordering::SeqCst);
+    fake.set_revert(RevertBehavior::Ok(ClosedRevert { files: files(&["app/hello.txt"]), kept_docs: vec![] }));
+    let run = fake.open("요청").await;
+    let summary = close(&fake, &run, Abandon { status: EndStatus::Failed, reason: Some("검증 못함"), platform_failure: Some("도커가 응답하지 않습니다"), outcome_known: false }).await;
+    let log = fake.log();
+    assert_eq!(log[0], "revert:host_only=false,cancelled=false,read_only=false", "{log:?}");
+    assert!(!log.iter().any(|line| line.starts_with("notice:")), "{log:?}");
+    assert_eq!(summary, "검증 못함\n\n바뀐 파일 1개를 되돌렸습니다(대화 탭에서 되살릴 수 있습니다).");
+    assert_eq!(fake.events().iter().find(|event| event["type"] == "run_finished").unwrap()["platformFailure"], "도커가 응답하지 않습니다");
 }
 
 #[tokio::test]

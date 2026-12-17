@@ -511,6 +511,11 @@ impl RunEffects for EnginePromptEffects {
         Box::pin(async move { realign_before_run(&EngineRevertEffects::new(self.boot.clone(), self.shared.clone(), &self.id)).await })
     }
 
+    /// `saveLocalEdits(session)`(ADR-353): 내 폴더 방식이 아니면 아무것도 하지 않는다
+    fn save_local_edits(&self) -> BoxFut<'_, Result<Option<JsValue>, String>> {
+        Box::pin(async move { super::local_edits::save_local_edits(&self.boot, &self.shared, &self.id).await })
+    }
+
     fn pending_fingerprint(&self) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move {
             let mut repo = self.repo();

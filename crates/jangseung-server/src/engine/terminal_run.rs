@@ -82,11 +82,12 @@ pub struct EligibilityFacts {
     pub scope_bound: bool,
 }
 
-/// 실험 경로는 열지 않고 `Err`로 닫는다(E5). 내 폴더 방식은 `saveLocalEdits`·`keepAgentChanges`를, 다른 러너는 설정 쓰기 거절 다섯 개를,
-/// 컨테이너 방식은 `/workspace` 경로 규칙을, 쓰기 범위가 걸린 세션(E3)은 범위 검사를 옮기지 않았다. 막는 쪽: 모르면 거절한다
+/// 실험 경로는 열지 않고 `Err`로 닫는다(E5). 다른 러너는 설정 쓰기 거절 다섯 개를, 컨테이너 방식은 `/workspace` 경로 규칙을, 쓰기 범위가 걸린 세션(E3)은 범위 검사를 옮기지 않았다.
+/// 내 폴더 방식은 직접 수정 저장·에이전트 변경 기억·되돌리기를 옮겼지만(ADR-353, `local_edits`) 실행이 처음 쓰기에서 켜는 샌드박스의 내 폴더 방식(폴더 변경 알림 `relayChanges`)과
+/// 작업 폴더가 세션 폴더라고 보는 자리(터미널의 작업 폴더, 게이트의 같은 폴더 확인 등)를 옮기지 않아 아직 닫는다. 막는 쪽: 모르면 거절한다
 pub fn check_eligibility(facts: &EligibilityFacts) -> Result<(), String> {
     if facts.workspace_local {
-        return Err("내 폴더 방식의 터미널 실행은 이 엔진이 열지 않습니다(saveLocalEdits를 옮기지 않았습니다)".to_owned());
+        return Err("내 폴더 방식의 터미널 실행은 이 엔진이 아직 열지 않습니다(샌드박스 켜기와 폴더 변경 알림을 옮기지 않았습니다)".to_owned());
     }
     if facts.backend != "claude-code" {
         return Err(format!("{} 백엔드의 터미널 실행은 이 엔진이 열지 않습니다(claude-code만 엽니다)", facts.backend));
@@ -396,6 +397,8 @@ pub trait RunEffects: Send + Sync {
     fn relaying(&self) -> BoxFut<'_, Result<(), String>>;
     /// `realignGitBeforeRun`
     fn realign_git(&self) -> BoxFut<'_, Result<(), String>>;
+    /// `saveLocalEdits(session)`: 내 폴더 방식이면 스튜디오 밖의 수정을 체크포인트로 남긴다(ADR-353). 남겼으면 그 체크포인트, 작업 복사본 방식이거나 남길 것이 없으면 `None`
+    fn save_local_edits(&self) -> BoxFut<'_, Result<Option<JsValue>, String>>;
     /// `session.checkpoints.pendingFingerprint()`(H1). 읽기만 실행이 열릴 때만 부른다
     fn pending_fingerprint(&self) -> BoxFut<'_, Result<String, String>>;
     /// `liveWatchViolation(id)`: 지금 살아 있는 감시의 위반
@@ -513,14 +516,17 @@ pub async fn begin_terminal_run(host: &dyn RunHost, effects: &dyn RunEffects, re
     };
     // 여기부터 어떤 길로 나가도(오류·패닉·Future 버림) 보호자가 되돌린다
     let mut rollback = Rollback { host, ticket, armed: true };
-    // 2) 준비를 점유 아래에서: relaying → Git 맞추기(→ 내 폴더 방식의 saveLocalEdits는 이 엔진이 열지 않는다)
+    // 2) 준비를 점유 아래에서: relaying → Git 맞추기 → 스튜디오 밖의 수정 저장(내 폴더 방식, ADR-353)
     let prepared = async {
         effects.relaying().await?;
-        effects.realign_git().await
+        effects.realign_git().await?;
+        effects.save_local_edits().await
     }
     .await;
-    if let Err(error) = prepared {
-        return Ok(Begun::Busy(format!("{PREPARE_FAILED}{error}")));
+    match prepared {
+        Err(error) => return Ok(Begun::Busy(format!("{PREPARE_FAILED}{error}"))),
+        Ok(Some(checkpoint)) => host.emit(&local_edits_saved(checkpoint)),
+        Ok(None) => {}
     }
     // 3) 환경 읽기. 오타면 실행을 반쯤 열기 전에 던진다
     let get = |name: &str| host.env_var(name);
@@ -613,6 +619,11 @@ pub async fn begin_terminal_run(host: &dyn RunHost, effects: &dyn RunEffects, re
     }
     rollback.disarm();
     Ok(Begun::Opened(run))
+}
+
+/// `{ type: 'local_edits_saved', checkpoint, reason: 'request' }`
+fn local_edits_saved(checkpoint: JsValue) -> JsValue {
+    object(vec![("type", Some(JsValue::str("local_edits_saved"))), ("checkpoint", Some(checkpoint)), ("reason", Some(JsValue::str("request")))])
 }
 
 pub(super) fn agent_warning(run_id: &str, message: &str) -> JsValue {

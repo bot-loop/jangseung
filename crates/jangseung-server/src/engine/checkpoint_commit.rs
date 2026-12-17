@@ -253,7 +253,7 @@ fn pair_array(pairs: &[(String, String)]) -> Value {
 }
 
 /// `run(op, …)` 입력의 저장소 부분. 생성 파일 제공자가 있다는 사실(`hasExcludedFiles`)을 꼭 넘긴다(빠지면 생성 파일 대조가 꺼진다)
-fn call_input(repo: &Repo, extra: Value) -> Value {
+pub(super) fn call_input(repo: &Repo, extra: Value) -> Value {
     let mut input = json!({
         "root": repo.root,
         "gitBin": repo.git_bin,
