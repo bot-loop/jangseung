@@ -84,6 +84,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ]
@@ -181,6 +185,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -294,6 +302,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -405,6 +417,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -454,6 +470,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -564,6 +584,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ]
@@ -661,6 +685,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -762,6 +790,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ]
@@ -851,6 +883,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -950,6 +986,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -1059,6 +1099,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw 'q' $x `y`\n한/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -1165,6 +1209,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -1279,6 +1327,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -1389,6 +1441,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -1620,6 +1676,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -1781,6 +1841,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -1954,6 +2018,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -2125,6 +2193,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -2250,6 +2322,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -2361,6 +2437,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -2535,6 +2615,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -2648,6 +2732,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -2771,6 +2859,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",
@@ -2945,6 +3037,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -3056,6 +3152,10 @@
       "truecolor"
      ],
      [
+      "DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
       "PATH",
       "/gw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
      ],
@@ -3165,6 +3265,10 @@
      [
       "COLORTERM",
       "truecolor"
+     ],
+     [
+      "DISABLE_AUTOUPDATER",
+      "1"
      ],
      [
       "PATH",

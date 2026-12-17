@@ -169,6 +169,15 @@ describe('hostTerminalEnv', () => {
   });
 });
 
+describe('hostTerminalEnv: CLI 자동 업데이트(#1898)', () => {
+  it('터미널의 CLI는 세션 도중 스스로 업데이트하지 않는다: 업데이트가 띄운 자식 claude를 감시가 훅 없는 CLI로 본다', () => {
+    expect(hostTerminalEnv('/gateway', { HOME: '/h' }).DISABLE_AUTOUPDATER).toBe('1');
+    expect(hostTerminalEnv(undefined, { HOME: '/h' }).DISABLE_AUTOUPDATER).toBe('1');
+    // 넘길 이름으로 적고 다른 값을 줘도 우리 값이 이긴다
+    expect(hostTerminalEnv('/gateway', { JANGSEUNG_TERMINAL_ENV: 'DISABLE_AUTOUPDATER', DISABLE_AUTOUPDATER: '0' }).DISABLE_AUTOUPDATER).toBe('1');
+  });
+});
+
 describe('shellQuote', () => {
   it('빈칸과 작은따옴표가 든 경로도 한 덩어리로 만든다', () => {
     expect(shellQuote('/a b/c')).toBe("'/a b/c'");
