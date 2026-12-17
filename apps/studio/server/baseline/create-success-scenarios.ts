@@ -245,6 +245,10 @@ export const createSuccessScenarios: CreateSuccessScenario[] = [
       await writeClaudeConfig(world, trustOf(world.projectRoot));
       const first = await driver.create('내 폴더 방식 만들기', 'mine', { workspace: 'local' });
       if (!first) throw new Error('내 폴더 방식 세션을 만들지 못했습니다');
+      // 내 폴더 방식의 첫 체크포인트는 만들 때 새로 남기는 커밋이라(작업 복사본은 프로젝트의 커밋을 복제한다) sha가 커밋 시각(초)에 달린다.
+      // 같은 폴더로 다시 만든 세션과 같은 초에 남기면 두 sha가 같아지고 다른 초면 달라져, 사진의 sha 번호가 기계 속도에 달린다(트러블슈팅 1022).
+      // 다시 만들기 전에 다음 초까지 기다려 두 커밋의 시각이 늘 다르게 한다
+      const firstSecond = Math.floor(Date.now() / 1000);
       driver.observe('폴더 신뢰를 적지 않는다', 'claude.json', await readText(path.join(world.home, '.claude.json')));
       driver.observe('사용자 저장소는 그대로', 'user-git-status', await userStatus());
       await driver.create('같은 폴더의 두 번째 내 폴더 세션', 'busy', { workspace: 'local' });
@@ -252,6 +256,7 @@ export const createSuccessScenarios: CreateSuccessScenario[] = [
       await driver.get('목록', '/api/sessions');
       await driver.stream('이벤트 되감기', `/api/sessions/${first}/events`);
       await driver.request('멈추기', 'DELETE', `/api/sessions/${first}`);
+      while (Math.floor(Date.now() / 1000) <= firstSecond) await new Promise((resolve) => setTimeout(resolve, 20));
       const again = await driver.create('멈춘 뒤 같은 폴더로 다시 만들기', 'again', { workspace: 'local' });
       if (!again) throw new Error('멈춘 뒤 내 폴더 방식 세션을 다시 만들지 못했습니다');
       await driver.request('멈춘 세션 지우기', 'POST', `/api/sessions/${first}/delete`);
