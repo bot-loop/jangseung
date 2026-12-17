@@ -792,6 +792,28 @@ async fn 문서_커밋은_기억한_체크포인트가_아닌_head_위에는_만
     stop(&engine, &session.id).await;
 }
 
+/// #1879: 문서 지키기의 커밋도 선언을 읽기 전에 잡은 studio.yaml의 지문이 커밋 직전에 달라졌으면 커밋하지 않는다
+#[tokio::test]
+async fn 문서_커밋은_선언을_읽기_전에_잡은_지문이_달라졌으면_커밋하지_않는다() {
+    use jangseung_io::checkpoint_local::BASIS_CHANGED_REFUSED;
+    let _serial = SERIAL.lock().await;
+    let (world, engine, session) = fresh().await;
+    let work = world.work_dir(&session.id);
+    let first = head_sha(&world, &session.id);
+    write(&work.join("docs/a.md"), "문서\n");
+    let fx = effects(&engine, &session);
+    let (print, stamp) = fx.spec_basis().await.expect("지문");
+    // 내용은 그대로 다시 쓴다: 선언을 바꿨다 되돌려도 변경 시각은 남는다
+    std::fs::write(work.join("studio.yaml"), std::fs::read(work.join("studio.yaml")).unwrap()).unwrap();
+    let error = fx.commit_docs_with_basis(&["docs/a.md".to_owned()], &first, print, stamp).await.unwrap_err();
+    assert_eq!(error, BASIS_CHANGED_REFUSED);
+    assert_eq!(head_sha(&world, &session.id), first, "커밋하지 않았다");
+    let (print, stamp) = fx.spec_basis().await.expect("지문");
+    let made = fx.commit_docs_with_basis(&["docs/a.md".to_owned()], &first, print, stamp).await.unwrap().expect("체크포인트");
+    assert_eq!(made["files"], serde_json::json!(["docs/a.md"]));
+    stop(&engine, &session.id).await;
+}
+
 // ═════════════════════════ 진짜 TS와 견줌 ═════════════════════════
 
 const VECTORS: &str = include_str!("vectors/close-revert-vectors.json");

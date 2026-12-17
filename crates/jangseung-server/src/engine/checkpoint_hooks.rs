@@ -105,6 +105,33 @@ pub fn with_secrets_check(inner: Hook, check: SecretsCheck) -> Hook {
     })
 }
 
+/// 작업 복사본 studio.yaml의 지문을 지금 읽는 함수(#1879). 지문은 `close_revert::secret_spec_stamp`다
+pub type SpecStamp = Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send>> + Send + Sync>;
+
+/// 지문에 "없음"(`x:NotFound`) 말고 읽지 못한 까닭(`x:PermissionDenied` 등)이 들어 있는가. 지문은 `close_revert::secret_spec_stamp`의 `링크|대상` 꼴이다
+fn stamp_unreadable(stamp: &str) -> bool {
+    stamp.split('|').any(|part| part.starts_with("x:") && part != "x:NotFound")
+}
+
+/// 훅 세트의 `beforeCommit`을 "찾기를 만든 근거(studio.yaml의 지문)가 그대로인가"로 답하게 감싼다(#1879). `expected`는 시크릿 선언을 **읽기 전에** 잡은 지문이다.
+/// 커밋은 스테이징·트리 쓰기 뒤 `update-ref` 직전에 이것을 묻고, 지문이 다르거나 훅이 답하지 못하면 커밋하지 않는다(막는 쪽).
+/// 지문은 링크 자신과 가리키는 곳의 장치·inode·크기·수정·변경 시각이라 선언을 바꿨다 되돌려도(변경 시각이 달라진다) 다르다. 다른 요청은 감싼 훅에 그대로 넘긴다
+pub fn with_spec_guard(inner: Hook, expected: String, stamp: SpecStamp) -> Hook {
+    Arc::new(move |request: String| {
+        let (inner, expected, stamp) = (inner.clone(), expected.clone(), stamp.clone());
+        Box::pin(async move {
+            let parsed: Value = serde_json::from_str(&request).ok()?;
+            if parsed.get("op").and_then(Value::as_str) == Some("beforeCommit") {
+                let now = stamp().await;
+                // 읽지 못한 지문은 같아도 그대로라고 믿지 않는다(Node `stampUnreadable`과 같다): 두 번 다 같은 까닭으로 읽지 못하면 글이 같아 통과할 뻔했다
+                let current = !stamp_unreadable(&expected) && !stamp_unreadable(&now) && now == expected;
+                return Some(json!({ "ok": true, "current": current }).to_string());
+            }
+            inner(request).await
+        })
+    })
+}
+
 /// 훅 세트. `has_secrets`가 참이면 시크릿 훅은 답하지 않는다
 pub fn checkpoint_hook(ids: Arc<BackupIds>, has_secrets: bool, on_committed: Option<OnCommitted>) -> Hook {
     let excluded = excluded_hook();
@@ -228,6 +255,39 @@ mod tests {
         assert!(ask(&hook, json!({ "op": "findSecrets", "text": "x" })).await.is_none());
         assert!(ask(&hook, json!({ "op": "redact", "text": "x" })).await.is_none());
         assert!(ask(&hook, json!({ "op": "backupIdentity" })).await.is_some());
+    }
+
+    fn fixed_stamp(text: &'static str) -> SpecStamp {
+        Arc::new(move || Box::pin(async move { text.to_owned() }))
+    }
+
+    /// 커밋 직전 확인: 지문이 같을 때만 `current: true`다. 다른 요청은 감싼 훅이 답한다(#1879)
+    #[tokio::test]
+    async fn 커밋_직전_확인은_지문이_같을_때만_현재라고_답하고_나머지는_감싼_훅에_넘긴다() {
+        let inner = checkpoint_hook(Arc::new(fixed(&["2026-12-05T01:02:03.456Z"])), false, None);
+        let same = with_spec_guard(inner.clone(), "a".to_owned(), fixed_stamp("a"));
+        assert_eq!(ask(&same, json!({ "op": "beforeCommit" })).await.unwrap(), json!({ "ok": true, "current": true }));
+        let changed = with_spec_guard(inner.clone(), "a".to_owned(), fixed_stamp("b"));
+        assert_eq!(ask(&changed, json!({ "op": "beforeCommit" })).await.unwrap(), json!({ "ok": true, "current": false }));
+        assert!(ask(&changed, json!({ "op": "backupIdentity" })).await.is_some(), "다른 요청은 감싼 훅이 답한다");
+        // 감싸지 않은 훅 세트는 beforeCommit에 답하지 않는다(커밋은 Hook 오류로 실패한다: 막는 쪽)
+        assert!(ask(&inner, json!({ "op": "beforeCommit" })).await.is_none());
+    }
+
+    /// 읽지 못한 지문(`x:` 중 `x:NotFound`가 아닌 것)은 같아도 그대로라고 믿지 않는다(Node `stampUnreadable`과 같다, #1879 보안 검토)
+    #[tokio::test]
+    async fn 읽지_못한_지문은_같아도_현재라고_답하지_않는다() {
+        let inner = checkpoint_hook(Arc::new(fixed(&["2026-12-05T01:02:03.456Z"])), false, None);
+        let unreadable = "x:PermissionDenied|x:PermissionDenied";
+        let both = with_spec_guard(inner.clone(), unreadable.to_owned(), fixed_stamp(unreadable));
+        assert_eq!(ask(&both, json!({ "op": "beforeCommit" })).await.unwrap(), json!({ "ok": true, "current": false }));
+        let half = "1:2:3:4.5:6.7|x:PermissionDenied";
+        let one_side = with_spec_guard(inner.clone(), half.to_owned(), fixed_stamp(half));
+        assert_eq!(ask(&one_side, json!({ "op": "beforeCommit" })).await.unwrap(), json!({ "ok": true, "current": false }));
+        // 없음(NotFound)은 "읽었고 없다"이므로 그대로면 현재다(선언이 없는 프로젝트)
+        let absent = "x:NotFound|x:NotFound";
+        let missing = with_spec_guard(inner.clone(), absent.to_owned(), fixed_stamp(absent));
+        assert_eq!(ask(&missing, json!({ "op": "beforeCommit" })).await.unwrap(), json!({ "ok": true, "current": true }));
     }
 
     fn counting_check(answer: bool) -> (SecretsCheck, Arc<std::sync::atomic::AtomicUsize>) {

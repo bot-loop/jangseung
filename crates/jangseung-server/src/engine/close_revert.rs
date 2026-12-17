@@ -59,6 +59,7 @@ use jangseung_session::terminal_text::{git_realign_notice, git_realign_unrestora
 use serde_json::{json, Value};
 
 use super::boot_run::LiveBoot;
+use super::checkpoint_hooks::{with_spec_guard, SpecStamp};
 use super::cleanup::iso_now;
 use super::create_reads::GitMemory;
 use super::serve::{locked, Shared};
@@ -100,7 +101,7 @@ impl std::fmt::Display for SecretsUnconfirmed {
 }
 
 /// 작업 복사본 studio.yaml의 지문(#1879, Node `secretSpecStamp`). 링크 자신(lstat)과 가리키는 곳(stat)을 함께 본다. 읽지 못하면 그 까닭이 지문이다(던지지 않는다)
-async fn secret_spec_stamp(root: &str) -> String {
+pub(super) async fn secret_spec_stamp(root: &str) -> String {
     use std::os::unix::fs::MetadataExt;
     let file = jangseung_guard::node_path::join(&[root, SPEC_FILE]);
     let describe = |read: std::io::Result<std::fs::Metadata>| match read {
@@ -110,6 +111,14 @@ async fn secret_spec_stamp(root: &str) -> String {
     let link = describe(tokio::fs::symlink_metadata(&file).await);
     let target = describe(tokio::fs::metadata(&file).await);
     format!("{link}|{target}")
+}
+
+/// `root`의 studio.yaml 지문을 지금 읽는 함수(`SpecStamp`)
+pub fn spec_stamp_reader(root: String) -> SpecStamp {
+    Arc::new(move || {
+        let root = root.clone();
+        Box::pin(async move { secret_spec_stamp(&root).await })
+    })
 }
 
 /// 무시된(.gitignore) 파일 알림의 글(`noticeIgnoredChanges`에 넘기는 글)
@@ -547,6 +556,60 @@ impl EngineRevertEffects {
         self.boot.set_secret_spec_stamp(stamp);
     }
 
+    /// 시크릿 선언을 읽기 **전에** 작업 복사본 studio.yaml의 지문을 잡고, 커밋 직전에 같은 파일의 지문을 다시 읽는 함수를 함께 돌려준다(#1879).
+    /// 찾기를 만든 쪽과 커밋 직전에 확인하는 쪽이 같은 경로(프로젝트 폴더의 `studio.yaml`, 링크 자신과 가리키는 곳)를 같은 규칙으로 읽는다.
+    /// 프로젝트 폴더를 알 수 없으면 확인할 수 없으니 `Err`다(막는 쪽)
+    pub async fn spec_basis(&self) -> Result<(String, SpecStamp), String> {
+        let root = self.boot.project().prop("root").and_then(JsValue::as_str).map(str::to_owned).ok_or_else(|| "세션의 프로젝트 폴더를 알 수 없습니다".to_owned())?;
+        let expected = secret_spec_stamp(&root).await;
+        Ok((expected, spec_stamp_reader(root)))
+    }
+
+    /// `call`과 같되 커밋 직전에 `expected`(`spec_basis`가 읽기 전에 잡은 지문)가 그대로인지 묻게 한다(`hasBeforeCommit`, #1879). 다르면 `BASIS_CHANGED_REFUSED`로 실패한다
+    pub(super) async fn call_guarded(&self, op: &str, mut extra: Value, expected: String, stamp: SpecStamp) -> Result<Value, String> {
+        if let Some(object) = extra.as_object_mut() {
+            object.insert("hasBeforeCommit".to_owned(), Value::Bool(true));
+        }
+        let mut repo = self.repo();
+        repo.hook = repo.hook.take().map(|hook| with_spec_guard(hook, expected, stamp));
+        let input = super::checkpoint_commit::call_input(&repo, extra);
+        answer_value(op, &run(op, &input.to_string(), repo.hook.clone()).await)
+    }
+
+    /// 문서 지키기의 커밋(`commit_docs`의 본체). `expected`는 시크릿 선언을 읽기 전에 잡은 studio.yaml의 지문이다(`spec_basis`, #1879)
+    pub async fn commit_docs_with_basis(&self, paths: &[String], expected_head: &str, expected: String, stamp: SpecStamp) -> Result<Option<Value>, String> {
+        // 이 엔진은 시크릿 값을 쥐지 않아 문서에서 값을 찾을 수 없다. 켜기 거름은 만들 때·다시 켤 때만 보므로 세션 중에 선언이 들어올 수 있다(#1862):
+        // 그 시점에 선언이 있거나 확인하지 못하면 커밋하지 않는다. 남길 문서가 없던 것처럼 돌려주면 버리기가 보관본을 남기고 버린다.
+        // 그 앞에 HEAD가 기억한 곳인지 먼저 본다: 움직였으면 지금처럼 실패다(이 확인이 버리기로 가는 길을 열지 않는다). 커밋 안에서도 다시 본다
+        self.guard()?;
+        let state = self.head_state().await?;
+        if state.head != expected_head {
+            return Err(format!("HEAD가 기억한 곳({expected_head})에서 움직였습니다({}). 체크포인트를 남기지 않았습니다", state.head));
+        }
+        if let Err(reason) = self.secrets_undeclared_now(&expected_head).await {
+            eprintln!("[b-studio] 세션 {}의 바뀐 문서를 체크포인트로 남기지 않았습니다: {reason}", self.id);
+            self.notice(DOCS_KEPT_SECRETS_NOTICE);
+            return Ok(None);
+        }
+        // 위에서 선언이 없음을 확인했다(가릴 값이 없다). 쥔 세션이면 훅 세트가 답하지 않아 커밋이 실패한다
+        let value = self
+            .call_guarded(
+                "commitPaths",
+                json!({
+                    "paths": paths,
+                    "message": "지키기: 되돌리기 전에 문서를 체크포인트로 남긴다",
+                    "trailers": [format_verify_trailer("docs")],
+                    "expectedHead": expected_head,
+                    "hasFindSecrets": false,
+                    "tempIndexId": temp_index_id(),
+                }),
+                expected,
+                stamp,
+            )
+            .await?;
+        Ok((!value.is_null()).then_some(value))
+    }
+
     /// 체크포인트 저장소(`session.checkpoints`): 작업 복사본의 Git + a1의 훅 세트
     pub(super) fn repo(&self) -> Repo {
         let mut repo = self.boot.repo();
@@ -631,34 +694,17 @@ impl RevertEffects for EngineRevertEffects {
     fn commit_docs(&self, paths: &[String], expected_head: &str) -> BoxFut<'_, Result<Option<Value>, String>> {
         let (paths, expected_head) = (paths.to_vec(), expected_head.to_owned());
         Box::pin(async move {
-            // 이 엔진은 시크릿 값을 쥐지 않아 문서에서 값을 찾을 수 없다. 켜기 거름은 만들 때·다시 켤 때만 보므로 세션 중에 선언이 들어올 수 있다(#1862):
-            // 그 시점에 선언이 있거나 확인하지 못하면 커밋하지 않는다. 남길 문서가 없던 것처럼 돌려주면 버리기가 보관본을 남기고 버린다.
-            // 그 앞에 HEAD가 기억한 곳인지 먼저 본다: 움직였으면 지금처럼 실패다(이 확인이 버리기로 가는 길을 열지 않는다). 커밋 안에서도 다시 본다
-            self.guard()?;
-            let state = self.head_state().await?;
-            if state.head != expected_head {
-                return Err(format!("HEAD가 기억한 곳({expected_head})에서 움직였습니다({}). 체크포인트를 남기지 않았습니다", state.head));
-            }
-            if let Err(reason) = self.secrets_undeclared_now(&expected_head).await {
-                eprintln!("[b-studio] 세션 {}의 바뀐 문서를 체크포인트로 남기지 않았습니다: {reason}", self.id);
-                self.notice(DOCS_KEPT_SECRETS_NOTICE);
-                return Ok(None);
-            }
-            // 위에서 선언이 없음을 확인했다(가릴 값이 없다). 쥔 세션이면 훅 세트가 답하지 않아 커밋이 실패한다
-            let value = self
-                .call(
-                    "commitPaths",
-                    json!({
-                        "paths": paths,
-                        "message": "지키기: 되돌리기 전에 문서를 체크포인트로 남긴다",
-                        "trailers": [format_verify_trailer("docs")],
-                        "expectedHead": expected_head,
-                        "hasFindSecrets": false,
-                        "tempIndexId": temp_index_id(),
-                    }),
-                )
-                .await?;
-            Ok((!value.is_null()).then_some(value))
+            // 선언을 읽기 전에 지문을 잡고, 커밋 직전에 같은 지문인지 다시 본다(#1879). 지문을 잡지 못하면 커밋하지 않는다(막는 쪽)
+            // 프로젝트 폴더를 알 수 없으면 선언을 확인할 수 없는 것과 같다(`secrets_undeclared_now`와 같은 닫는 쪽: 커밋하지 않고 보관본으로만 남긴다)
+            let (expected, stamp) = match self.spec_basis().await {
+                Ok(basis) => basis,
+                Err(reason) => {
+                    eprintln!("[b-studio] 세션 {}의 바뀐 문서를 체크포인트로 남기지 않았습니다: {reason}", self.id);
+                    self.notice(DOCS_KEPT_SECRETS_NOTICE);
+                    return Ok(None);
+                }
+            };
+            self.commit_docs_with_basis(&paths, &expected_head, expected, stamp).await
         })
     }
 

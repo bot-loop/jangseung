@@ -43,7 +43,7 @@ use jangseung_session::terminal_text::{checkpoint_body, checkpoint_trailers, imp
 use serde_json::{json, Value};
 
 use super::boot_run::LiveBoot;
-use super::checkpoint_hooks::{with_secrets_check, OnCommitted, SecretsCheck};
+use super::checkpoint_hooks::{with_secrets_check, with_spec_guard, OnCommitted, SecretsCheck};
 use super::close_revert::EngineRevertEffects;
 use super::checkpoint_state::is_sha;
 use super::serve::{locked, Shared};
@@ -309,11 +309,24 @@ fn read_committed(value: &Value, landed: Option<String>) -> Result<(String, Stri
 /// `on_committed`는 커밋이 HEAD에 오른 순간 부르는 바깥 콜백이다(Node의 `state.committedSha = sha`). 실패하면 그 뒤 단계를 하지 않는다.
 /// 같은 sha는 반환값에도 실린다.
 pub async fn commit_checkpoint(
+    repo: Repo,
+    build_hook: &(dyn Fn(OnCommitted) -> Hook + Sync),
+    input: &CommitInput<'_>,
+    tracked: &(dyn Fn() -> BTreeMap<String, String> + Sync),
+    on_committed: Option<OnCommitted>,
+) -> Result<CommitOutcome, CommitError> {
+    commit_checkpoint_with(repo, build_hook, input, tracked, on_committed, false).await
+}
+
+/// `commit_checkpoint`와 같되 `before_commit`이 참이면 커밋 직전에 `beforeCommit` 훅으로 시크릿 찾기를 만든 근거가 그대로인지 묻는다(`hasBeforeCommit`, #1879).
+/// 참이면 `build_hook`이 만드는 훅 세트가 `beforeCommit`에 답해야 한다(`with_spec_guard`). 답하지 못하면 커밋하지 않는다
+pub async fn commit_checkpoint_with(
     mut repo: Repo,
     build_hook: &(dyn Fn(OnCommitted) -> Hook + Sync),
     input: &CommitInput<'_>,
     tracked: &(dyn Fn() -> BTreeMap<String, String> + Sync),
     on_committed: Option<OnCommitted>,
+    before_commit: bool,
 ) -> Result<CommitOutcome, CommitError> {
     // 1. 확인하지 못한 상태는 통과가 아니다: 기억한 Git이 없거나 스냅샷과 다르면 커밋하지 않는다
     let Some(expected_head) = input.expected_head.filter(|head| !head.is_empty()) else {
@@ -362,6 +375,7 @@ pub async fn commit_checkpoint(
             "expectedHead": expected_head,
             "hasFindSecrets": true,
             "hasOnCommitted": true,
+            "hasBeforeCommit": before_commit,
         }),
     );
     let answer = run("commit", &request.to_string(), repo.hook.clone()).await;
@@ -439,7 +453,18 @@ pub async fn commit_session_checkpoint(
             })
         })
     };
-    let outcome = commit_checkpoint(repo, &move |callback| with_secrets_check(engine.checkpoint_hook(Some(callback)), check.clone()), &input, tracked, on_committed).await;
+    // 선언을 읽기 전에 작업 복사본 studio.yaml의 지문을 잡고, 커밋 직전(`beforeCommit`)에 같은 지문인지 다시 본다(#1879). 찾기를 만든 뒤 선언이 바뀌면 커밋하지 않는다.
+    // 지문을 잡지 못하면(프로젝트 폴더를 알 수 없음) 선언을 확인하지 못한 것과 같다
+    let (spec_print, spec_stamp) = EngineRevertEffects::new(boot.clone(), shared.clone(), id).spec_basis().await.map_err(|_| CommitError::other(OtherFailure::SecretsUnconfirmed))?;
+    let outcome = commit_checkpoint_with(
+        repo,
+        &move |callback| with_spec_guard(with_secrets_check(engine.checkpoint_hook(Some(callback)), check.clone()), spec_print.clone(), spec_stamp.clone()),
+        &input,
+        tracked,
+        on_committed,
+        true,
+    )
+    .await;
     match outcome {
         // 선언 확인이 거절한 훅 오류는 그 까닭으로 돌려준다(체크포인트는 `update-ref` 앞이라 남지 않았다)
         Err(CommitError { failure: CommitFailure::Other(OtherFailure::Hook), committed_sha }) if refused.load(Ordering::SeqCst) => Err(CommitError { failure: CommitFailure::Other(OtherFailure::SecretsUnconfirmed), committed_sha }),

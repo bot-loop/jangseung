@@ -162,6 +162,7 @@ export {
   type RemoteCommit,
   type RemoteSyncResult,
   type RepositoryInfo,
+  type SecretFinder,
   type SessionCommit,
   type SourceRepository,
 } from './checkpoints';

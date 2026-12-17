@@ -35,6 +35,7 @@ use jangseung_session::json_text::parse_encoded;
 use serde_json::json;
 
 use super::boot_run::LiveBoot;
+use super::checkpoint_hooks::SpecStamp;
 use super::close_revert::{temp_index_id, EngineRevertEffects, RevertEffects};
 use super::create_reads::GitMemory;
 use super::serve::{locked, Shared};
@@ -62,6 +63,23 @@ pub async fn save_local_edits(boot: &Arc<LiveBoot>, shared: &Shared, id: &str) -
         return Ok(None);
     }
     let effects = EngineRevertEffects::new(boot.clone(), shared.clone(), id);
+    // 선언을 읽기 전에 지문을 잡고, 커밋 직전에 같은 지문인지 다시 본다(#1879). 지문을 잡지 못하면 선언을 확인하지 못한 것과 같다(막는 쪽)
+    let (spec_print, spec_stamp) = effects.spec_basis().await.map_err(|reason| {
+        eprintln!("[b-studio] 세션 {id}의 직접 수정을 체크포인트로 남기지 않았습니다: {reason}");
+        LOCAL_EDITS_SECRETS_REFUSED.to_owned()
+    })?;
+    save_local_edits_with_basis(boot, shared, id, &effects, spec_print, spec_stamp).await
+}
+
+/// `save_local_edits`의 본체. `spec_print`는 시크릿 선언을 읽기 전에 잡은 studio.yaml의 지문이다
+pub async fn save_local_edits_with_basis(
+    boot: &Arc<LiveBoot>,
+    shared: &Shared,
+    id: &str,
+    effects: &EngineRevertEffects,
+    spec_print: String,
+    spec_stamp: SpecStamp,
+) -> Result<Option<JsValue>, String> {
     // 목록 읽기도 폴더 자리를 먼저 본다(`pending_files`의 확인)
     let pending = effects.pending_files().await?;
     let split = split_local_edits(&pending, &boot.kept_agent_changes());
@@ -82,10 +100,17 @@ pub async fn save_local_edits(boot: &Arc<LiveBoot>, shared: &Shared, id: &str) -
     let trailers = [format_verify_trailer("unverified")];
     // 남긴 에이전트 변경이 없으면 바뀐 파일 전부를 커밋한다. 있으면 사람의 파일만 골라 커밋하고 나머지는 변경으로 둔다. 선언이 없음을 위에서 확인했다(가릴 값이 없다)
     let value = if split.agent.is_empty() {
-        effects.call("commit", json!({ "message": subject, "body": LOCAL_EDITS_BODY, "allowEmpty": false, "trailers": trailers, "expectedHead": expected, "hasFindSecrets": false })).await?
+        effects
+            .call_guarded("commit", json!({ "message": subject, "body": LOCAL_EDITS_BODY, "allowEmpty": false, "trailers": trailers, "expectedHead": expected, "hasFindSecrets": false }), spec_print, spec_stamp)
+            .await?
     } else {
         effects
-            .call("commitPaths", json!({ "paths": split.human, "message": subject, "body": LOCAL_EDITS_BODY, "trailers": trailers, "expectedHead": expected, "hasFindSecrets": false, "tempIndexId": temp_index_id() }))
+            .call_guarded(
+                "commitPaths",
+                json!({ "paths": split.human, "message": subject, "body": LOCAL_EDITS_BODY, "trailers": trailers, "expectedHead": expected, "hasFindSecrets": false, "tempIndexId": temp_index_id() }),
+                spec_print,
+                spec_stamp,
+            )
             .await?
     };
     // 지금도 바뀌어 있는 남긴 에이전트 변경만 기억에 둔다(커밋됐거나 사람이 되돌린 파일은 뺀다)

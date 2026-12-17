@@ -6,7 +6,7 @@ import { cp, lstat, open, readdir, readFile, realpath, rm, stat, writeFile } fro
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { experimentalEnabled, AssumptionSchema, attachResults, buildAddTestPrefill, buildAllMustHavesPrefill, buildFixTestPrefill, buildPrReviewExternalContext, buildPrReviewResolvedContext, buildPullRequest, buildRequirementsAddendum, buildRequirementWorkPrefill, buildReviewRequirementsContext, buildReviewResolutionComment, buildTestRunPlan, reportRootsForIncludes, canCreatePullRequest, captureBaselines, alignScenarioIds, carryForwardRequirementRevision, CheckpointError, CheckpointStore, compareUrl, computeRequirementStatus, countByStatus, createPullRequest, generateCommitSubject, DatabaseBranches, describeDatabaseState, detectRunner, diffFilePaths, discardRevisionIfNeverSaved, discoverTestsInFile, extractDiffReferencedNames, extractImplementsTrailers, extractRequirementIdsWithSuites, extractRequirementMentions, findMentionedIds, fetchIssue, fetchPullRequestDetail, findCheckpointMentions, findGateCheckMentions, findUnexecutedTests, findUnverifiedScenarioIds, flattenDiscoveredFile, formatVerifyTrailer, isBlockingFinding, isDocCheckpointPath, isInScope, isLikelyTestFile, listIssues, ManualStepItemSchema, MAX_ASSUMPTIONS, MAX_MANUAL_STEPS, MAX_REQUIREMENTS, mergeManagedPullRequestBody, parseJestLikeJson, parseJUnitXml, parsePullRequestNumber, parseRemote, parseRequirementsMarkdown, partitionManualSteps, planAskFromClient, postComment, PR_REVIEW_EXTERNAL_CONTEXT_MAX_FILES, REQUIREMENTS_FILE, describeVerificationTamper, diffVerificationRecords, hasVerificationTamper, restoreVerificationRecords, RequirementSchema, requirementConfidence, requirementVerificationSource, reviseRequirementIfChanged, runnerLabel, updatePullRequestBody, scanTestFilesForRequirementId, serializeRequirementsMarkdown, splitCollectedReports, summarizeCoverage, preflightClaudeCode, preflightCodex, preflightCommandCode, preflightOpenCode, preflightGemini, pullRequestImpactFor, RemoteConflictError, reviewIndependence, scopedExecutionPolicy, maxTurnsFor, restartServicesFor, classifyTask, verifyChanges, workflowStages, WORKFLOW_TRAILER, readProjectFileSync, Workspace, baselineFromCheckpoints, ChangeTracker, createToolResultCache, executeTool, fetchContract, gatewayToolSpecs, runBoardMcpTool, rejectedChangeFeedback, serialQueue, StagedMismatchError, HeadMovedError, terminalGatewayNote, VerificationGate, type GateOutcome, type HookInput, type ToolContext, type ToolOutcome, buildDocSummary, buildProjectStatus, DOCS_README_PATH, ROADMAP_PATH, type ProjectStatusInput, type ProjectStatusView, type AgentEvent, type AgentResult, type AgentUsage, type BaseStatus, type BoardAccess, type BoardMcpToolSpec, type CheckpointRef, type Checkpoint, type DatabaseState, type DiscardBackup, type DocEvidence, type Effort, type GateCheckResult, type GitAuthor, type ImplementedRequirementRef, type ManualVerification, type MatrixTestRunRow, type ModelAsk, type ModelClient, type PullRequestDraft, type PullRequestTarget, type ReferencedFile, type Recommendation, type RemoteLocation, type Requirement, type RequirementCoverage, type RequirementDiffEntry, type RequirementEvidence, type RequirementStatus, type RepositoryInfo, type RunMetrics, type ParsedTestCase, type ParsedTestRun, type RemoteSyncResult, type Runner, type ScannedFile, type ServiceCheck, type SessionCommit, type VerificationReport, type SelfCheckMode, type TestFramework, type TestRow, type TestRunEvidence, type WorkflowCheck, lintRequirement, requirementIsReady, requirementsReadyBadge, type RequirementLintWarning, apiKeyEnvName, keylessLocal, type ModelProfile, isProtectedPath, type AutoTier } from '@jangseung/agent';
+import { experimentalEnabled, AssumptionSchema, attachResults, buildAddTestPrefill, buildAllMustHavesPrefill, buildFixTestPrefill, buildPrReviewExternalContext, buildPrReviewResolvedContext, buildPullRequest, buildRequirementsAddendum, buildRequirementWorkPrefill, buildReviewRequirementsContext, buildReviewResolutionComment, buildTestRunPlan, reportRootsForIncludes, canCreatePullRequest, captureBaselines, alignScenarioIds, carryForwardRequirementRevision, CheckpointError, CheckpointStore, compareUrl, computeRequirementStatus, countByStatus, createPullRequest, generateCommitSubject, DatabaseBranches, describeDatabaseState, detectRunner, diffFilePaths, discardRevisionIfNeverSaved, discoverTestsInFile, extractDiffReferencedNames, extractImplementsTrailers, extractRequirementIdsWithSuites, extractRequirementMentions, findMentionedIds, fetchIssue, fetchPullRequestDetail, findCheckpointMentions, findGateCheckMentions, findUnexecutedTests, findUnverifiedScenarioIds, flattenDiscoveredFile, formatVerifyTrailer, isBlockingFinding, isDocCheckpointPath, isInScope, isLikelyTestFile, listIssues, ManualStepItemSchema, MAX_ASSUMPTIONS, MAX_MANUAL_STEPS, MAX_REQUIREMENTS, mergeManagedPullRequestBody, parseJestLikeJson, parseJUnitXml, parsePullRequestNumber, parseRemote, parseRequirementsMarkdown, partitionManualSteps, planAskFromClient, postComment, PR_REVIEW_EXTERNAL_CONTEXT_MAX_FILES, REQUIREMENTS_FILE, describeVerificationTamper, diffVerificationRecords, hasVerificationTamper, restoreVerificationRecords, RequirementSchema, requirementConfidence, requirementVerificationSource, reviseRequirementIfChanged, runnerLabel, updatePullRequestBody, scanTestFilesForRequirementId, serializeRequirementsMarkdown, splitCollectedReports, summarizeCoverage, preflightClaudeCode, preflightCodex, preflightCommandCode, preflightOpenCode, preflightGemini, pullRequestImpactFor, RemoteConflictError, reviewIndependence, scopedExecutionPolicy, maxTurnsFor, restartServicesFor, classifyTask, verifyChanges, workflowStages, WORKFLOW_TRAILER, readProjectFileSync, Workspace, baselineFromCheckpoints, ChangeTracker, createToolResultCache, executeTool, fetchContract, gatewayToolSpecs, runBoardMcpTool, rejectedChangeFeedback, serialQueue, StagedMismatchError, HeadMovedError, terminalGatewayNote, VerificationGate, type GateOutcome, type HookInput, type ToolContext, type ToolOutcome, buildDocSummary, buildProjectStatus, DOCS_README_PATH, ROADMAP_PATH, type ProjectStatusInput, type ProjectStatusView, type AgentEvent, type AgentResult, type AgentUsage, type BaseStatus, type BoardAccess, type BoardMcpToolSpec, type CheckpointRef, type Checkpoint, type DatabaseState, type DiscardBackup, type DocEvidence, type Effort, type GateCheckResult, type GitAuthor, type ImplementedRequirementRef, type ManualVerification, type MatrixTestRunRow, type ModelAsk, type ModelClient, type PullRequestDraft, type PullRequestTarget, type ReferencedFile, type Recommendation, type RemoteLocation, type Requirement, type RequirementCoverage, type RequirementDiffEntry, type RequirementEvidence, type RequirementStatus, type RepositoryInfo, type RunMetrics, type ParsedTestCase, type ParsedTestRun, type RemoteSyncResult, type Runner, type ScannedFile, type ServiceCheck, type SessionCommit, type VerificationReport, type SelfCheckMode, type TestFramework, type TestRow, type TestRunEvidence, type WorkflowCheck, lintRequirement, requirementIsReady, requirementsReadyBadge, type RequirementLintWarning, apiKeyEnvName, keylessLocal, type ModelProfile, isProtectedPath, type AutoTier, type SecretFinder } from '@jangseung/agent';
 import {
   commandCodeConfigPathBlocked,
   geminiConfigPathBlocked,
@@ -2135,11 +2135,12 @@ function untrustedGit(): boolean {
 async function refreshSessionSecrets(session: Session): Promise<SessionSecretFinder> {
   // 지문은 읽기 전에 잡는다: 읽는 동안 바뀌었으면 다음 확인에서 다시 읽는다
   const stamp = await secretSpecStamp(session.project.root);
-  const finder = await sessionSecretFinder(session.checkpoints, session.snapshot.checkpoints[0]?.sha, session.project, {
+  const finder: SessionSecretFinder = await sessionSecretFinder(session.checkpoints, session.snapshot.checkpoints[0]?.sha, session.project, {
     names: session.heldSecretNames ?? [],
     find: (text) => session.sandbox.findSecrets(text),
   });
   session.secretSpecStamp = stamp;
+  finder.specStamp = stamp;
   let addFailure: string | undefined;
   if (Object.keys(finder.added).length > 0) {
     try {
@@ -2161,13 +2162,21 @@ async function refreshSessionSecrets(session: Session): Promise<SessionSecretFin
   return finder;
 }
 
-/** 작업 복사본 studio.yaml의 지문(#1879). 링크 자신과 가리키는 곳을 함께 본다. 읽지 못하면 그 까닭이 지문이다(던지지 않는다) */
+/**
+ * 작업 복사본 studio.yaml의 지문(#1879). 링크 자신과 가리키는 곳을 함께 보고, 장치·inode·크기·수정·변경 시각(나노초)을 담는다.
+ * 선언을 바꿨다 되돌려도 변경 시각이 남아 달라진다. 읽지 못하면 그 까닭이 지문이다(던지지 않는다). 없는 파일은 `x:ENOENT`다
+ */
 async function secretSpecStamp(root: string): Promise<string> {
   const file = path.join(root, SPEC_FILE);
-  const describeInfo = (info: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  const describeInfo = (info: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
   const failed = (error: unknown) => `x:${(error as NodeJS.ErrnoException).code ?? String(error)}`;
-  const [link, target] = await Promise.all([lstat(file).then(describeInfo, failed), stat(file).then(describeInfo, failed)]);
+  const [link, target] = await Promise.all([lstat(file, { bigint: true }).then(describeInfo, failed), stat(file, { bigint: true }).then(describeInfo, failed)]);
   return `${link}|${target}`;
+}
+
+/** 지문에 "없음" 말고 읽지 못한 까닭(`x:EACCES` 등)이 들어 있는가. 읽지 못한 지문은 같아도 그대로라고 믿지 않는다 */
+function stampUnreadable(stamp: string): boolean {
+  return stamp.split('|').some((part) => part.startsWith('x:') && part !== 'x:ENOENT');
 }
 
 /**
@@ -2184,8 +2193,19 @@ async function refreshSessionSecretsIfSpecChanged(session: Session): Promise<voi
  * `sandbox.findSecrets`는 샌드박스를 만들 때의 선언만 안다. 세션 중에 studio.yaml에 새로 선언한 시크릿도 찾도록 그 시점의 선언(작업 복사본 ∪ 마지막 체크포인트 ∪ 만들 때)으로 찾는다.
  * 확인하지 못하면 돌려준 찾기가 부르면 던진다(남길 파일이 있을 때만 막는다)
  */
-async function checkpointFindSecrets(session: Session): Promise<(text: string) => string[]> {
-  return (await refreshSessionSecrets(session)).find;
+async function checkpointFindSecrets(session: Session): Promise<SecretFinder> {
+  const finder = await refreshSessionSecrets(session);
+  const stamp = finder.specStamp;
+  const root = session.project.root;
+  const find: SecretFinder = (text) => finder.find(text);
+  // 찾기를 만든 근거(선언을 읽기 전에 잡은 지문)를 찾기와 묶는다(#1879 ③): 커밋 직전에 확인하는 쪽과 찾는 쪽이 같은 파일·같은 경로(`project.root`의 studio.yaml, 링크 자신과 가리키는 곳)를 본다.
+  // 지문이 달라졌거나 다시 읽지 못하면 커밋하지 않는다(모르는 입력은 닫는다)
+  find.basisUnchanged = async () => {
+    if (stamp === undefined || stampUnreadable(stamp)) return false;
+    const now = await secretSpecStamp(root);
+    return now === stamp && !stampUnreadable(now);
+  };
+  return find;
 }
 
 /**
@@ -2538,7 +2558,7 @@ async function saveLocalEdits(session: Session): Promise<Checkpoint | undefined>
  */
 async function commitLocalEdits(
   checkpoints: CheckpointStore,
-  findSecrets: (text: string) => string[],
+  findSecrets: SecretFinder,
   expectedHead?: string,
   kept: readonly string[] = [],
 ): Promise<{ checkpoint?: Checkpoint; kept: string[] }> {
@@ -2680,7 +2700,7 @@ function verificationRestoredNotice(lines: readonly string[]): string {
 async function protectPendingDocsBeforeDiscard(
   checkpoints: CheckpointStore,
   projectRoot: string,
-  findSecrets: (text: string) => string[],
+  findSecrets: SecretFinder,
   expectedHead?: string,
 ): Promise<{ checkpoint?: Checkpoint; restoredRecords: string[] }> {
   const restoredRecords = await restoreForgedVerificationRecords(checkpoints, projectRoot);
@@ -2701,7 +2721,7 @@ async function protectPendingDocsBeforeDiscard(
 async function discardWorkingCopy(
   checkpoints: CheckpointStore,
   projectRoot: string,
-  findSecrets: (text: string) => string[],
+  findSecrets: SecretFinder,
   /** 문서 체크포인트를 남길 때 HEAD가 있어야 할 곳(이슈 #706) */
   expectedHead?: string,
   /** 거짓이면 문서를 먼저 지키지 않는다(읽기만 요청의 위반, N13·ADR-218). 바뀐 문서도 보관본으로만 남기고 버린다 */
