@@ -19205,3 +19205,4 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
   - 다시 켜기의 문서 지키기·직접 수정(`resumeSecretFinder`)에는 이 확인을 달지 않았다. 그 자리는 세션을 되살리는 중이라 에이전트가 돌지 않는다.
   - 지문을 읽기 전에 잡는지(`secretSpecStamp`를 찾기를 만든 뒤로 옮기는 변이)와 읽지 못한 지문을 그대로로 믿지 않는지(`stampUnreadable`)는 시험이 가르지 못한다. 찾기를 만드는 도중에 파일을 바꿀 결정적인 자리가 없다.
   - 진짜 claude·desk·docker로는 돌려 보지 않았다.
+- **덧붙임(2026-12-18, #1911)**: 확인을 호출자의 신고에 맡기면 새 호출이 신고를 빠뜨릴 때 틈이 다시 생긴다. 코어(`commit`·`commitPaths`)는 `hasFindSecrets`가 참인데 `hasBeforeCommit`이 없으면 커밋 직전에 `BASIS_CHANGED_REFUSED`로 거절한다(스테이징·제외 폴더는 확인이 거절한 때와 같이 되돌림). 찾기를 쓰지 않는 커밋은 근거가 없어 그대로다. 운영 호출은 모두 신고하고 있었고(Node `basisUnchanged`가 있는 찾기, Rust `call_guarded`·`commit_checkpoint_with(.., true)`), 신고 없이 찾기를 쓰던 것은 시험과 시험 전용 `commit_checkpoint`뿐이라 그것들을 신고하게 고쳤다. 트러블슈팅 1170.

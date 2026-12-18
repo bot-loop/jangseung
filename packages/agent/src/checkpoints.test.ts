@@ -62,15 +62,32 @@ describe('CheckpointStore 커밋 직전 확인(#1879)', () => {
       }
     });
 
-    it(`${name}: 근거가 그대로면 지금처럼 커밋하고, 근거를 주지 않은 찾기는 확인하지 않는다`, async () => {
+    it(`${name}: 근거가 그대로면 지금처럼 커밋한다`, async () => {
       const store = new CheckpointStore(root);
       await store.init();
       await write('api/src/Order.java', 'class Order { int n = 1; }\n');
       let asked = 0;
       expect(await call(store, finderWith(async () => (asked++, true)))).toMatchObject({ files: ['api/src/Order.java'] });
       expect(asked).toBe(1);
-      await write('api/src/Order.java', 'class Order { int n = 2; }\n');
-      expect(await call(store, finderWith(undefined))).toMatchObject({ files: ['api/src/Order.java'] });
+    });
+
+    /** #1911: 근거를 주지 않은 찾기는 확인할 수 없으니 코어가 커밋하지 않는다(신고를 빠뜨린 호출이 확인 없이 지나가지 못한다) */
+    it(`${name}: 근거를 주지 않은 찾기는 커밋하지 않고 스테이징도 남기지 않는다`, async () => {
+      const store = new CheckpointStore(root);
+      await store.init();
+      await write('api/src/Order.java', 'class Order { int n = 1; }\n');
+      const head = (await execFileAsync('git', ['-C', root, 'rev-parse', 'HEAD'])).stdout.trim();
+      await expect(call(store, finderWith(undefined))).rejects.toThrow(/studio\.yaml이 바뀌었거나/);
+      expect((await execFileAsync('git', ['-C', root, 'rev-parse', 'HEAD'])).stdout.trim()).toBe(head);
+      expect(await staged(store)).toBe('');
+    });
+
+    it(`${name}: 찾기 없이 부르는 커밋은 확인 없이 커밋된다`, async () => {
+      const store = new CheckpointStore(root);
+      await store.init();
+      await write('api/src/Order.java', 'class Order { int n = 1; }\n');
+      const checkpoint = name === 'commit' ? await store.commit('요청: 메모') : await store.commitPaths(['api/src/Order.java'], '요청: 메모');
+      expect(checkpoint).toMatchObject({ files: ['api/src/Order.java'] });
     });
   }
 });
@@ -80,7 +97,8 @@ describe('CheckpointStore', () => {
     const store = new CheckpointStore(root);
     await store.init();
     await write('api/src/PaymentClient.java', 'class PaymentClient { String key = "sk_live_1234567890"; }\n');
-    const findSecrets = (text: string) => (text.includes('sk_live_1234567890') ? ['PAYMENT_API_KEY'] : []);
+    // 찾기는 근거(`basisUnchanged`)와 함께 준다(#1911: 근거 없는 찾기는 코어가 거절한다)
+    const findSecrets = Object.assign((text: string) => (text.includes('sk_live_1234567890') ? ['PAYMENT_API_KEY'] : []), { basisUnchanged: async () => true });
 
     const error = await store.commit('요청: 결제 연동', undefined, { findSecrets }).then(
       () => expect.unreachable(),
@@ -1130,7 +1148,7 @@ describe('CheckpointStore 원격 저장소 연동', () => {
     const { store } = await CheckpointStore.clone(source, workDir, { branch: BRANCH });
     await mkdir(path.join(workDir, 'docs'), { recursive: true });
     await writeFile(path.join(workDir, 'docs/requirements.issues.json'), '{"token":"sk_live_1234567890"}\n');
-    const findSecrets = (text: string) => (text.includes('sk_live_1234567890') ? ['TOKEN'] : []);
+    const findSecrets = Object.assign((text: string) => (text.includes('sk_live_1234567890') ? ['TOKEN'] : []), { basisUnchanged: async () => true });
 
     await expect(store.commitPaths(['docs/requirements.issues.json'], '문서: 이슈 발행 기록', undefined, { findSecrets })).rejects.toThrow(
       'docs/requirements.issues.json (TOKEN)',
