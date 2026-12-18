@@ -590,9 +590,11 @@ export const deskScenarios: Scenario[] = ([
       const full = await stream.waitFor('full', (message) => (message as { type?: string }).type === 'full');
       driver.observe('처음 조각', 'agents-stream', full);
       await driver.call('이름 바꾸기', 'PATCH', `/api/sessions/${id}`, { label: '통로 확인용 이름' });
+      // 바뀐 파일 수(pendingFiles)는 뒤에서 세어 기억하는 값이라(첫 목록은 모름으로 빠지고, 센 뒤 값이 바뀌면 다시 조각으로 온다) 이름만 보고 찍으면
+      // 세기가 끝났는지에 따라 칸이 있다 없다 한다(트러블슈팅 1180). 이름이 바뀌고 센 값도 들어온 조각을 찍는다
       const delta = await stream.waitFor('이름이 바뀐 조각', (message) => {
-        const entry = message as { type?: string; items?: Array<{ title?: string }> };
-        return entry.type === 'delta' && (entry.items ?? []).some((item) => item.title?.includes('통로 확인용 이름'));
+        const entry = message as { type?: string; items?: Array<{ title?: string; pendingFiles?: number }> };
+        return entry.type === 'delta' && (entry.items ?? []).some((item) => item.title?.includes('통로 확인용 이름') && typeof item.pendingFiles === 'number');
       });
       driver.observe('이름이 바뀐 조각', 'agents-stream', delta);
     },
