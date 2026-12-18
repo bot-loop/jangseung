@@ -28,7 +28,7 @@ use jangseung_server::engine::terminal_prompt::{
     clip_text, format_token_count, local_date, session_limit_from, parse_positive_integer, parse_usage_window, period_key, prompt_submitted, start_limit_message, total_tokens, usage_dir, user_limit_setting, PromptEffects, PromptHost,
     UsageSource, UsageWindow, TERMINAL_REQUEST_LIMIT,
 };
-use jangseung_server::engine::terminal_run::{note_terminal_activity, open_terminal_run, release_ticket, stall_attention_of, stall_tick, ActiveRun, EligibilityFacts, RunEffects, RunHost, RunSlot};
+use jangseung_server::engine::terminal_run::{note_terminal_activity, open_terminal_run, release_ticket, stall_attention_of, stall_tick, ActiveRun, EligibilityFacts, NoStallTerminal, RunEffects, RunHost, RunSlot, StallTerminal};
 use jangseung_session::claim::Ticket;
 use jangseung_session::status::{SessionState, SessionStatus};
 use jangseung_session::terminal_text::{terminal_check_changes_note, terminal_stall_message, SPEC_FILE, TERMINAL_READ_ONLY_NOTE, TERMINAL_UNDECIDED_DENY};
@@ -1312,9 +1312,13 @@ fn 환경_스냅샷에_한도_이름이_있다() {
 
 /// 한 회차를 돌리고 (이어 가는가, 터미널 경고 줄들)을 돌려준다
 fn tick(host: &Arc<FakeHost>, stall_ms: u64, attention: bool) -> (bool, Vec<String>) {
+    tick_with(host, stall_ms, attention, &NoStallTerminal)
+}
+
+fn tick_with(host: &Arc<FakeHost>, stall_ms: u64, attention: bool, terminal: &dyn StallTerminal) -> (bool, Vec<String>) {
     let warned = Mutex::new(Vec::new());
     let warn = |message: &str| guard(&warned).push(message.to_owned());
-    let going = stall_tick(host.as_ref(), stall_ms, attention, &warn);
+    let going = stall_tick(host.as_ref(), stall_ms, attention, &warn, terminal);
     let lines = guard(&warned).clone();
     (going, lines)
 }
@@ -1355,7 +1359,7 @@ async fn 정체_시간_전에는_알리지_않고_넘으면_기록과_터미널�
 }
 
 #[tokio::test]
-async fn 재촉을_켜도_화면을_읽지_못하니_시도만_세고_알리기만_한다() {
+async fn 재촉을_켜도_입력창을_읽지_못하면_시도만_세고_알리기만_한다() {
     let (host, effects, usage) = rig();
     submit(&host, &effects, &usage, Some("첫 요청")).await.unwrap();
     let run = open_run_of(&host);
@@ -1370,6 +1374,106 @@ async fn 재촉을_켜도_화면을_읽지_못하니_시도만_세고_알리기�
     assert_eq!(lines, [terminal_stall_message(1_000.0)], "글을 쓰지 않고 알린다");
     assert_eq!(run.terminal().stall_nudges_sent, 1, "같은 시도를 되풀이하지 않게 센다");
     assert!(run.terminal().stall_notified);
+}
+
+/// 입력창을 읽는 가짜 터미널: 쓴 글을 모은다
+struct FakeStall {
+    empty: bool,
+    attention: bool,
+    writes: Mutex<Vec<String>>,
+    fail_write: bool,
+}
+
+impl FakeStall {
+    fn new(empty: bool) -> Self {
+        FakeStall { empty, attention: false, writes: Mutex::new(Vec::new()), fail_write: false }
+    }
+    fn written(&self) -> Vec<String> {
+        guard(&self.writes).clone()
+    }
+}
+
+impl StallTerminal for FakeStall {
+    fn input_is_empty(&self) -> bool {
+        self.empty
+    }
+    fn attention_now(&self) -> bool {
+        self.attention
+    }
+    fn write(&self, data: &str) -> bool {
+        guard(&self.writes).push(data.to_owned());
+        !self.fail_write
+    }
+}
+
+async fn nudge_ready() -> (Arc<FakeHost>, Arc<ActiveRun>) {
+    let (host, effects, usage) = rig();
+    submit(&host, &effects, &usage, Some("첫 요청")).await.unwrap();
+    let run = open_run_of(&host);
+    {
+        let mut state = run.terminal();
+        state.stall_nudge_max = 2;
+        state.cli_at_input = true;
+        state.last_activity_ms = host.now_ms() - 10_000;
+    }
+    (host, run)
+}
+
+#[tokio::test]
+async fn 입력창이_비어_있다고_읽히면_재촉_글을_붙여_넣고_엔터를_보내며_알림_대신_재촉_기록을_남긴다() {
+    let (host, run) = nudge_ready().await;
+    let terminal = FakeStall::new(true);
+    let (going, lines) = tick_with(&host, 1_000, false, &terminal);
+    assert!(going);
+    assert_eq!(terminal.written(), ["\u{1b}[200~멈춘 것 같습니다. 진행 상황을 확인하고 이어서 하거나, 막혔으면 이유를 알려 주세요.\u{1b}[201~".to_owned(), "\r".to_owned()]);
+    assert_eq!(lines.len(), 1, "터미널 경고 줄은 재촉을 보냈다는 글 하나다");
+    assert!(lines[0].starts_with("정체가 이어져 CLI에 재촉 글을 보냈습니다(") && lines[0].contains("1/2): 멈춘 것 같습니다."), "{}", lines[0]);
+    assert!(!run.terminal().stall_notified, "알림이 아니라 재촉이다");
+    assert_eq!(run.terminal().stall_nudges_sent, 1);
+    assert_eq!(stall_warnings(&host), lines);
+    // 바로 뒤 회차는 정체 시간만큼 더 기다린다
+    assert_eq!(tick_with(&host, 1_000, false, &terminal), (true, vec![]));
+    assert_eq!(terminal.written().len(), 2);
+}
+
+#[tokio::test]
+async fn 입력창이_비지_않았거나_모르면_재촉을_쓰지_않고_알리기만_한다() {
+    let (host, run) = nudge_ready().await;
+    let terminal = FakeStall::new(false);
+    let (_, lines) = tick_with(&host, 1_000, false, &terminal);
+    assert_eq!(lines, [terminal_stall_message(1_000.0)]);
+    assert!(terminal.written().is_empty(), "입력창이 비어 있다고 읽히지 않으면 글을 쓰지 않는다");
+    assert_eq!(run.terminal().stall_nudges_sent, 1);
+    assert!(run.terminal().stall_notified);
+}
+
+#[tokio::test]
+async fn 읽는_사이_사람의_창이_뜨거나_입력창_신호가_사라졌으면_쓰지_않는다() {
+    for case in ["attention", "human_prompt", "not_at_input"] {
+        let (host, run) = nudge_ready().await;
+        let mut terminal = FakeStall::new(true);
+        match case {
+            "attention" => terminal.attention = true,
+            "human_prompt" => run.terminal().human_prompt_at = Some(host.now_ms()),
+            _ => run.terminal().cli_at_input = false,
+        }
+        let (_, lines) = tick_with(&host, 1_000, false, &terminal);
+        assert!(terminal.written().is_empty(), "{case}");
+        if case == "attention" {
+            assert_eq!(lines, [terminal_stall_message(1_000.0)], "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn 재촉_쓰기가_실패하면_알리기만_한다() {
+    let (host, run) = nudge_ready().await;
+    let mut terminal = FakeStall::new(true);
+    terminal.fail_write = true;
+    let (_, lines) = tick_with(&host, 1_000, false, &terminal);
+    assert_eq!(lines, [terminal_stall_message(1_000.0)]);
+    assert_eq!(terminal.written().len(), 1, "첫 쓰기가 실패하면 Enter를 보내지 않는다");
+    assert_eq!(run.terminal().stall_nudges_sent, 1);
 }
 
 #[tokio::test]

@@ -571,9 +571,9 @@ pub fn note_terminal_activity(host: &dyn RunHost, run: &ActiveRun) {
 /// `attention`: 스냅샷의 사람을 기다림 표시가 입력 대기(`idle_prompt`)가 아닌 것으로 걸려 있다(권한·질문). `warn`은 터미널 경고 줄을 낸다.
 /// 감시를 이어 가면 참, 열린 실행이 없어 감시를 멈추면 거짓이다.
 ///
-/// 재촉(`JANGSEUNG_TERMINAL_STALL_NUDGE=1`)은 Node가 화면에서 입력창이 비어 있다고 읽은 때만 보낸다(`sendStallNudge`). 이 엔진은 화면을 읽지 못하므로(T7c)
-/// Node가 입력창을 모를 때와 같게 한다: 시도를 세고(같은 실패를 되풀이하지 않게) 알리기만 한다. CLI에 글을 쓰는 여는 쪽이라 모르면 보내지 않는다
-pub fn stall_tick(host: &dyn RunHost, stall_ms: u64, attention: bool, warn: &dyn Fn(&str)) -> bool {
+/// 재촉(`JANGSEUNG_TERMINAL_STALL_NUDGE=1`)은 화면에서 Claude 입력창이 보이고 비어 있다고 읽힌 때만 보낸다(`sendStallNudge`, T7c ADR-369가 켠다). **CLI에 글을 쓰는 여는 쪽**이라 모르면 보내지 않는다:
+/// 입력창을 읽을 수 없거나(`StallTerminal::input_is_empty`가 거짓) 읽는 사이 상황이 바뀌었으면 보내지 않고 알리기만 한다. 시도는 쓰기가 실패해도 센다(같은 실패를 되풀이하지 않게)
+pub fn stall_tick(host: &dyn RunHost, stall_ms: u64, attention: bool, warn: &dyn Fn(&str), terminal: &dyn StallTerminal) -> bool {
     let run = open_terminal_run(host);
     let facts = match &run {
         None => StallFacts { open_run: false, notified: false, idle_ms: 0, stall_ms, nudge_max: 0, nudges_sent: 0, human_turn: false, cli_at_input: false },
@@ -600,7 +600,10 @@ pub fn stall_tick(host: &dyn RunHost, stall_ms: u64, attention: bool, warn: &dyn
         StallStep::Nothing => true,
         StallStep::Nudge => {
             run.terminal().stall_nudges_sent += 1;
-            notify_stall(host, &run, stall_ms, warn);
+            // 재촉을 보내지 못했으면(CLI가 없다·입력창을 확인하지 못했다·쓰기 실패) 알리기만 하는 길로 간다
+            if !send_stall_nudge(host, &run, terminal, warn) {
+                notify_stall(host, &run, stall_ms, warn);
+            }
             true
         }
         StallStep::Notify => {
@@ -608,6 +611,65 @@ pub fn stall_tick(host: &dyn RunHost, stall_ms: u64, attention: bool, warn: &dyn
             true
         }
     }
+}
+
+/// 정체 재촉이 터미널에 닿는 자리(`sendStallNudge`가 부르는 `sessionTerminalCliAlive`·`sessionTerminalInputState`·`writeSessionTerminal`·스냅샷)
+pub trait StallTerminal {
+    /// CLI가 떠 있고 지금 화면에서 Claude 입력창이 보이고 비어 있으며 붙여 넣기를 받는 상태인가. **모르면 거짓이다**(입력창을 읽지 못하는 터미널·다른 CLI·권한 창·전체 화면 포함)
+    fn input_is_empty(&self) -> bool;
+    /// 사람의 요청이 아닌 사람 기다림 표시(권한·질문)가 지금 걸려 있는가(읽는 사이 바뀌었는지 보내기 직전에 다시 본다)
+    fn attention_now(&self) -> bool;
+    /// 터미널에 쓴다. 실패는 거짓이다
+    fn write(&self, data: &str) -> bool;
+}
+
+/// 입력창을 읽지 못하는 쪽(화면을 유지하지 않는 터미널·시험). 늘 모른다 — 재촉을 보내지 않는다
+pub struct NoStallTerminal;
+
+impl StallTerminal for NoStallTerminal {
+    fn input_is_empty(&self) -> bool {
+        false
+    }
+    fn attention_now(&self) -> bool {
+        true
+    }
+    fn write(&self, _data: &str) -> bool {
+        false
+    }
+}
+
+/// 재촉 글(`TERMINAL_STALL_NUDGE_TEXT`)
+pub const TERMINAL_STALL_NUDGE_TEXT: &str = "멈춘 것 같습니다. 진행 상황을 확인하고 이어서 하거나, 막혔으면 이유를 알려 주세요.";
+
+/// `sendStallNudge`: 정체한 실행의 CLI 입력창에 재촉 글을 한 번 보낸다. 사람이 desk에서 요청을 보내는 길과 같다(괄호 붙여 넣기 뒤 Enter). CLI가 이 글을 받으면 요청 훅을 거쳐 열린 실행에 이어 붙는다.
+/// 입력창이 비어 있다고 읽혔고(`input_is_empty`) 읽는 사이 같은 열린 실행이 입력창 신호를 그대로 쥐고 사람의 창이 없을 때만 쓴다. 보냈으면 참이다
+fn send_stall_nudge(host: &dyn RunHost, run: &Arc<ActiveRun>, terminal: &dyn StallTerminal, warn: &dyn Fn(&str)) -> bool {
+    let text = super::first_request::terminal_paste_text(TERMINAL_STALL_NUDGE_TEXT, false);
+    if text.is_empty() || !terminal.input_is_empty() {
+        return false;
+    }
+    // 실행 상태의 잠금은 먼저 놓고 세션 표를 읽는다(표를 읽는 호스트 함수를 이 잠금을 쥔 채 부르지 않는다)
+    let (cli_at_input, human_prompt) = {
+        let state = run.terminal();
+        (state.cli_at_input, state.human_prompt_at.is_some())
+    };
+    let same_open_run = open_terminal_run(host).is_some_and(|open| Arc::ptr_eq(&open, run));
+    if !same_open_run || !cli_at_input || human_prompt || terminal.attention_now() {
+        return false;
+    }
+    if !terminal.write(&format!("\x1b[200~{text}\x1b[201~")) || !terminal.write("\r") {
+        return false;
+    }
+    // 재촉에 CLI가 답하지 않아도 정체 시간만큼은 더 기다린 뒤 알린다(바로 뒤 회차가 알림을 내지 않게)
+    let sent = {
+        let mut state = run.terminal();
+        state.last_activity_ms = host.now_ms();
+        (state.stall_nudges_sent, state.stall_nudge_max)
+    };
+    let message = format!("정체가 이어져 CLI에 재촉 글을 보냈습니다({}, {}/{}): {text}", host.iso_now(), sent.0, sent.1);
+    host.emit(&agent_warning(&run.id, &message));
+    warn(&message);
+    true
 }
 
 /// 스냅샷의 사람을 기다림 표시가 입력 대기가 아닌 것으로 걸려 있는가(`terminalAttention !== undefined && kind !== 'idle_prompt'`). 종류를 모르는 표시도 사람 차례로 본다
@@ -824,7 +886,8 @@ impl EngineRunHost {
             let terminals = self.terminals.clone();
             let id = self.id.clone();
             let warn = move |message: &str| terminals.warn(&id, message);
-            if stall_tick(&self, stall_ms, self.stall_attention(), &warn) {
+            let reach = EngineStall { host: &self };
+            if stall_tick(&self, stall_ms, self.stall_attention(), &warn, &reach) {
                 continue;
             }
             flag.store(false, Ordering::SeqCst);
@@ -859,6 +922,26 @@ impl EngineRunHost {
 
     fn backend_text(&self) -> String {
         self.with_snapshot(|snapshot| snapshot.prop("backend").or_else(|| snapshot.prop("mode")).and_then(JsValue::as_str).map(str::to_owned)).flatten().unwrap_or_default()
+    }
+}
+
+/// 정체 재촉이 이 호스트의 터미널에 닿는 자리. CLI가 떠 있고 입력창이 비어 있다고 읽힐 때만 참이다(`TerminalCore::input_state`는 쓰다 만 글 지킴이가 있는 터미널만 읽는다)
+struct EngineStall<'a> {
+    host: &'a EngineRunHost,
+}
+
+impl StallTerminal for EngineStall<'_> {
+    fn input_is_empty(&self) -> bool {
+        let (terminals, id) = (&self.host.terminals, &self.host.id);
+        terminals.cli_alive(id) && terminals.input_state(id) == super::terminal_draft::InputState::Empty
+    }
+
+    fn attention_now(&self) -> bool {
+        self.host.stall_attention()
+    }
+
+    fn write(&self, data: &str) -> bool {
+        self.host.terminals.write(&self.host.id, data).is_ok()
     }
 }
 

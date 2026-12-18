@@ -427,10 +427,16 @@ pub async fn delete(app: &Arc<EngineApp>, shared: &Shared, id: &str, user: &str,
     let id_owned = id.to_owned();
     // 닫는 중인 터미널의 화면 꼬리 마지막 저장이 끝난 뒤에 지운다(늦게 끝난 쓰기가 지운 폴더를 되살리거나 지우기와 겹치지 않게, ADR-368)
     super::terminal_scrollback::settle_stops().await;
-    let scrollback = super::terminal_scrollback::scrollback_file(Path::new(plan.state_dir.as_deref().unwrap_or(&plan.work_dir)));
+    // 쓰다 만 글 지킴이의 마지막 저장도 기다린다(ADR-369, Node `settleDraftStops`). 두 지킴이는 같은 표를 쓰지만 이름으로 적어 둔다
+    super::terminal_draft::settle_draft_stops().await;
+    let state_dir = plan.state_dir.clone().unwrap_or_else(|| plan.work_dir.clone());
+    let draft = super::terminal_draft::draft_file(Path::new(&state_dir));
+    let scrollback = super::terminal_scrollback::scrollback_file(Path::new(&state_dir));
     let removed = tokio::task::spawn_blocking(move || {
         // 화면 꼬리 파일(가린 화면 글)도 먼저 지운다. 폴더를 통째로 지우는 것이 거절돼도 남지 않게. 일반 파일일 때만 지운다
         super::terminal_scrollback::remove_scrollback_file(&scrollback);
+        // 쓰다 만 글 파일(입력창에 친 글)도 같다(Node는 폴더 지우기에 맡긴다). 일반 파일일 때만 지운다
+        super::terminal_draft::remove_draft_file(&draft);
         // 이미 시작한 저장 쓰기가 끝나기를 기다린다(표에서 뺀 뒤라 새 쓰기는 파일을 쓰지 않는다). 안 그러면 쓰는 중이던 저장이 지운 폴더를 되살린다
         if let Some(boot) = &boot {
             boot.quiesce_persist();

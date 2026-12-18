@@ -62,13 +62,13 @@ pub fn prepare_scrollback(screen_text: &str, max_bytes: usize) -> Option<String>
     Some(kept.join("\n"))
 }
 
-fn io_message(what: &str, error: &std::io::Error) -> String {
+pub(super) fn io_message(what: &str, error: &std::io::Error) -> String {
     // 서버의 경로는 싣지 않는다(오류의 종류만)
     format!("{what}: {:?}", error.kind())
 }
 
 /// 이 자리(파일의 폴더 둘)가 링크가 아닌 폴더인가. 없는 것은 괜찮다(곧 만든다). 읽지 못했으면 아니다(모르는 것은 막는다)
-fn place_is_plain(file: &Path) -> bool {
+pub(super) fn place_is_plain(file: &Path) -> bool {
     let Some(dir) = file.parent() else { return false };
     let Some(up) = dir.parent() else { return false };
     for place in [up, dir] {
@@ -108,7 +108,7 @@ fn read_scrollback_file_limited(file: &Path, max: usize) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn random_suffix() -> String {
+pub(super) fn random_suffix() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut bytes = [0u8; 8];
     let filled = fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes)).is_ok();
@@ -230,31 +230,31 @@ impl ScrollbackSetup {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// 멈추는 중인 지킴이의 마지막 저장이 끝났는가
-struct Done {
+pub(super) struct Done {
     finished: Mutex<bool>,
     changed: Condvar,
 }
 
 impl Done {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Done { finished: Mutex::new(false), changed: Condvar::new() })
     }
 
-    fn is_done(&self) -> bool {
+    pub(super) fn is_done(&self) -> bool {
         *lock(&self.finished)
     }
 
-    fn finish(&self) {
+    pub(super) fn finish(&self) {
         *lock(&self.finished) = true;
         self.changed.notify_all();
     }
 
-    fn wait(&self) {
+    pub(super) fn wait(&self) {
         let mut finished = lock(&self.finished);
         while !*finished {
             finished = self.changed.wait(finished).unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -263,7 +263,7 @@ impl Done {
 }
 
 /// 닫는 중인 지킴이의 마지막 저장. 세션 폴더를 지우기 전에 모두 끝나기를 기다린다(`settle_stops`)
-static INFLIGHT: Mutex<Vec<Arc<Done>>> = Mutex::new(Vec::new());
+pub(super) static INFLIGHT: Mutex<Vec<Arc<Done>>> = Mutex::new(Vec::new());
 
 /// 닫는 중인 지킴이의 마지막 저장이 모두 끝날 때까지 기다린다
 pub async fn settle_stops() {
@@ -280,7 +280,7 @@ pub async fn settle_stops() {
 }
 
 /// 스레드가 어떻게 끝나든(패닉 포함) 끝났음을 알린다
-struct DoneGuard(Arc<Done>);
+pub(super) struct DoneGuard(pub(super) Arc<Done>);
 
 impl Drop for DoneGuard {
     fn drop(&mut self) {
