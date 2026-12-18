@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -86,7 +86,7 @@ describe('복구 판정 벡터', () => {
       for (const status of STATUSES) {
         for (const sandboxId of ids) {
           const old = OLD.get(`recover ${JSON.stringify({ owner: pidLabel(ownerPid), status, sandboxId })}`);
-          expect(planRecovery(status, ownerPid, sandboxId), JSON.stringify({ ownerPid, status, sandboxId })).toEqual(old);
+          expect(planRecovery(status, ownerPid, sandboxId, undefined), JSON.stringify({ ownerPid, status, sandboxId })).toEqual(old);
           cases += 1;
         }
       }
@@ -95,11 +95,28 @@ describe('복구 판정 벡터', () => {
 
   it('pid 0은 옛 동작 그대로 "다른 프로세스가 살아 있다"로 건너뛴다(kill(0, 0)은 자기 프로세스 그룹이라 성공한다)', () => {
     expect(isProcessAlive(0)).toBe(true);
-    expect(planRecovery('stopped', 0, 'studio-web-abcdef').skip).toBe(true);
+    expect(planRecovery('stopped', 0, 'studio-web-abcdef', undefined).skip).toBe(true);
     // 이 프로세스의 pid는 살아 있어도 건너뛰지 않는다(자기가 주인이다)
-    expect(planRecovery('stopped', process.pid, 'studio-web-abcdef').skip).toBe(false);
+    expect(planRecovery('stopped', process.pid, 'studio-web-abcdef', undefined).skip).toBe(false);
     // 끝난 프로세스의 세션은 복구한다
-    expect(planRecovery('stopped', deadPid, 'studio-web-abcdef').skip).toBe(false);
+    expect(planRecovery('stopped', deadPid, 'studio-web-abcdef', undefined).skip).toBe(false);
+  });
+
+  it('저장 뒤에 시작한 프로세스가 주인 pid를 다시 쓰고 있으면 주인으로 보지 않는다(#1921)', async () => {
+    const child = spawn('sleep', ['30']);
+    try {
+      const pid = child.pid!;
+      expect(isProcessAlive(pid)).toBe(true);
+      // 저장 시각보다 뒤에 시작한 살아 있는 프로세스: 다시 쓰인 pid라 그 세션을 올린다
+      expect(planRecovery('stopped', pid, 'studio-web-abcdef', '2026-01-01T00:00:00.000Z').skip).toBe(false);
+      // 저장이 그 프로세스가 시작한 뒤였다면 주인일 수 있다: 건너뛴다
+      expect(planRecovery('stopped', pid, 'studio-web-abcdef', '2999-01-01T00:00:00.000Z').skip).toBe(true);
+      // 저장 시각을 모르거나 읽지 못하는 꼴이면 지금처럼 건너뛴다
+      expect(planRecovery('stopped', pid, 'studio-web-abcdef', undefined).skip).toBe(true);
+      expect(planRecovery('stopped', pid, 'studio-web-abcdef', '2026-01-01').skip).toBe(true);
+    } finally {
+      child.kill();
+    }
   });
 
   it('SANDBOX_ID 꼴을 정규식과 같게 가른다(경계와 무작위 글자 3만 개)', () => {
@@ -114,7 +131,7 @@ describe('복구 판정 벡터', () => {
       generated.push(text);
     }
     for (const text of [...edges, ...generated]) {
-      expect(planRecovery('stopped', 1, text).sandboxIdOk, JSON.stringify(text)).toBe(SANDBOX_ID.test(text));
+      expect(planRecovery('stopped', 1, text, undefined).sandboxIdOk, JSON.stringify(text)).toBe(SANDBOX_ID.test(text));
     }
     cases += edges.length + generated.length;
   });

@@ -242,12 +242,18 @@ pub(super) fn not_implemented(message: &str) -> Response {
 
 /// 주인 프로세스가 살아 있는지(`isProcessAlive`): 신호 0으로 존재만 본다. 다른 사용자의 프로세스(EPERM)도 살아 있는 것으로 센다.
 /// pid가 1..=i32::MAX 밖이면(0·음수·아주 큰 값) Node가 어떻게 답할지 확신할 수 없다(0은 프로세스 그룹이다). 살아 있는 것으로 세어 그 세션을 건너뛴다(닫는 쪽)
-fn owner_alive(pid: f64) -> bool {
+fn process_alive(pid: f64) -> bool {
     if !(pid.is_finite() && pid >= 1.0 && pid <= f64::from(i32::MAX)) {
         return true;
     }
     let result = unsafe { libc::kill(pid as i32, 0) };
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// 저장 파일의 주인이 아직 그 세션을 쥐고 있을 수 있는가(#1921): 살아 있고, 그 pid를 쓰는 프로세스가 저장 시각(`savedAt`)보다 뒤에 시작하지 않았다.
+/// 다시 쓰인 pid(저장 뒤에 시작한 다른 프로세스)는 주인이 아니다. 시작 시각·저장 시각을 읽지 못하면 주인일 수 있는 것으로 본다(Node `ownerMayHold`와 같은 코어)
+fn owner_alive(pid: f64, saved_at: Option<&str>) -> bool {
+    jangseung_io::process_start::owner_may_hold_now(pid, process_alive(pid), saved_at)
 }
 
 /// 복구의 결과: 표와, 거기에 걸어야 할 정리
@@ -257,7 +263,7 @@ struct Recovered {
     cleanup: Option<(CleanupConfig, Vec<Cleanup>)>,
 }
 
-/// 저장 폴더를 읽어 표를 만든다(`recoverSessions`). 건너뛴 세션은 Node와 같은 글로 로그에 남긴다(Node가 조용히 건너뛰는 것은 조용히 건너뛴다).
+/// 저장 폴더를 읽어 표를 만든다(`recoverSessions`). 건너뛴 세션은 Node와 같은 글로 로그에 남긴다(Node가 조용히 건너뛰는 것은 조용히 건너뛴다; 주인이 살아 있어 건너뛴 세션은 두 엔진 모두 남긴다, #1921).
 /// 치울 것이 있으면 정리 설정을 읽는다: 읽지 못하면(Node와 같은 폴더라고 확신할 수 없다) 아무것도 실행하지 않고 닫는다
 fn recover(dir: &Path, env: &Env) -> Recovered {
     let mut engine = Engine::new();
@@ -266,8 +272,10 @@ fn recover(dir: &Path, env: &Env) -> Recovered {
         match &skipped.reason {
             SkipReason::Malformed(reason) => eprintln!("[b-studio] 세션 폴더 {}의 저장 모양이 맞지 않아 복구하지 않았습니다: {reason}", skipped.home.display()),
             SkipReason::History(reason) => eprintln!("[b-studio] 세션 {}의 저장한 기록을 읽지 못해 복구하지 않았습니다 {reason}", skipped.session_id.as_deref().unwrap_or("?")),
-            // Node의 `readStoredSessions`·`recoverOne`도 로그 없이 건너뛴다
-            SkipReason::Unreadable(_) | SkipReason::Duplicate | SkipReason::OwnerAlive(_) => {}
+            // 조용히 건너뛰면 목록에서 세션이 사라져도 흔적이 없다(#1921). Node `recoverOne`과 같은 글
+            SkipReason::OwnerAlive(pid) => eprintln!("[b-studio] 세션 {}의 주인 프로세스(pid {pid})가 살아 있어 다른 스튜디오가 쓰는 세션으로 보고 복구하지 않았습니다", skipped.session_id.as_deref().unwrap_or("?")),
+            // Node의 `readStoredSessions`도 로그 없이 건너뛴다
+            SkipReason::Unreadable(_) | SkipReason::Duplicate => {}
         }
     }
     if report.cleanups.is_empty() {
@@ -980,13 +988,45 @@ mod tests {
 
     #[test]
     fn 주인_pid_확인은_범위_밖이면_살아_있는_것으로_센다() {
-        assert!(owner_alive(f64::from(std::process::id())));
+        assert!(owner_alive(f64::from(std::process::id()), None));
         for odd in [0.0, -1.0, 1e30, f64::NAN, f64::INFINITY, 4294967296.0] {
-            assert!(owner_alive(odd), "{odd}");
+            assert!(owner_alive(odd, None), "{odd}");
+            assert!(owner_alive(odd, Some("2026-01-01T00:00:00.000Z")), "{odd}");
         }
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
-        assert!(!owner_alive(f64::from(pid)));
+        assert!(!owner_alive(f64::from(pid), None));
+    }
+
+    /// 멈춘 세션의 저장 파일(주인 pid·저장 시각)
+    fn stored_stopped(dir: &Path, id: &str, pid: u32, saved_at: &str) {
+        let file = jangseung_session::store::session_file(&dir.join(format!("orders-{id}")));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let text = format!(
+            r#"{{"version":1,"savedAt":"{saved_at}","owner":{{"pid":{pid}}},"snapshot":{{"id":"{id}","workDir":"/w","status":"stopped","services":[],"checkpoints":[]}},"history":[],"sandbox":{{"id":"studio-orders-abcdef","provider":"local-docker"}}}}"#
+        );
+        std::fs::write(file, text).unwrap();
+    }
+
+    #[test]
+    fn 저장_뒤에_시작한_프로세스가_주인_pid를_다시_쓰고_있어도_멈춘_세션을_올린다() {
+        // 저장 뒤에 시작한 살아 있는 프로세스: 다시 쓰인 pid(#1921)
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let dir = tempfile::tempdir().unwrap();
+        stored_stopped(dir.path(), "aaaa0001", pid, "2026-01-01T00:00:00.000Z");
+        // 같은 pid를 쓰는 프로세스가 저장 뒤에 시작했는지 모르면(저장 시각을 읽을 수 없는 꼴) 지금처럼 건너뛴다
+        stored_stopped(dir.path(), "aaaa0002", pid, "2026-01-01");
+        // 저장이 그 프로세스가 시작한 뒤라면 주인일 수 있다: 건너뛴다
+        stored_stopped(dir.path(), "aaaa0003", pid, "2999-01-01T00:00:00.000Z");
+        let recovered = recover(dir.path(), &Env::from_pairs(Vec::<(String, String)>::new()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let State::Ready(shared) = recovered.state else { panic!("복구가 거절됐다") };
+        let table = locked(&shared);
+        assert!(table.get("aaaa0001").is_some(), "다시 쓰인 pid 때문에 멈춘 세션을 건너뛰었다");
+        assert!(table.get("aaaa0002").is_none(), "저장 시각을 읽지 못했는데 주인이 아닌 것으로 봤다");
+        assert!(table.get("aaaa0003").is_none(), "저장 뒤에 시작하지 않은 주인을 무시했다");
     }
 }

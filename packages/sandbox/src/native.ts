@@ -256,6 +256,8 @@ interface NativeGuard {
   resumeSessionCheck(home: string, workspace: string | null | undefined, workDir: string, stateDir?: string | null): NativeLifecycleFail | null;
   /** 복구할 때 세션 하나를 어떻게 할지. `ownerAlive`는 `isProcessAlive(owner.pid)`의 결과다 */
   recoverSessionPlan(status: string, ownerPid: number, selfPid: number, ownerAlive: boolean, sandboxId: string): NativeRecoverPlan;
+  /** 저장 파일의 주인이 아직 그 세션을 쥐고 있을 수 있는가(#1921): 살아 있고(`alive`), 그 pid를 쓰는 프로세스가 `savedAt`보다 뒤에 시작하지 않았다. 시각을 읽지 못하면 `alive` 그대로다 */
+  ownerMayHold(pid: number, alive: boolean, savedAt: string | null): boolean;
   // ── 세션 상태 전이·멈추기·이어받기 판정·폴더 점유(ADR-205, 4f B2b) ──
   /** 세션 하나의 상태(`idle`·`starting`·`ready`·`failed`·`stopped`)와 멈추는 중 여부·켜기 세대. `initial`은 `idle` 또는 `starting`이다(아니면 던진다) */
   SessionState: new (initial: string) => NativeSessionState;

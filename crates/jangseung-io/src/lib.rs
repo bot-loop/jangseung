@@ -37,6 +37,7 @@ pub mod process;
 pub mod process_argv;
 pub mod process_bytes;
 pub mod port_retry;
+pub mod process_start;
 pub mod pty;
 pub mod readiness_io;
 pub mod safe_fs;

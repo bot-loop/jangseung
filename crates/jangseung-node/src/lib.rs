@@ -5047,6 +5047,13 @@ pub fn recover_session_plan(status: String, owner_pid: f64, self_pid: f64, owner
     RecoverPlanJs { skip: plan.skip, interrupted: plan.interrupted, cleanup_terminal: plan.cleanup_terminal, sandbox_id_ok: plan.sandbox_id_ok }
 }
 
+/// 저장 파일의 주인이 아직 그 세션을 쥐고 있을 수 있는가(#1921). `alive`는 TS `isProcessAlive(pid)`의 결과다.
+/// 그 pid를 쓰는 프로세스가 `saved_at`보다 뒤에 시작했으면(다시 쓰인 pid) `false`다. 시각을 읽지 못하면 `alive` 그대로다(Rust 엔진과 같은 코어)
+#[napi]
+pub fn owner_may_hold(pid: f64, alive: bool, saved_at: Option<String>) -> bool {
+    jangseung_io::process_start::owner_may_hold_now(pid, alive, saved_at.as_deref())
+}
+
 // ── 세션 상태 전이·멈추기·이어받기 판정·폴더 점유(ADR-205, 4f B2b) ──
 // 판정은 jangseung-session(status·registry)이 한다. 부수 효과(샌드박스·터미널·관문·감시·저장)는 TS가 쥐고, 멈추기는 단계마다 `hook`으로 TS를 부른다.
 // TS 껍데기: apps/studio/lib/server/session-status.ts

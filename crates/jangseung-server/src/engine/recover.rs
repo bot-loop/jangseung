@@ -28,7 +28,8 @@ pub struct RecoverEnv<'a> {
     /// 이 프로세스의 pid(`process.pid`)
     pub self_pid: f64,
     /// `isProcessAlive(pid)`: 신호 0으로 존재만 본다. 다른 사용자의 프로세스(EPERM)도 살아 있는 것으로 센다
-    pub owner_alive: &'a dyn Fn(f64) -> bool,
+    /// 둘째 값은 저장 파일의 `savedAt`(글자일 때). 다시 쓰인 pid를 가려내는 데 쓴다(#1921)
+    pub owner_alive: &'a dyn Fn(f64, Option<&str>) -> bool,
 }
 
 /// 복구가 끝낸 뒤 부르는 쪽이 치워야 할 것(실행하지 않는다)
@@ -126,7 +127,8 @@ impl Engine {
         let Some(sandbox_id) = sandbox.and_then(|sandbox| field(sandbox, "id")).and_then(JsValue::as_str) else {
             return skip(report, Some(id), SkipReason::Malformed("sandbox.id가 글자가 아닙니다".to_owned()));
         };
-        let plan = recover_plan(&view.status_text(), owner_pid, env.self_pid, (env.owner_alive)(owner_pid), sandbox_id);
+        let saved_at = field(&data, "savedAt").and_then(JsValue::as_str);
+        let plan = recover_plan(&view.status_text(), owner_pid, env.self_pid, (env.owner_alive)(owner_pid, saved_at), sandbox_id);
         if plan.skip {
             return skip(report, Some(id), SkipReason::OwnerAlive(owner_pid));
         }
@@ -201,7 +203,7 @@ mod tests {
         stored(dir.path(), "orders-aaaa0001", 100, "ready");
         stored(dir.path(), "orders-aaaa0002", 200, "ready");
         stored(dir.path(), "orders-aaaa0003", 100, "stopped");
-        let alive = |pid: f64| pid == 100.0;
+        let alive = |pid: f64, _: Option<&str>| pid == 100.0;
         let mut engine = Engine::new();
         let report = engine.recover_dir(dir.path(), &RecoverEnv { self_pid: 7.0, owner_alive: &alive });
         let ids: Vec<&str> = engine.entries().map(Entry::id).collect();
@@ -217,7 +219,7 @@ mod tests {
     fn 이_프로세스가_주인이면_살아_있어도_복구한다() {
         let dir = tempfile::tempdir().unwrap();
         stored(dir.path(), "orders-aaaa0001", 7, "ready");
-        let alive = |_: f64| true;
+        let alive = |_: f64, _: Option<&str>| true;
         let mut engine = Engine::new();
         let report = engine.recover_dir(dir.path(), &RecoverEnv { self_pid: 7.0, owner_alive: &alive });
         assert_eq!(report.archived, 1);
@@ -229,7 +231,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         stored(dir.path(), "orders-aaaa0001", 100, "stopped");
         stored(dir.path(), "orders-aaaa0002", 100, "idle");
-        let alive = |_: f64| false;
+        let alive = |_: f64, _: Option<&str>| false;
         let mut engine = Engine::new();
         let report = engine.recover_dir(dir.path(), &RecoverEnv { self_pid: 7.0, owner_alive: &alive });
         assert_eq!(report.archived, 2);
@@ -263,7 +265,7 @@ mod tests {
             before.push(edited.into_bytes());
         }
         stored(dir.path(), "orders-cccc0001", 100, "ready");
-        let alive = |_: f64| false;
+        let alive = |_: f64, _: Option<&str>| false;
         let mut engine = Engine::new();
         let report = engine.recover_dir(dir.path(), &RecoverEnv { self_pid: 7.0, owner_alive: &alive });
         let ids: Vec<&str> = engine.entries().map(Entry::id).collect();
@@ -284,7 +286,7 @@ mod tests {
         stored(dir.path(), "orders-aaaa0001", 100, "ready");
         let file = jangseung_session::store::session_file(&dir.path().join("orders-aaaa0001"));
         let before = std::fs::read(&file).unwrap();
-        let alive = |_: f64| false;
+        let alive = |_: f64, _: Option<&str>| false;
         Engine::new().recover_dir(dir.path(), &RecoverEnv { self_pid: 7.0, owner_alive: &alive });
         assert_eq!(std::fs::read(&file).unwrap(), before);
         let names: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();

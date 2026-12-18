@@ -1485,8 +1485,12 @@ function recoverOne(stored: StoredSession): void {
   const { id } = data.snapshot;
   if (store.sessions.has(id) || archived.has(id)) return;
   // 판정(Rust)은 `planRecovery`가 한다. 같은 세션 폴더를 쓰는 다른 스튜디오 프로세스가 실행 중이면 그 세션은 건드리지 않는다
-  const plan = planRecovery(data.snapshot.status, data.owner.pid, data.sandbox.id);
-  if (plan.skip) return;
+  const plan = planRecovery(data.snapshot.status, data.owner.pid, data.sandbox.id, data.savedAt);
+  if (plan.skip) {
+    // 조용히 건너뛰면 목록에서 세션이 사라져도 흔적이 없다(#1921). 두 엔진이 같은 글을 남긴다
+    console.warn(`[b-studio] 세션 ${id}의 주인 프로세스(pid ${data.owner.pid})가 살아 있어 다른 스튜디오가 쓰는 세션으로 보고 복구하지 않았습니다`);
+    return;
+  }
 
   // idle은 샌드박스를 한 번도 켜지 않은 세션이라 정리할 컨테이너가 없다. 끼어든 요청도 없다
   const { interrupted } = plan;
