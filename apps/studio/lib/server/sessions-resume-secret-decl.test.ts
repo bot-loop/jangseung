@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,7 @@ const execFileAsync = promisify(execFile);
  * 진짜로 하는 것: 파일 시스템의 git 저장소·체크포인트·버리기·시크릿 찾기(Rust). 가짜로 바꾸는 것: 샌드박스(Docker)와 findProject.
  * 시크릿 값은 지어낸 값이다. 실제 Docker·모델·GitHub를 부르지 않는다.
  */
-const fake = vi.hoisted(() => ({ root: '', created: 0 }));
+const fake = vi.hoisted(() => ({ root: '', created: 0, onFind: undefined as undefined | ((text: string) => void), afterLoad: undefined as undefined | { root: string; run: () => void } }));
 
 vi.mock('@jangseung/sandbox', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@jangseung/sandbox')>();
@@ -57,8 +58,16 @@ vi.mock('@jangseung/sandbox', async (importOriginal) => {
     },
     async destroy() {},
   } as unknown as Sandbox;
+  // 다시 켜기의 시크릿 찾기(`resumeSecretFinder`)는 `Redactor`로 찾는다. 커밋이 파일을 읽는 동안 불리는 `find`에 끼워 studio.yaml을 바꾼다(#1907)
+  class HookedRedactor extends actual.Redactor {
+    override find(text: string): string[] {
+      fake.onFind?.(text);
+      return super.find(text);
+    }
+  }
   return {
     ...actual,
+    Redactor: HookedRedactor,
     providerFromEnv: () => ({
       name: 'fake',
       isolation: undefined,
@@ -67,6 +76,23 @@ vi.mock('@jangseung/sandbox', async (importOriginal) => {
         return sandbox;
       },
     }),
+  };
+});
+
+// 선언을 읽은 직후(찾기를 만들기 전) studio.yaml을 바꾸는 끼우개. 지문을 선언을 읽기 **전에** 잡는지 가른다(#1907)
+vi.mock('@jangseung/spec', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@jangseung/spec')>();
+  return {
+    ...actual,
+    loadProject: async (...args: Parameters<typeof actual.loadProject>) => {
+      const project = await actual.loadProject(...args);
+      const hook = fake.afterLoad;
+      if (hook && path.resolve(String(args[0])) === path.resolve(hook.root)) {
+        fake.afterLoad = undefined;
+        hook.run();
+      }
+      return project;
+    },
   };
 });
 
@@ -136,6 +162,8 @@ async function everyCommittedText(gitDir: string): Promise<string> {
 
 beforeEach(async () => {
   fake.created = 0;
+  fake.onFind = undefined;
+  fake.afterLoad = undefined;
   root = await mkdtemp(path.join(tmpdir(), 'b-studio-resume-secret-decl-'));
   process.env.JANGSEUNG_MODE = 'api';
   process.env.JANGSEUNG_AUTH = 'none';
@@ -351,5 +379,95 @@ describe('다시 켜기의 게이트 없는 체크포인트는 마지막 체크�
     expect(error!.message).not.toContain(CHECKPOINT_SECRETS_UNKNOWN);
     expect(await readdir(path.join(workDir, '.git', 'b-studio', 'discarded'))).toHaveLength(1);
     expect(fake.created).toBe(0);
+  }, 30_000);
+});
+
+/**
+ * 이슈 #1907: 다시 켜기의 찾기(`resumeSecretFinder`)도 만든 근거(작업 복사본 studio.yaml의 지문)를 들고 다니다 커밋 직전에 다시 본다(ADR-358).
+ * 찾기는 선언이 없는 지금 만들어진다. 커밋이 파일을 읽는 동안(`find`가 불린다) 선언이 바뀌고 값이 든 파일이 이미 있다
+ */
+describe('다시 켜기의 시크릿 찾기를 만든 뒤 커밋 전에 studio.yaml이 바뀌면 커밋하지 않는다(#1907)', () => {
+  it('복사 모드: 문서 지키기가 찾기를 만든 뒤 선언이 바뀌면 값이 든 문서를 남기지 않고 아무것도 버리지 않는다', async () => {
+    await setupRepo(webOnly);
+    const id = (await createSession('secretdecl', 'kim', 'copy')).id;
+    expect(await waitForSettled(id)).toBe('ready');
+    const { workDir } = getSnapshot(id)!;
+    await stopSession(id);
+    await mkdir(path.join(workDir, 'docs'), { recursive: true });
+    await writeFile(path.join(workDir, 'docs/notes.md'), `결제 키: ${SECRET_VALUE}\n`);
+    const headBefore = await git(workDir, 'rev-parse', 'HEAD');
+    fake.created = 0;
+    fake.onFind = () => {
+      fake.onFind = undefined;
+      writeFileSync(path.join(workDir, 'studio.yaml'), webWithSecret);
+    };
+
+    const error = await resumeError(id);
+    expect(fake.onFind).toBeUndefined();
+    expect(await everyCommittedText(path.join(workDir, '.git'))).not.toContain(SECRET_VALUE);
+    expect(await git(workDir, 'rev-parse', 'HEAD')).toBe(headBefore);
+    expect(error?.message).toContain('studio.yaml이 바뀌었거나');
+    expect(error?.message).not.toContain(SECRET_VALUE);
+    expect(error?.message).not.toContain(workDir);
+    expect(fake.created).toBe(0);
+    expect(await readFile(path.join(workDir, 'docs/notes.md'), 'utf8')).toContain(SECRET_VALUE);
+  }, 30_000);
+
+  it('내 폴더 방식: 직접 수정이 찾기를 만든 뒤 선언이 바뀌면 값이 든 파일을 체크포인트로 남기지 않고 409로 거절한다', async () => {
+    const source = await setupRepo(webOnly);
+    const created = await createSession('secretdecl', 'kim', 'local');
+    const id = created.id;
+    expect(await waitForSettled(id)).toBe('ready');
+    const stateDir = created.stateDir!;
+    await stopSession(id);
+    await writeFile(path.join(source, 'web/page.tsx'), `export const key = '${SECRET_VALUE}';\n`);
+    fake.created = 0;
+    fake.onFind = () => {
+      fake.onFind = undefined;
+      writeFileSync(path.join(source, 'studio.yaml'), webWithSecret);
+    };
+
+    const error = await resumeError(id);
+    expect(fake.onFind).toBeUndefined();
+    expect(await everyCommittedText(path.join(stateDir, '.git'))).not.toContain(SECRET_VALUE);
+    expect(error).toMatchObject({ status: 409 });
+    expect(error?.message).toContain('studio.yaml이 바뀌었거나');
+    expect(error?.message).not.toContain(SECRET_VALUE);
+    expect(fake.created).toBe(0);
+  }, 30_000);
+
+  it('복사 모드: 선언을 읽은 직후(찾기를 만들기 전) 선언이 바뀌어도 지문이 읽기 전에 잡혀 있어 값이 든 문서를 남기지 않는다', async () => {
+    await setupRepo(webOnly);
+    const id = (await createSession('secretdecl', 'kim', 'copy')).id;
+    expect(await waitForSettled(id)).toBe('ready');
+    const { workDir } = getSnapshot(id)!;
+    await stopSession(id);
+    await mkdir(path.join(workDir, 'docs'), { recursive: true });
+    await writeFile(path.join(workDir, 'docs/notes.md'), `결제 키: ${SECRET_VALUE}\n`);
+    fake.created = 0;
+    fake.afterLoad = { root: workDir, run: () => writeFileSync(path.join(workDir, 'studio.yaml'), webWithSecret) };
+
+    const error = await resumeError(id);
+    expect(fake.afterLoad).toBeUndefined();
+    expect(await everyCommittedText(path.join(workDir, '.git'))).not.toContain(SECRET_VALUE);
+    expect(error?.message).toContain('studio.yaml이 바뀌었거나');
+    expect(fake.created).toBe(0);
+  }, 30_000);
+
+  it('선언이 그대로면 같은 문서가 지금처럼 남는다(오탐 없음)', async () => {
+    await setupRepo(webOnly);
+    const id = (await createSession('secretdecl', 'kim', 'copy')).id;
+    expect(await waitForSettled(id)).toBe('ready');
+    const { workDir } = getSnapshot(id)!;
+    await stopSession(id);
+    await mkdir(path.join(workDir, 'docs'), { recursive: true });
+    await writeFile(path.join(workDir, 'docs/notes.md'), '평범한 메모\n');
+    let calls = 0;
+    fake.onFind = () => void (calls += 1);
+
+    const error = await resumeError(id);
+    expect(error).toBeUndefined();
+    expect(calls).toBeGreaterThan(0);
+    expect(await everyCommittedText(path.join(workDir, '.git'))).toContain('평범한 메모');
   }, 30_000);
 });

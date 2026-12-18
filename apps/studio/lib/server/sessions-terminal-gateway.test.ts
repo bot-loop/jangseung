@@ -555,8 +555,11 @@ describe('턴의 끝이 겹치거나 도중에 끊길 때', () => {
     await session.gateway.prompt({ prompt: '주문에 메모 필드 추가' });
     await write(session, 'api/src/Order.java', 'class Order { String memo; }\n');
     const [first, second] = await Promise.all([session.gateway.stop({ last_assistant_message: '추가했습니다.' }), session.gateway.stop({ last_assistant_message: '추가했습니다.' })]);
-    expect(first.message).toContain('검증 통과 — 체크포인트');
-    expect(second).toEqual({});
+    // 둘 다 실행의 줄에 서기 전에 파일을 읽어(await) 어느 쪽이 먼저 줄에 서는지는 정해져 있지 않다(#1908). 정확히 하나가 검증을 맡고 다른 하나는 빈 답이다
+    const answers = [first, second];
+    const judged = answers.filter((answer) => answer.message?.includes('검증 통과 — 체크포인트'));
+    expect(judged).toHaveLength(1);
+    expect(answers.filter((answer) => answer !== judged[0])).toEqual([{}]);
     expect(getSnapshot(session.id)!.checkpoints).toHaveLength(before + 1);
     expect(session.ofType('run_finished')).toHaveLength(1);
     expect(fake.execCalls).toEqual([['./gradlew', 'test']]);

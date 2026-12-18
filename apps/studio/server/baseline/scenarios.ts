@@ -111,7 +111,8 @@ function modelRequests(requestIds: string[]): unknown {
 // ── 세션 터미널 경로(실험 기능): 지원 경로가 무엇인지는 D0에서 사람이 정한다. 둘 다 고정해 둔다 ──
 const terminalOptions = (more: WorldOptions = {}): WorldOptions => ({ terminal: true, ...more });
 
-export const terminalScenarios: Scenario[] = [
+// 파일 감시의 알림 수는 쓰기와 게이트 사이의 시간이 묶기 창(500ms) 가장자리에 걸리면 기계마다 다르다(#1905: 느린 CI에서 Rust가 한 번 더 냈다). 알림은 판정에 쓰이지 않으므로 왔는지만 본다
+export const terminalScenarios: Scenario[] = ([
   {
     name: 'terminal-pass-checkpoint',
     covers: '터미널 Stop 훅: 게이트 통과 + 지문 같음이면 체크포인트를 남기고 훅이 통과 알림을 준다',
@@ -390,7 +391,7 @@ export const terminalScenarios: Scenario[] = [
       return problems;
     },
   },
-];
+] satisfies Scenario[]).map((scenario): Scenario => ({ ...scenario, fileRevisionCount: 'ignore' }));
 
 
 /** 플랫폼 실패의 옳은 동작: 실패로 닫고 체크포인트를 남기지 않는다. 복사본 방식은 변경을 남기고, 내 폴더 방식은 되돌린다 */
