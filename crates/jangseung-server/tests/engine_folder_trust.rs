@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jangseung_server::auth::Env;
-use jangseung_server::engine::trust::claude_config_file_in;
-use jangseung_server::engine::trust_write::{exec_surface_change, forget_folder_trust, record_folder_trust, source_folder_trusted, terminal_gate, trust_session_folder, untrust_recorded, Account, ExecSurface, FolderTrustState, Options, RecordRequest, SourceTrust, TerminalGate, TrustWrite, Undo};
+use jangseung_server::engine::trust::{claude_config_file_in, forget_for_delete, Trust};
+use jangseung_server::engine::trust_write::{exec_surface_change, forget_folder_trust, record_folder_trust, source_folder_trusted, terminal_gate, trust_session_folder, untrust_recorded, untrust_session_folders, Account, ExecSurface, FolderTrustState, Options, RecordRequest, SourceTrust, TerminalGate, TrustWrite, Undo};
 use serde_json::{json, Value};
 
 const VECTORS: &str = include_str!("vectors/folder-trust-vectors.json");
@@ -169,6 +169,11 @@ fn run_case(case: &Value) -> Vec<Value> {
                     TrustWrite::Unknown { reason } => panic!("{}: 모른다고 답했습니다: {reason}", case["name"]),
                 }
             }
+            "untrust-folders" => match untrust_session_folders(&fx.config(), &abs(step["folder"].as_str().unwrap()), &fx.sessions(), &Options::default()) {
+                TrustWrite::Done { changed, .. } => json!({ "op": "untrust-folders", "ok": true, "changed": changed }),
+                TrustWrite::Refused { reason, missing } => json!({ "op": "untrust-folders", "ok": false, "reason": head(&unsub(&reason)), "missing": missing }),
+                TrustWrite::Unknown { reason } => panic!("{}: 모른다고 답했습니다: {reason}", case["name"]),
+            },
             "source" => match source_folder_trusted(&fx.config(), &abs(step["path"].as_str().unwrap())) {
                 SourceTrust::Trusted => json!({ "op": "source", "trusted": true }),
                 SourceTrust::NotTrusted { reason, missing, not_trusted } => json!({ "op": "source", "trusted": false, "reason": head(&unsub(&reason)), "missing": missing, "notTrusted": not_trusted }),
@@ -1056,4 +1061,51 @@ fn 원본이_세션_저장소_안이면_모른다고_답하고_쓰지_않는다(
     assert_eq!(outcome.folder_trust, None);
     assert!(outcome.undo.is_empty());
     assert_eq!(fx.text(), before);
+}
+
+/// 벡터의 세계는 세션 폴더 루트가 늘 실제 폴더라 닿지 않는 갈래(#1936): 루트가 링크이고 세션 폴더가 이미 없으면 루트의 실제 경로 아래 같은 이름의 키도 지운다
+/// (Node: `realpathNative(lexical)`이 실패하면 `path.join(realRoot, path.relative(lexicalRoot, lexical))`를 더한다). 루트 밖 키와 다른 이름은 그대로다
+#[test]
+fn 루트가_링크이고_폴더가_없으면_루트의_실제_경로_아래_같은_이름도_지운다() {
+    let fx = Fx::new();
+    let link_root = fx.base.join("link-sessions");
+    symlink(fx.base.join("sessions"), &link_root).unwrap();
+    let (real_key, lexical_key, other) = (fx.abs("sessions/gone"), fx.abs("link-sessions/gone"), fx.abs("sessions/kept"));
+    let text = serde_json::to_string_pretty(&json!({ "projects": { real_key.clone(): { "hasTrustDialogAccepted": true }, lexical_key.clone(): {}, other.clone(): { "hasTrustDialogAccepted": true } } })).unwrap();
+    fx.write_config(&text);
+    let (changed, _) = done(&untrust_session_folders(&fx.config(), &fx.abs("link-sessions/gone"), link_root.to_str().unwrap(), &Options::default()));
+    assert!(changed);
+    let after: Value = serde_json::from_str(&std::fs::read_to_string(fx.config()).unwrap()).unwrap();
+    assert_eq!(after["projects"].as_object().unwrap().keys().cloned().collect::<Vec<_>>(), vec![other], "글자 경로와 실제 경로의 키만 빠진다");
+}
+
+/// 상대 경로는 Node가 작업 폴더에 따라 읽으므로 모른다. 빈 경로는 Node처럼 거절한다
+#[test]
+fn 상대_경로는_모르고_빈_경로는_거절한다() {
+    let fx = Fx::new();
+    fx.write_config("{}");
+    assert!(matches!(untrust_session_folders(&fx.config(), "sessions/a-1", &fx.sessions(), &Options::default()), TrustWrite::Unknown { .. }));
+    assert!(matches!(untrust_session_folders(&fx.config(), &fx.abs("sessions/a-1"), "sessions", &Options::default()), TrustWrite::Unknown { .. }));
+    assert_eq!(refused(&untrust_session_folders(&fx.config(), "", &fx.sessions(), &Options::default())).0, "폴더 경로가 비어 있습니다");
+    assert_eq!(std::fs::read_to_string(fx.config()).unwrap(), "{}");
+}
+
+/// 지우기 전 거두기(#1936)가 거두기 함수의 "모른다"를 통과로 읽지 않는다: 상대 경로 폴더는 맞는 키가 보여도 쓰지 않고 막는다
+#[test]
+fn 거두기가_모른다고_하면_지우기를_막고_파일을_쓰지_않는다() {
+    let fx = Fx::new();
+    let env = Env::from_pairs([("HOME", fx.abs("home"))]);
+    // 상대 경로 `sessions/a-1`은 확인 쪽에서 `/sessions/a-1`로 읽혀 이 키에 맞는다
+    let text = serde_json::to_string_pretty(&json!({ "projects": { "/sessions/a-1": { "hasTrustDialogAccepted": true } } })).unwrap();
+    fx.write_config(&text);
+    let result = forget_for_delete(&env, Path::new("sessions"), Path::new("sessions/a-1"), false, false);
+    assert!(matches!(result, Trust::Blocked { .. }), "{result:?}");
+    assert_eq!(std::fs::read_to_string(fx.config()).unwrap(), text);
+    // 같은 세계에서 절대 경로면 거두고 연다
+    let key = fx.abs("sessions/a-1");
+    std::fs::create_dir_all(&key).unwrap();
+    fx.write_config(&serde_json::to_string_pretty(&json!({ "projects": { key.clone(): { "hasTrustDialogAccepted": true }, "/elsewhere": {} } })).unwrap());
+    assert_eq!(forget_for_delete(&env, Path::new(&fx.sessions()), Path::new(&key), false, false), Trust::Clear);
+    let after: Value = serde_json::from_str(&std::fs::read_to_string(fx.config()).unwrap()).unwrap();
+    assert_eq!(after["projects"], json!({ "/elsewhere": {} }));
 }

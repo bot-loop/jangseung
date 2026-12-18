@@ -10,10 +10,10 @@
 //!   이름은 접지 않는다(대소문자·정규화를 가리지 않는다). 글자가 아닌 `owner`는 사용자 이름과 같을 수 없다.
 //! - 지우기 판정(`delete_check`·`delete_busy`)과 지우기(`remove_session_home`): **막는 쪽**. 세션 저장소 바로 아래의 이 세션 폴더(링크·파일이 아님)만 지운다. 지우기 직전에 `remove_session_home`이 다시 확인한다.
 //!   저장 파일에서 온 값이 글자가 아니거나(Node의 napi 호출이 던지는 입력) 경로가 UTF-8이 아니면 지우지 않고 501로 답한다. 이 모듈은 `remove_dir_all`을 직접 부르지 않는다.
-//! - 신뢰 기록 확인(`trust::check`): **막는 쪽**. 걸리거나 모르면 표에서 빼기 전에 501.
+//! - 신뢰 기록 거두기(`trust::forget_for_delete`, #1936): **막는 쪽**. 맞는 키는 Node와 같은 집합만 거두고, 넓게 맞추는 확인을 다시 통과해야 연다. 남거나 모르면 표에서 빼기 전에 501.
 //! - 이름 다듬기(`clean_label`)와 길이 검사: 이름을 **더 짧게 다듬지 않는다**(Node와 같은 규칙으로만). 모르는 본문은 501(`label_body`).
 //!
-//! 지우기의 순서: 403 → 404 → (살아 있는 세션이 `failed`면 먼저 멈춤, 실패는 삼킴) → `delete_check`(409·500) → 점유 판정(409) → **신뢰 기록 확인(501)** → 표·등록에서 뺌 → 저장 쓰기 끝 기다림 → `remove_session_home`(500) → 200 `{"ok":true}`.
+//! 지우기의 순서: 403 → 404 → (살아 있는 세션이 `failed`면 먼저 멈춤, 실패는 삼킴) → `delete_check`(409·500) → 점유 판정(409) → **신뢰 기록 거두기와 다시 확인(501)** → 표·등록에서 뺌 → 저장 쓰기 끝 기다림 → `remove_session_home`(500) → 200 `{"ok":true}`.
 //! 표에서 빼는 것이 폴더 지우기보다 앞이라(Node와 같다) 폴더 지우기가 500이면 세션은 표에서 사라지고 폴더는 남는다.
 //! 표 전체의 잠금은 파일 작업 동안 들지 않는다. 세션별 잠금(`Entry::session_lock`)은 표에서 빼기부터 폴더 지우기까지 든다: 정리의 늦은 저장(`cleanup::record_sandbox_outcome`)이 지운 폴더를 되살리지 못한다.
 use std::path::{Path, PathBuf};
@@ -394,7 +394,8 @@ pub async fn delete(app: &Arc<EngineApp>, shared: &Shared, id: &str, user: &str,
                 }
             }
             // 신뢰 기록은 폴더가 있을 때 확인해야 실제 경로로 맞출 수 있다(Node도 폴더보다 먼저 한다)
-            match trust::check(&env, Path::new(&root), &home, local, has_account) {
+            // 맞는 키가 있으면 Node와 같은 키 집합을 거두고, 넓게 맞추는 확인을 다시 통과해야 지운다(#1936)
+            match trust::forget_for_delete(&env, Path::new(&root), &home, local, has_account) {
                 Trust::Clear => Ok(()),
                 Trust::Blocked { public, log } => {
                     // 서버의 절대 경로는 응답에 싣지 않고 로그에만 남긴다

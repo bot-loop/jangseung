@@ -378,47 +378,67 @@ fn config(world: &World, projects: Value) {
 }
 
 #[tokio::test]
-async fn 신뢰_기록이_있거나_모르면_501이고_아무것도_지우지_않는다_없으면_지운다() {
+async fn 신뢰_기록이_있으면_node와_같은_키만_거두고_지우며_남거나_모르면_501이고_아무것도_지우지_않는다() {
     let _serial = SERIAL.lock().await;
     let world = World::new();
     let pid = dead_pid();
-    let home = world.session("p1-aaaa", "stopped", pid, "");
-    let key = home.to_string_lossy().into_owned();
     let file = world.home.join(".claude.json");
+    let ids = ["aaaa", "bbbb", "cccc", "dddd", "eeee", "ffff", "gggg"];
+    let homes: Vec<PathBuf> = ids.iter().map(|id| world.session(&format!("p1-{id}"), "stopped", pid, "")).collect();
     let engine = start(&world).await;
-    let delete = || send(&engine, "POST", "/api/sessions/aaaa/delete", &[], None);
-
-    // 걸리는 키: 같음, 대소문자 다름, 하위 폴더, 유니코드 분해 순서가 다른 글자, 실제 경로(링크로 돌아가는 같은 폴더)
-    let upper = key.to_uppercase();
-    let child = format!("{key}/sub/dir");
-    let sibling = format!("{key}-other");
-    for (label, projects) in [
-        ("같음", serde_json::json!({ key.clone(): { "hasTrustDialogAccepted": true } })),
-        ("대소문자", serde_json::json!({ upper.clone(): { "hasTrustDialogAccepted": true } })),
-        ("하위", serde_json::json!({ child.clone(): {} })),
-    ] {
-        config(&world, projects);
-        let before = std::fs::read(&file).unwrap();
-        let r = delete().await;
-        assert_eq!(r.status(), 501, "{label}: {}", String::from_utf8_lossy(&r.body));
-        assert!(error_of(&r).contains("신뢰 기록"), "{label}");
+    let key = |i: usize| homes[i].to_string_lossy().into_owned();
+    let no_paths = |label: &str, r: &RawResponse| {
         let text = String::from_utf8_lossy(&r.body);
         assert!(!text.contains(world.root.to_str().unwrap()) && !text.contains(".claude.json"), "{label}: 응답에 서버의 절대 경로가 들어 있다: {text}");
-        assert!(home.exists(), "{label}: 폴더는 그대로");
-        assert_eq!(std::fs::read(&file).unwrap(), before, "{label}: 사용자의 설정 파일은 읽기만 한다");
-        assert_eq!(get(&engine, "/api/sessions/aaaa").await.status(), 200, "{label}: 표에서도 빠지지 않는다");
+    };
+
+    // Node가 지우는 키(같음·대소문자·하위)는 거두고 지운다. 다른 키·이름이 앞부분만 같은 폴더·설정 파일의 꼴은 그대로다
+    for (i, label, doomed) in [(0, "같음", key(0)), (1, "대소문자", key(1).to_uppercase()), (2, "하위", format!("{}/sub/dir", key(2)))] {
+        let sibling = format!("{}-other", key(i));
+        config(&world, serde_json::json!({ "/other/place": { "hasTrustDialogAccepted": true }, doomed.clone(): { "hasTrustDialogAccepted": true }, sibling.clone(): {} }));
+        let r = send(&engine, "POST", &format!("/api/sessions/{}/delete", ids[i]), &[], None).await;
+        assert_eq!(r.status(), 200, "{label}: {}", String::from_utf8_lossy(&r.body));
+        assert!(!homes[i].exists(), "{label}: 폴더가 사라진다");
+        let want = serde_json::to_string_pretty(&serde_json::json!({ "numStartups": 3, "projects": { "/other/place": { "hasTrustDialogAccepted": true }, sibling: {} } })).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), want, "{label}: 그 키만 빠지고 나머지 글자는 같다");
+        assert_eq!(get(&engine, &format!("/api/sessions/{}", ids[i])).await.status(), 404, "{label}");
     }
+
+    // 넓게만 맞는 키(전각 글자, NFKD로 접어야 같다): Node는 지우지 않으므로 남고, 다시 본 확인이 걸려 501이다. 설정 파일도 세션도 그대로다
+    let wide = key(3).replace("dddd", "ｄｄｄｄ");
+    config(&world, serde_json::json!({ wide: { "hasTrustDialogAccepted": true } }));
+    let before = std::fs::read(&file).unwrap();
+    let r = send(&engine, "POST", "/api/sessions/dddd/delete", &[], None).await;
+    assert_eq!(r.status(), 501, "넓게만 맞는 키: {}", String::from_utf8_lossy(&r.body));
+    assert!(error_of(&r).contains("신뢰 기록"));
+    no_paths("넓게만 맞는 키", &r);
+    assert!(homes[3].exists());
+    assert_eq!(std::fs::read(&file).unwrap(), before, "Node가 지우지 않는 키는 쓰지 않는다");
+    assert_eq!(get(&engine, "/api/sessions/dddd").await.status(), 200, "표에서도 빠지지 않는다");
+
+    // 같은 글자로 다시 쓸 수 없는 파일(숫자 정밀도)에 맞는 키: 쓰지 않고 501이다
+    let text = format!("{{\n  \"n\": 1.0,\n  \"projects\": {{\n    {}: {{}}\n  }}\n}}\n", serde_json::to_string(&key(4)).unwrap());
+    std::fs::write(&file, &text).unwrap();
+    let r = send(&engine, "POST", "/api/sessions/eeee/delete", &[], None).await;
+    assert_eq!(r.status(), 501, "다시 쓸 수 없는 파일: {}", String::from_utf8_lossy(&r.body));
+    no_paths("다시 쓸 수 없는 파일", &r);
+    assert!(homes[4].exists());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
     // 읽을 수 없는 설정 파일(일반 파일이 아님)은 모른다 → 501
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
-    assert_eq!(delete().await.status(), 501);
-    assert!(home.exists());
+    let r = send(&engine, "POST", "/api/sessions/ffff/delete", &[], None).await;
+    assert_eq!(r.status(), 501);
+    no_paths("읽을 수 없는 파일", &r);
+    assert!(homes[5].exists());
     std::fs::remove_dir(&file).unwrap();
-    // 걸리지 않는 키(이름이 앞부분만 같은 다른 폴더)는 지운다
-    config(&world, serde_json::json!({ sibling: {}, "/other/place": {} }));
+
+    // 걸리지 않는 키(이름이 앞부분만 같은 다른 폴더)만 있으면 파일을 쓰지 않고 지운다
+    config(&world, serde_json::json!({ format!("{}-other", key(6)): {}, "/other/place": {} }));
     let before = std::fs::read(&file).unwrap();
-    assert_eq!(delete().await.status(), 200);
-    assert!(!home.exists());
+    assert_eq!(send(&engine, "POST", "/api/sessions/gggg/delete", &[], None).await.status(), 200);
+    assert!(!homes[6].exists());
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 

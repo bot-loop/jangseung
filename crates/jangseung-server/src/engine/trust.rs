@@ -1,10 +1,11 @@
 //! 보관 세션을 지울 때의 claude 폴더 신뢰 기록 확인(ADR-257, #1520). Node는 복사 방식 세션을 지울 때 `forgetFolderTrust`가 사용자의 claude 설정 파일(`.claude.json`)의
-//! `projects`에서 그 세션 폴더(와 그 아래)의 키를 지운다(`claude-trust.ts`의 `untrustSessionFolders`). 이 엔진은 **그 파일을 쓰지 않는다**. 읽기만 한다.
+//! `projects`에서 그 세션 폴더(와 그 아래)의 키를 지운다(`claude-trust.ts`의 `untrustSessionFolders`). `check`는 읽기만 한다.
+//! 지우기는 `forget_for_delete`를 부른다(#1936): 맞는 키가 있으면 Node와 같은 키 집합을 거두고(`trust_write::untrust_session_folders`, 같은 글자로 다시 쓴다고 확신할 때만), 다시 `check`와 같게 본다.
 //!
 //! 판정은 셋이다.
 //! - `Clear`: Node도 파일을 쓰지 않는다(내 폴더 세션, 설정 파일이 없음, 깨진 JSON, 객체가 아님, `projects`가 없거나 객체가 아님, 맞는 키가 없음). 그대로 지운다.
-//! - `Blocked(까닭)`: Node가 키를 지울 수 있거나(맞는 키가 있음), 이 엔진이 Node와 같은 파일을 읽는다고 확신할 수 없다(AI 계정 세션, 상대 경로, 홈을 모름, 읽기 오류, 너무 깊은 JSON).
-//!   부르는 쪽은 **표에서 빼기 전에** 501로 답하고 아무것도 지우지 않는다.
+//! - `Blocked(까닭)`: 맞는 키가 남아 있거나(`check`는 있으면, `forget_for_delete`는 거둔 뒤에도 남으면), 이 엔진이 Node와 같은 파일을 읽는다고 확신할 수 없다(AI 계정 세션, 상대 경로, 홈을 모름, 읽기 오류, 너무 깊은 JSON).
+//!   부르는 쪽은 **표에서 빼기 전에** 501로 답하고 세션을 지우지 않는다.
 //!
 //! 막는 쪽인가 여는 쪽인가: 이 확인은 지우기를 **막는 쪽(거부 목록)**이다. 키 맞추기(NFC·소문자, 글자 경로와 실제 경로)는 넓게 맞춘다 — 넓히면 501이 늘 뿐이다.
 //! Node의 지우는 쪽이 넓게 맞추는 것(믿음을 줄이는 방향)보다 이쪽이 더 넓어야 한다: Node가 지울 키를 이쪽이 놓치면 사용자 파일에 남아야 할 정리가 안 된 채 세션이 사라진다.
@@ -54,7 +55,7 @@ pub fn claude_config_file_in(config_dir: Option<&str>, env: &Env) -> Result<Path
 }
 
 /// Node의 `fold`: NFC로 합치고 소문자로
-fn fold(value: &str) -> String {
+pub(super) fn fold(value: &str) -> String {
     value.nfc().collect::<String>().to_lowercase()
 }
 
@@ -125,45 +126,92 @@ fn read_config_limited(file: &Path, max: u64) -> Result<Option<String>, String> 
 ///
 /// `local`은 `snapshot.workspace === 'local'`, `has_account`는 `snapshot.accountId`가 참(truthy)인지다. 표의 잠금을 든 채 부르지 않도록 값만 받는다
 pub fn check(env: &Env, root: &Path, home: &Path, local: bool, has_account: bool) -> Trust {
+    match inspect(env, root, home, local, has_account) {
+        Seen::Clear => Trust::Clear,
+        Seen::Blocked(trust) => trust,
+        Seen::Found { file, key } => blocked(FOUND, format!("{}: 맞는 키 {key}", file.display())),
+    }
+}
+
+const FOUND: &str = "claude 설정 파일에 이 세션 폴더의 신뢰 기록이 있습니다";
+
+/// `check`의 안쪽: 맞는 키가 있음(`Found`)을 다른 막힘과 가른다. `Found`일 때만 지우기가 키를 거둘 수 있다
+enum Seen {
+    Clear,
+    Found { file: PathBuf, key: String },
+    Blocked(Trust),
+}
+
+/// 세션을 지우기 전에 이 세션 폴더의 신뢰 기록을 거둔다(`forgetFolderTrust`, #1936).
+/// - 맞는 키가 없거나 Node도 쓰지 않는 갈래면 `Clear`(아무것도 쓰지 않는다). 모르는 갈래(계정 세션·상대 경로·읽기 오류·너무 깊은 JSON)는 `check`와 같게 `Blocked`.
+/// - 맞는 키가 있으면 Node와 **같은 키 집합**만 지운다(`untrust_session_folders`). 쓰지 못했거나(같은 글자로 다시 쓸 수 없음·계속 바뀜 등) 모르면 `Blocked`.
+/// - 쓴 뒤 **넓게 맞추는 확인(`check`의 안쪽)을 다시 돌린다**. 거기서 키가 남아 있으면(NFKD로만 맞는 키, 루트 밖을 가리키는 실제 경로의 키 등 Node가 지우지 않는 키) `Blocked`.
+///   그래서 지우기가 열리는 것은 "다시 읽은 파일에 넓게 맞춰도 남은 키가 없다"일 때뿐이다(확인한 파일과 지운 뒤의 파일이 같다).
+///
+/// 막는 쪽/여는 쪽: 지우기를 **막는 쪽**이다(모르면 막는다). 쓰기는 믿음을 줄이는 쪽이고, Node보다 넓게 지우지 않는다(사용자의 다른 폴더 기록을 지우지 않는다)
+pub fn forget_for_delete(env: &Env, root: &Path, home: &Path, local: bool, has_account: bool) -> Trust {
+    let file = match inspect(env, root, home, local, has_account) {
+        Seen::Clear => return Trust::Clear,
+        Seen::Blocked(trust) => return trust,
+        Seen::Found { file, .. } => file,
+    };
+    let (Some(folder), Some(sessions_root)) = (home.to_str(), root.to_str()) else {
+        return blocked("세션 폴더 경로가 UTF-8이 아니라 신뢰 기록을 Node와 같게 지울 수 없습니다", "UTF-8이 아닌 경로");
+    };
+    match super::trust_write::untrust_session_folders(&file, folder, sessions_root, &super::trust_write::Options::default()) {
+        super::trust_write::TrustWrite::Done { .. } => {}
+        // 그 사이 파일이 사라졌다: 다시 보면 Clear다
+        super::trust_write::TrustWrite::Refused { missing: true, .. } => {}
+        super::trust_write::TrustWrite::Refused { reason, .. } => return blocked("claude 설정 파일의 신뢰 기록을 지우지 못했습니다", reason),
+        super::trust_write::TrustWrite::Unknown { reason } => return blocked("claude 설정 파일의 신뢰 기록을 Node와 같게 지운다고 확신할 수 없습니다", reason),
+    }
+    match inspect(env, root, home, local, has_account) {
+        Seen::Clear => Trust::Clear,
+        Seen::Blocked(trust) => trust,
+        Seen::Found { file, key } => blocked("claude 설정 파일에 Node가 지우지 않는 이 세션 폴더의 신뢰 기록이 남아 있습니다", format!("{}: 남은 키 {key}", file.display())),
+    }
+}
+
+fn inspect(env: &Env, root: &Path, home: &Path, local: bool, has_account: bool) -> Seen {
     // `forgetFolderTrust`: `workspace === 'local'`이면 아무것도 하지 않는다(내 폴더 세션은 사용자 폴더를 믿은 기록을 건드리지 않는다)
     if local {
-        return Trust::Clear;
+        return Seen::Clear;
     }
     // `sessionAccount`: 계정이 있으면 그 계정의 설정 폴더를 읽는다(계정 목록은 이 엔진이 읽지 않는다)
     if has_account {
-        return blocked("이 세션은 AI 계정을 써서 claude 설정 파일의 위치를 이 엔진이 정할 수 없습니다", "AI 계정 세션");
+        return Seen::Blocked(blocked("이 세션은 AI 계정을 써서 claude 설정 파일의 위치를 이 엔진이 정할 수 없습니다", "AI 계정 세션"));
     }
     let file = match claude_config_file(env) {
         Ok(file) => file,
-        Err(reason) => return blocked("claude 설정 파일의 위치를 Node와 같게 정할 수 없습니다", reason),
+        Err(reason) => return Seen::Blocked(blocked("claude 설정 파일의 위치를 Node와 같게 정할 수 없습니다", reason)),
     };
     let text = match read_config(&file) {
         Ok(Some(text)) => text,
-        Ok(None) => return Trust::Clear,
-        Err(reason) => return blocked("claude 설정 파일을 읽지 못했습니다", reason),
+        Ok(None) => return Seen::Clear,
+        Err(reason) => return Seen::Blocked(blocked("claude 설정 파일을 읽지 못했습니다", reason)),
     };
     let config = match js_json::parse(&text) {
         Ok(config) => config,
         // JS도 읽지 못하는 글이면 Node는 쓰지 않는다. 이 읽기의 깊이 상한에 걸려 못 읽은 것이면 모른다
         Err(_) => match js_json::parse_lone_encoded(&text) {
-            Err(LoneParseError::Invalid) => return Trust::Clear,
-            Err(LoneParseError::TooDeep) => return blocked("claude 설정 파일이 이 엔진이 읽는 깊이를 넘어 지울 신뢰 기록이 있는지 알 수 없습니다", format!("{}: 깊이 상한 초과", file.display())),
+            Err(LoneParseError::Invalid) => return Seen::Clear,
+            Err(LoneParseError::TooDeep) => return Seen::Blocked(blocked("claude 설정 파일이 이 엔진이 읽는 깊이를 넘어 지울 신뢰 기록이 있는지 알 수 없습니다", format!("{}: 깊이 상한 초과", file.display()))),
             // 이 읽기는 못 읽지만 다른 읽기는 읽는 글(NUL로 시작하는 키 등): 모른다
-            Ok(_) => return blocked("claude 설정 파일을 Node와 같게 읽는다고 확신할 수 없습니다", format!("{}: 이 읽기와 JS의 읽기가 갈릴 수 있는 글", file.display())),
+            Ok(_) => return Seen::Blocked(blocked("claude 설정 파일을 Node와 같게 읽는다고 확신할 수 없습니다", format!("{}: 이 읽기와 JS의 읽기가 갈릴 수 있는 글", file.display()))),
         },
     };
     // 객체가 아니거나 `projects`가 객체가 아니면 Node는 쓰지 않는다
-    let Some(JsValue::Obj(projects)) = config.prop("projects") else { return Trust::Clear };
+    let Some(JsValue::Obj(projects)) = config.prop("projects") else { return Seen::Clear };
     let prefixes = prefixes(root, home);
     let folded: Vec<String> = prefixes.iter().map(|prefix| fold(prefix)).collect();
     let wide: Vec<String> = prefixes.iter().map(|prefix| fold_wide(prefix)).collect();
     for (key, _) in projects.entries() {
         let (a, b) = (fold(key), fold_wide(key));
         if folded.iter().any(|prefix| under(&a, prefix)) || wide.iter().any(|prefix| under(&b, prefix)) {
-            return blocked("claude 설정 파일에 이 세션 폴더의 신뢰 기록이 있습니다. Node는 세션을 지울 때 이 기록을 지우지만 이 엔진은 사용자의 설정 파일을 쓰지 않습니다", format!("{}: 맞는 키 {key}", file.display()));
+            return Seen::Found { file, key: key.clone() };
         }
     }
-    Trust::Clear
+    Seen::Clear
 }
 
 #[cfg(test)]
