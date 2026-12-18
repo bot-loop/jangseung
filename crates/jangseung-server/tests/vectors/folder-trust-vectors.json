@@ -187,7 +187,7 @@
    ]
   },
   {
-   "name": "indent-11-truncated-by-stringify",
+   "name": "indent-11-truncated-by-stringify-ok",
    "config": "{\n           \"projects\": {}\n}",
    "layout": {
     "dirs": [
@@ -208,10 +208,9 @@
    "expected": [
     {
      "op": "trust",
-     "ok": false,
-     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
-     "missing": false,
-     "file": "{\n           \"projects\": {}\n}",
+     "ok": true,
+     "changed": true,
+     "file": "{\n          \"projects\": {\n                    \"<BASE>/sessions/a-1\": {\n                              \"hasTrustDialogAccepted\": true\n                    }\n          }\n}",
      "files": [
       ".claude.json"
      ]
@@ -271,10 +270,9 @@
    "expected": [
     {
      "op": "trust",
-     "ok": false,
-     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
-     "missing": false,
-     "file": "{\"numStartups\":3,\"theme\":\"dark\",\"projects\":{\"/elsewhere/other\":{\"hasTrustDialogAccepted\":true,\"allowedTools\":[]},\"<BASE>/src\":{\"hasTrustDialogAccepted\":true}}}\n",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"numStartups\": 3,\n  \"theme\": \"dark\",\n  \"projects\": {\n    \"/elsewhere/other\": {\n      \"hasTrustDialogAccepted\": true,\n      \"allowedTools\": []\n    },\n    \"<BASE>/src\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \"<BASE>/sessions/a-1\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
      "files": [
       ".claude.json"
      ]
@@ -344,7 +342,7 @@
    ]
   },
   {
-   "name": "mixed-newlines-refused",
+   "name": "mixed-newlines-ok",
    "config": "{\r\n  \"projects\": {\n    \"<BASE>/src\": {\"hasTrustDialogAccepted\": true}\n  }\n}\n",
    "layout": {
     "dirs": [
@@ -365,10 +363,9 @@
    "expected": [
     {
      "op": "trust",
-     "ok": false,
-     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
-     "missing": false,
-     "file": "{\r\n  \"projects\": {\n    \"<BASE>/src\": {\"hasTrustDialogAccepted\": true}\n  }\n}\n",
+     "ok": true,
+     "changed": true,
+     "file": "{\r\n  \"projects\": {\r\n    \"<BASE>/src\": {\r\n      \"hasTrustDialogAccepted\": true\r\n    },\r\n    \"<BASE>/sessions/a-1\": {\r\n      \"hasTrustDialogAccepted\": true\r\n    }\r\n  }\r\n}\r\n",
      "files": [
       ".claude.json"
      ]
@@ -376,7 +373,7 @@
    ]
   },
   {
-   "name": "pretty-then-compact-inner-refused",
+   "name": "pretty-then-compact-inner-ok",
    "config": "{\n  \"projects\": {\"<BASE>/src\": {\"hasTrustDialogAccepted\": true}}\n}\n",
    "layout": {
     "dirs": [
@@ -397,10 +394,9 @@
    "expected": [
     {
      "op": "trust",
-     "ok": false,
-     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
-     "missing": false,
-     "file": "{\n  \"projects\": {\"<BASE>/src\": {\"hasTrustDialogAccepted\": true}}\n}\n",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"projects\": {\n    \"<BASE>/src\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \"<BASE>/sessions/a-1\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
      "files": [
       ".claude.json"
      ]
@@ -1534,7 +1530,7 @@
    ]
   },
   {
-   "name": "key-escaped-unicode-refused",
+   "name": "key-escaped-unicode-ok",
    "config": "{\"projects\":{},\"\\u00e9\":1}",
    "layout": {
     "dirs": [
@@ -1555,10 +1551,9 @@
    "expected": [
     {
      "op": "trust",
-     "ok": false,
-     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
-     "missing": false,
-     "file": "{\"projects\":{},\"\\u00e9\":1}",
+     "ok": true,
+     "changed": true,
+     "file": "{\"projects\":{\"<BASE>/sessions/a-1\":{\"hasTrustDialogAccepted\":true}},\"é\":1}",
      "files": [
       ".claude.json"
      ]
@@ -1628,7 +1623,7 @@
    ]
   },
   {
-   "name": "escape-slash-refused",
+   "name": "escape-slash-ok",
    "config": "{\"projects\":{},\"s\":\"a\\/b\"}",
    "layout": {
     "dirs": [
@@ -1649,10 +1644,9 @@
    "expected": [
     {
      "op": "trust",
-     "ok": false,
-     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
-     "missing": false,
-     "file": "{\"projects\":{},\"s\":\"a\\/b\"}",
+     "ok": true,
+     "changed": true,
+     "file": "{\"projects\":{\"<BASE>/sessions/a-1\":{\"hasTrustDialogAccepted\":true}},\"s\":\"a/b\"}",
      "files": [
       ".claude.json"
      ]
@@ -1691,7 +1685,7 @@
    ]
   },
   {
-   "name": "valid-surrogate-pair-escaped-refused",
+   "name": "valid-surrogate-pair-escaped-ok",
    "config": "{\"projects\":{},\"s\":\"\\ud83d\\ude00\"}",
    "layout": {
     "dirs": [
@@ -1712,10 +1706,9 @@
    "expected": [
     {
      "op": "trust",
-     "ok": false,
-     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
-     "missing": false,
-     "file": "{\"projects\":{},\"s\":\"\\ud83d\\ude00\"}",
+     "ok": true,
+     "changed": true,
+     "file": "{\"projects\":{\"<BASE>/sessions/a-1\":{\"hasTrustDialogAccepted\":true}},\"s\":\"😀\"}",
      "files": [
       ".claude.json"
      ]
@@ -2164,8 +2157,375 @@
    ]
   },
   {
-   "name": "whitespace-variants-refused",
+   "name": "whitespace-variants-ok",
    "config": "{\"projects\" : {}}",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\"projects\":{\"<BASE>/sessions/a-1\":{\"hasTrustDialogAccepted\":true}}}",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-mixed-escape-and-raw-ok",
+   "config": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": \"\\u2588 ░ \\u00B7 \\/ \\uD83D\\uDE00 😀\"\n  },\n  \"projects\": {}\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x — y — z\",\n    \"b\": \"█ ░ · / 😀 😀\"\n  },\n  \"projects\": {\n    \"<BASE>/sessions/a-1\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-mixed-escape-then-untrust-ok",
+   "config": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": \"\\u2588 ░\"\n  },\n  \"projects\": {}\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    },
+    {
+     "op": "untrust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x — y — z\",\n    \"b\": \"█ ░\"\n  },\n  \"projects\": {\n    \"<BASE>/sessions/a-1\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    },
+    {
+     "op": "untrust",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x — y — z\",\n    \"b\": \"█ ░\"\n  },\n  \"projects\": {}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-mixed-escape-then-untrust-folders-ok",
+   "config": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": \"\\u2588 ░\"\n  },\n  \"projects\": {}\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    },
+    {
+     "op": "untrust-folders",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x — y — z\",\n    \"b\": \"█ ░\"\n  },\n  \"projects\": {\n    \"<BASE>/sessions/a-1\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    },
+    {
+     "op": "untrust-folders",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x — y — z\",\n    \"b\": \"█ ░\"\n  },\n  \"projects\": {}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-escape-only-folders-untrust-ok",
+   "config": "{\n  \"s\": \"\\u2014\\/\",\n  \"projects\": {\n    \"<BASE>/sessions/a-1\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "untrust-folders",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "untrust-folders",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"s\": \"—/\",\n  \"projects\": {}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-upper-hex-and-lone-surrogate-ok",
+   "config": "{\"projects\":{},\"s\":\"\\u00E9\\ud800x\\uDC00\",\"t\":\"\\uD800\\uDC00\"}",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\"projects\":{\"<BASE>/sessions/a-1\":{\"hasTrustDialogAccepted\":true}},\"s\":\"é\\ud800x\\udc00\",\"t\":\"𐀀\"}",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-tab-indent-escapes-ok",
+   "config": "{\n\t\"s\": \"a\\/b\\u2014\",\n\t\"projects\": {}\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\n\t\"s\": \"a/b—\",\n\t\"projects\": {\n\t\t\"<BASE>/sessions/a-1\": {\n\t\t\t\"hasTrustDialogAccepted\": true\n\t\t}\n\t}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-crlf-escapes-ok",
+   "config": "{\r\n  \"s\": \"\\u2014\",\r\n  \"projects\": {}\r\n}\r\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\r\n  \"s\": \"—\",\r\n  \"projects\": {\r\n    \"<BASE>/sessions/a-1\": {\r\n      \"hasTrustDialogAccepted\": true\r\n    }\r\n  }\r\n}\r\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-no-trailing-newline-escapes-ok",
+   "config": "{\n  \"s\": \"\\u2014\",\n  \"projects\": {}\n}",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"s\": \"—\",\n  \"projects\": {\n    \"<BASE>/sessions/a-1\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-odd-spacing-ok",
+   "config": "{ \"s\" : \"x\" ,\n \"projects\" : { } }\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\n \"s\": \"x\",\n \"projects\": {\n  \"<BASE>/sessions/a-1\": {\n   \"hasTrustDialogAccepted\": true\n  }\n }\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-escaped-key-ok",
+   "config": "{\"\\u0070rojects\":{},\"\\u00e9\":1}",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": true,
+     "changed": true,
+     "file": "{\"projects\":{\"<BASE>/sessions/a-1\":{\"hasTrustDialogAccepted\":true}},\"é\":1}",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-number-fraction-zero-refused",
+   "config": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": 0.10\n  },\n  \"projects\": {}\n}\n",
    "layout": {
     "dirs": [
      "sessions/a-1",
@@ -2188,7 +2548,263 @@
      "ok": false,
      "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
      "missing": false,
-     "file": "{\"projects\" : {}}",
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": 0.10\n  },\n  \"projects\": {}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-number-exponent-refused",
+   "config": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": 1e5\n  },\n  \"projects\": {}\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": false,
+     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
+     "missing": false,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": 1e5\n  },\n  \"projects\": {}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-number-negative-zero-refused",
+   "config": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": -0\n  },\n  \"projects\": {}\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": false,
+     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
+     "missing": false,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": -0\n  },\n  \"projects\": {}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-number-big-int-refused",
+   "config": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": 12345678901234567890\n  },\n  \"projects\": {}\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": false,
+     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
+     "missing": false,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": 12345678901234567890\n  },\n  \"projects\": {}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-number-refused-then-untrust-folders-refused",
+   "config": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": 1.0\n  },\n  \"projects\": {}\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "untrust-folders",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "untrust-folders",
+     "ok": false,
+     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
+     "missing": false,
+     "file": "{\n  \"cachedFeatureFlags\": {\n    \"a\": \"x \\u2014 y — z\",\n    \"b\": 1.0\n  },\n  \"projects\": {}\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-duplicate-key-with-escapes-refused",
+   "config": "{\"a\":1,\"\\u0061\":2,\"projects\":{}}",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": false,
+     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
+     "missing": false,
+     "file": "{\"a\":1,\"\\u0061\":2,\"projects\":{}}",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-integer-key-order-refused",
+   "config": "{\"projects\":{},\"b\":1,\"1\":2}",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": false,
+     "reason": "claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다",
+     "missing": false,
+     "file": "{\"projects\":{},\"b\":1,\"1\":2}",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-truncated-refused",
+   "config": "{\"projects\":{},\"s\":\"\\u2014\"",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": false,
+     "reason": "claude 설정 파일(<BASE>/home/.claude.json)이 올바른 JSON이 아니라 고치지 않았습니다",
+     "missing": false,
+     "file": "{\"projects\":{},\"s\":\"\\u2014\"",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tokens-bom-with-escapes-refused",
+   "config": "﻿{\"projects\":{},\"s\":\"\\u2014\"}",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "trust",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "trust",
+     "ok": false,
+     "reason": "claude 설정 파일(<BASE>/home/.claude.json)이 올바른 JSON이 아니라 고치지 않았습니다",
+     "missing": false,
+     "file": "﻿{\"projects\":{},\"s\":\"\\u2014\"}",
      "files": [
       ".claude.json"
      ]
@@ -4706,7 +5322,7 @@
   },
   {
    "name": "record-config-unwritable-shape-notice",
-   "config": "{ \"projects\":{\"<BASE>/src\":{\"hasTrustDialogAccepted\":true}} }",
+   "config": "{ \"projects\":{\"<BASE>/src\":{\"hasTrustDialogAccepted\":true}}, \"n\": 1.0 }",
    "layout": {
     "dirs": [
      "sessions/a-1",
@@ -4738,7 +5354,7 @@
      "notices": [
       "claude의 폴더 신뢰를 적지 못했습니다. 터미널에서 claude가 폴더 신뢰를 물으면 직접 고르세요 (claude 설정 파일(<BASE>/home/.claude.json)을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다)"
      ],
-     "file": "{ \"projects\":{\"<BASE>/src\":{\"hasTrustDialogAccepted\":true}} }",
+     "file": "{ \"projects\":{\"<BASE>/src\":{\"hasTrustDialogAccepted\":true}}, \"n\": 1.0 }",
      "files": [
       ".claude.json"
      ]

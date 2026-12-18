@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { claudeConfigFile, execSurfaceChange, sourceFolderTrusted, trustSessionFolder, untrustSessionFolders } from './claude-trust';
+import { claudeConfigFile, execSurfaceChange, sameJsonTokens, sourceFolderTrusted, trustSessionFolder, untrustSessionFolders } from './claude-trust';
 
 const require = createRequire(import.meta.url);
 
@@ -555,5 +555,97 @@ describe('폴더 신뢰 쓰기를 좁게 맞춘다(#1539, Rust 모듈과 같은 
     expect(result.ok).toBe(false);
     expect(await readFile(victim, 'utf8')).toBe('victim');
     expect((await readConfig()).projects).toEqual({});
+  });
+});
+
+describe('다시 쓸 수 있는지는 같은 글자가 아니라 같은 값의 토큰 열로 본다(#1946)', () => {
+  /** 날 글자와 이스케이프가 한 파일에 섞인 설정(Claude Code의 cachedFeatureFlags 꼴) */
+  const mixed = (body: string) => `{\n  "cachedFeatureFlags": {\n    "a": "x \\u2014 y \u2014 z",\n    "b": ${body}\n  },\n  "projects": {}\n}\n`;
+
+  async function accepts(text: string): Promise<void> {
+    const dir = await makeSession('proj-aaaa1111');
+    await writeFile(configFile, text, { mode: 0o600 });
+    const before = JSON.parse(text);
+    const result = await trustSessionFolder(dir, { sessionsRoot, configDir });
+    expect(result, text).toEqual({ ok: true, changed: true });
+    const after = JSON.parse(await readFile(configFile, 'utf8'));
+    expect(Object.keys(after.projects)).toEqual([await realpath(dir)]);
+    // 우리가 바꾸지 않은 값은 같다
+    delete after.projects;
+    delete before.projects;
+    expect(after).toEqual(before);
+    // 거두면 projects가 비어 돌아온다
+    expect((await untrustSessionFolders(dir, { sessionsRoot, configDir })).ok).toBe(true);
+    expect(JSON.parse(await readFile(configFile, 'utf8')).projects).toEqual({});
+  }
+
+  async function refuses(text: string): Promise<void> {
+    const dir = await makeSession('proj-aaaa1111');
+    await writeFile(configFile, text, { mode: 0o600 });
+    const trusted = await trustSessionFolder(dir, { sessionsRoot, configDir });
+    expect(trusted.ok, text).toBe(false);
+    expect((await untrustSessionFolders(dir, { sessionsRoot, configDir })).ok, text).toBe(false);
+    expect(await readFile(configFile, 'utf8')).toBe(text);
+    expect(await readdir(configDir)).toEqual(['.claude.json']);
+  }
+
+  it('이스케이프와 날 글자가 섞인 파일에도 적고 거둔다(값은 그대로)', async () => {
+    await accepts(mixed('"\\u2588 \u2591 \\u00B7 \\/ \\uD83D\\uDE00 \ud83d\ude00"'));
+  });
+
+  it('대문자 hex·\\/·외톨이 서로게이트 이스케이프·탭 들여쓰기·CRLF·끝 줄바꿈 없음도 받는다', async () => {
+    await accepts('{"projects":{},"s":"\\u00E9\\/\\ud800x\\uDC00"}');
+    await accepts('{\n\t"s": "a\\/b",\n\t"projects": {}\n}\n');
+    await accepts('{\r\n  "s": "\\u2014",\r\n  "projects": {}\r\n}\r\n');
+    await accepts('{\n  "s": "\\u2014",\n  "projects": {}\n}');
+    await accepts('{ "s" : "x" ,\n "projects" : { } }\n');
+  });
+
+  it('숫자는 원문 글자가 다르면(값이 같아도) 거절한다', async () => {
+    for (const n of ['1.0', '1e5', '1E5', '-0', '12345678901234567890', '9007199254740993', '1e999', '0.10']) {
+      await refuses(mixed(n));
+    }
+  });
+
+  it('중복 키·잘린 JSON·BOM은 거절한다', async () => {
+    await refuses('{"a":1,"a":2,"projects":{}}');
+    await refuses(mixed('"x"').replace('"a": "x', '"b": "x'));
+    await refuses('{"projects":{},"s":"\\u2014"');
+    await refuses('\ufeff{"projects":{}}');
+  });
+
+  it('키 순서가 달라지는 파일(정수 꼴 키가 뒤에 있음)은 거절한다', async () => {
+    await refuses('{"projects":{},"b":1,"1":2}');
+  });
+});
+
+describe('sameJsonTokens(Rust same_tokens와 같은 규칙, #1946)', () => {
+  it('이스케이프 꼴과 공백은 값이 아니다', () => {
+    expect(sameJsonTokens('{"a":"\\u2014 \\/ \\u00E9"}', '{ "a" : "— / é" }')).toBe(true);
+    expect(sameJsonTokens('["\\uD83D\\uDE00"]', '["😀"]')).toBe(true);
+    expect(sameJsonTokens('{"\\u0061":1}', '{"a":1}')).toBe(true);
+    expect(sameJsonTokens('["\\ud800x\\uDC00"]', '["\\uD800x\\udc00"]')).toBe(true);
+    expect(sameJsonTokens('\n\t{ }\r\n', '{}')).toBe(true);
+  });
+
+  it('숫자는 원문 글자가 다르면 다르다', () => {
+    for (const [a, b] of [['1.0', '1'], ['1e5', '100000'], ['1E5', '1e5'], ['-0', '0'], ['12345678901234567890', '12345678901234567000'], ['0.10', '0.1']]) {
+      expect(sameJsonTokens(`[${a}]`, `[${b}]`), `${a} ${b}`).toBe(false);
+    }
+    expect(sameJsonTokens('[1.5e+21,-2]', '[ 1.5e+21 , -2 ]')).toBe(true);
+  });
+
+  it('구조·순서·끝·읽지 못하는 글자가 다르면 다르다', () => {
+    expect(sameJsonTokens('{"a":1,"b":2}', '{"b":2,"a":1}')).toBe(false);
+    expect(sameJsonTokens('{"a":1,"a":2}', '{"a":2}')).toBe(false);
+    expect(sameJsonTokens('{"a":1}', '{"a":"1"}')).toBe(false);
+    expect(sameJsonTokens('[true]', '[false]')).toBe(false);
+    expect(sameJsonTokens('[null]', '["null"]')).toBe(false);
+    expect(sameJsonTokens('[1]', '[1] 2')).toBe(false);
+    expect(sameJsonTokens('[1] 2', '[1]')).toBe(false);
+    expect(sameJsonTokens('{"a":"\\u2014"', '{"a":"—"}')).toBe(false);
+    for (const bad of ['["abc', '["\\x"]', '["\\u12"]', '["a\tb"]', '[tru]', '[01]', '[1.]', '[+1]', '﻿[1]']) {
+      expect(sameJsonTokens(bad, `${bad} `), bad).toBe(false);
+    }
   });
 });

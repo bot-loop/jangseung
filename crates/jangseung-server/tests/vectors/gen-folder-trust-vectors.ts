@@ -96,6 +96,8 @@ const fmt = (value: unknown, indent: string | number | undefined, opts: { traili
   return body + (opts.trailing ? (opts.crlf ? '\r\n' : '\n') : '');
 };
 const T = (rel: string): Step => ({ op: 'trust', folder: rel });
+const U0 = (rel: string): Step => ({ op: 'untrust-folders', folder: rel });
+const U = U0;
 const S = (rel: string): Step => ({ op: 'source', path: rel });
 const standard = (extra: Record<string, unknown> = {}) => ({ numStartups: 3, theme: 'dark', projects: { '/elsewhere/other': { hasTrustDialogAccepted: true, allowedTools: [] }, '<BASE>/src': { hasTrustDialogAccepted: true } }, ...extra });
 const withSession: Layout = { dirs: ['sessions/a-1', 'sessions/a-2', 'sessions/a-3'], git: ['src'] };
@@ -112,13 +114,13 @@ add('indent-4', fmt(standard(), 4, { trailing: true }), [T('sessions/a-1')]);
 add('indent-tab', fmt(standard(), '\t', { trailing: true }), [T('sessions/a-1')]);
 add('indent-mixed-space-tab', fmt(standard(), ' \t', { trailing: true }), [T('sessions/a-1')]);
 add('indent-10', fmt(standard(), 10, { trailing: true }), [T('sessions/a-1')]);
-add('indent-11-truncated-by-stringify', `{\n${' '.repeat(11)}"projects": {}\n}`, [T('sessions/a-1')]);
+add('indent-11-truncated-by-stringify-ok', `{\n${' '.repeat(11)}"projects": {}\n}`, [T('sessions/a-1')]);
 add('one-line', fmt(standard(), undefined), [T('sessions/a-1')]);
 add('one-line-trailing-newline', fmt(standard(), undefined, { trailing: true }), [T('sessions/a-1')]);
 add('crlf-indent-2', fmt(standard(), 2, { crlf: true, trailing: true }), [T('sessions/a-1')]);
 add('crlf-no-trailing', fmt(standard(), 2, { crlf: true }), [T('sessions/a-1')]);
-add('mixed-newlines-refused', `{\r\n  "projects": {\n    "<BASE>/src": {"hasTrustDialogAccepted": true}\n  }\n}\n`, [T('sessions/a-1')]);
-add('pretty-then-compact-inner-refused', '{\n  "projects": {"<BASE>/src": {"hasTrustDialogAccepted": true}}\n}\n', [T('sessions/a-1')]);
+add('mixed-newlines-ok', `{\r\n  "projects": {\n    "<BASE>/src": {"hasTrustDialogAccepted": true}\n  }\n}\n`, [T('sessions/a-1')]);
+add('pretty-then-compact-inner-ok', '{\n  "projects": {"<BASE>/src": {"hasTrustDialogAccepted": true}}\n}\n', [T('sessions/a-1')]);
 // 키 순서와 꼴
 add('projects-first-key', fmt({ projects: { '<BASE>/src': { hasTrustDialogAccepted: true } }, numStartups: 1 }, 2, { trailing: true }), [T('sessions/a-1')]);
 add('projects-missing-created-at-end', fmt({ numStartups: 1, theme: 'dark' }, 2, { trailing: true }), [T('sessions/a-1')]);
@@ -156,12 +158,12 @@ add('projects-is-null', '{"projects":null}', [T('sessions/a-1')]);
 add('projects-is-string', '{"projects":"x"}', [T('sessions/a-1')]);
 add('duplicate-top-level-key-refused', '{\n  "a": 1,\n  "a": 2,\n  "projects": {}\n}\n', [T('sessions/a-1')]);
 add('duplicate-project-key-refused', '{\n  "projects": {\n    "/x": {},\n    "/x": {}\n  }\n}\n', [T('sessions/a-1')]);
-add('key-escaped-unicode-refused', '{"projects":{},"\\u00e9":1}', [T('sessions/a-1')]);
+add('key-escaped-unicode-ok', '{"projects":{},"\\u00e9":1}', [T('sessions/a-1')]);
 add('unicode-raw-ok', fmt({ projects: { '/한글/😀/é': { hasTrustDialogAccepted: true } }, name: 'é😀 \u007f' }, 2, { trailing: true }), [T('sessions/a-1')]);
 add('escapes-control-chars-ok', '{"projects":{},"s":"a\\n\\t\\b\\f\\r\\"\\\\\\u0001\\u001f"}', [T('sessions/a-1')]);
-add('escape-slash-refused', '{"projects":{},"s":"a\\/b"}', [T('sessions/a-1')]);
+add('escape-slash-ok', '{"projects":{},"s":"a\\/b"}', [T('sessions/a-1')]);
 add('lone-surrogate-escaped-ok', '{"projects":{},"s":"a\\ud800b","t":"\\udc00"}', [T('sessions/a-1')]);
-add('valid-surrogate-pair-escaped-refused', '{"projects":{},"s":"\\ud83d\\ude00"}', [T('sessions/a-1')]);
+add('valid-surrogate-pair-escaped-ok', '{"projects":{},"s":"\\ud83d\\ude00"}', [T('sessions/a-1')]);
 add('private-use-chars-ok', '{"projects":{},"s":""}', [T('sessions/a-1')]);
 add('nul-char-key-ok', '{"projects":{},"\\u0000k":1}', [T('sessions/a-1')]);
 add('number-integer-ok', '{"projects":{},"n":100,"m":-5,"z":0}', [T('sessions/a-1')]);
@@ -176,7 +178,28 @@ add('number-max-safe-ok', '{"projects":{},"n":9007199254740991}', [T('sessions/a
 add('number-above-max-safe-refused', '{"projects":{},"m":9007199254740993}', [T('sessions/a-1')]);
 add('proto-key-ok', '{"projects":{},"__proto__":{"x":1}}', [T('sessions/a-1')]);
 add('nested-deep-ok', `{"projects":{},"d":${'['.repeat(50)}${']'.repeat(50)}}`, [T('sessions/a-1')]);
-add('whitespace-variants-refused', '{"projects" : {}}', [T('sessions/a-1')]);
+add('whitespace-variants-ok', '{"projects" : {}}', [T('sessions/a-1')]);
+// 같은 값의 토큰 열이면 이스케이프 꼴·공백이 달라도 쓴다(ADR-370, #1946). 값이 달라질 수 있는 것(숫자 글자·중복 키·키 순서)은 그대로 거절한다
+const flags = (body: string): string => `{\n  "cachedFeatureFlags": {\n    "a": "x \\u2014 y \u2014 z",\n    "b": ${body}\n  },\n  "projects": {}\n}\n`;
+add('tokens-mixed-escape-and-raw-ok', flags('"\\u2588 \u2591 \\u00B7 \\/ \\uD83D\\uDE00 \ud83d\ude00"'), [T('sessions/a-1')]);
+add('tokens-mixed-escape-then-untrust-ok', flags('"\\u2588 \u2591"'), [T('sessions/a-1'), { op: 'untrust', folder: 'sessions/a-1' }]);
+add('tokens-mixed-escape-then-untrust-folders-ok', flags('"\\u2588 \u2591"'), [T('sessions/a-1'), U0('sessions/a-1')]);
+add('tokens-escape-only-folders-untrust-ok', '{\n  "s": "\\u2014\\/",\n  "projects": {\n    "<BASE>/sessions/a-1": {\n      "hasTrustDialogAccepted": true\n    }\n  }\n}\n', [U0('sessions/a-1')]);
+add('tokens-upper-hex-and-lone-surrogate-ok', '{"projects":{},"s":"\\u00E9\\ud800x\\uDC00","t":"\\uD800\\uDC00"}', [T('sessions/a-1')]);
+add('tokens-tab-indent-escapes-ok', '{\n\t"s": "a\\/b\\u2014",\n\t"projects": {}\n}\n', [T('sessions/a-1')]);
+add('tokens-crlf-escapes-ok', '{\r\n  "s": "\\u2014",\r\n  "projects": {}\r\n}\r\n', [T('sessions/a-1')]);
+add('tokens-no-trailing-newline-escapes-ok', '{\n  "s": "\\u2014",\n  "projects": {}\n}', [T('sessions/a-1')]);
+add('tokens-odd-spacing-ok', '{ "s" : "x" ,\n "projects" : { } }\n', [T('sessions/a-1')]);
+add('tokens-escaped-key-ok', '{"\\u0070rojects":{},"\\u00e9":1}', [T('sessions/a-1')]);
+add('tokens-number-fraction-zero-refused', flags('0.10'), [T('sessions/a-1')]);
+add('tokens-number-exponent-refused', flags('1e5'), [T('sessions/a-1')]);
+add('tokens-number-negative-zero-refused', flags('-0'), [T('sessions/a-1')]);
+add('tokens-number-big-int-refused', flags('12345678901234567890'), [T('sessions/a-1')]);
+add('tokens-number-refused-then-untrust-folders-refused', flags('1.0'), [U0('sessions/a-1')]);
+add('tokens-duplicate-key-with-escapes-refused', '{"a":1,"\\u0061":2,"projects":{}}', [T('sessions/a-1')]);
+add('tokens-integer-key-order-refused', '{"projects":{},"b":1,"1":2}', [T('sessions/a-1')]);
+add('tokens-truncated-refused', '{"projects":{},"s":"\\u2014"', [T('sessions/a-1')]);
+add('tokens-bom-with-escapes-refused', '\ufeff{"projects":{},"s":"\\u2014"}', [T('sessions/a-1')]);
 // 세션 폴더 자리
 add('folder-outside-root', fmt(standard(), 2, { trailing: true }), [T('src')]);
 add('folder-is-root', fmt(standard(), 2, { trailing: true }), [T('sessions')]);
@@ -229,7 +252,6 @@ add('untrust-twice-second-unchanged', fmt(standard(), 2, { trailing: true }), [T
 add('untrust-tab-indent-one-line-crlf-mix', fmt(standard(), '\t', { trailing: true }), [T('sessions/a-1'), { op: 'untrust', folder: 'sessions/a-1' }]);
 add('untrust-one-line', fmt(standard(), undefined), [T('sessions/a-1'), { op: 'untrust', folder: 'sessions/a-1' }]);
 // 거두기: 그 폴더 아래 모든 키(CLI가 신뢰 창의 답으로 직접 적은 키, #1936)
-const U = (rel: string): Step => ({ op: 'untrust-folders', folder: rel });
 const cli = (keys: Record<string, unknown>) => ({ numStartups: 3, projects: { '/elsewhere/other': { hasTrustDialogAccepted: true }, ...keys, '<BASE>/src': { hasTrustDialogAccepted: true } } });
 add('folders-cli-key-exact-removed', fmt(cli({ '<BASE>/sessions/a-1': { hasTrustDialogAccepted: true, allowedTools: [] } }), 2, { trailing: true }), [U('sessions/a-1')]);
 add('folders-cli-key-case-folded-removed', fmt(cli({ '<BASE>/Sessions/A-1': { hasTrustDialogAccepted: true } }), 2, { trailing: true }), [U('sessions/a-1')]);
@@ -259,7 +281,7 @@ add('record-trusted-source-writes', trustedSrc, [{ op: 'record', pairs: [['sessi
 add('record-config-missing-silent', null, [{ op: 'record', pairs: [['sessions/a-1', 'src']] }], srcGit);
 add('record-source-not-trusted-silent', fmt({ projects: { '/x': { hasTrustDialogAccepted: true } } }, 2, { trailing: true }), [{ op: 'record', pairs: [['sessions/a-1', 'src']] }], srcGit);
 add('record-config-broken-notice', '{"projects":', [{ op: 'record', pairs: [['sessions/a-1', 'src']] }], srcGit);
-add('record-config-unwritable-shape-notice', '{ "projects":{"<BASE>/src":{"hasTrustDialogAccepted":true}} }', [{ op: 'record', pairs: [['sessions/a-1', 'src']] }], srcGit);
+add('record-config-unwritable-shape-notice', '{ "projects":{"<BASE>/src":{"hasTrustDialogAccepted":true}}, "n": 1.0 }', [{ op: 'record', pairs: [['sessions/a-1', 'src']] }], srcGit);
 add('record-seeded-writes-nothing', trustedSrc, [{ op: 'record', pairs: [['sessions/a-1', 'src']], seeded: true }], srcGit);
 add('record-monorepo-both-pairs', fmt({ projects: { '<BASE>/src': { hasTrustDialogAccepted: true }, '<BASE>/src/pkg': { hasTrustDialogAccepted: true } } }, 2, { trailing: true }), [{ op: 'record', pairs: [['sessions/a-1', 'src'], ['sessions/a-1/pkg', 'src/pkg']] }], srcGit);
 add('record-monorepo-second-source-not-trusted-writes-nothing', trustedSrc, [{ op: 'record', pairs: [['sessions/a-1', 'src'], ['sessions/a-1/pkg', 'other']] }], { ...srcGit, dirs: [...(srcGit.dirs ?? []), 'other'] });
