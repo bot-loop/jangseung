@@ -29,6 +29,7 @@ use super::serve::EngineApp;
 use super::terminal_host::{HostBackendConfig, HostTerminalBackend};
 use super::close_revert::{EngineRevertEffects, RevertEffects};
 use super::terminal_core::{BoxFut, SizeRequest, TerminalBackend, TerminalTarget};
+use super::terminal_draft::{draft_file, draft_key_path, read_or_create_draft_key, DraftSeal, DraftSetup};
 use super::terminal_scrollback::{scrollback_file, SaveGate, ScrollbackSetup};
 use super::terminal_gateway::{start_with_handlers, GatewayHandlers};
 use super::terminal_hooks::TerminalHooks;
@@ -361,6 +362,7 @@ impl EngineApp {
             }),
             tap: None,
             scrollback: Some(scrollback_setup(&boot, host.shared(), id)),
+            draft: draft_setup(&boot, host.shared(), id, self.env().clone()).await,
             // 코어가 열기 표시를 쥔 채 부른다(실패·패닉): 되돌림과 새 열기가 겹치지 않는다
             on_open_failed: Some({
                 let (weak, id, sandbox_id, backend) = (Arc::downgrade(self), id.to_owned(), sandbox_id.clone(), backend.clone());
@@ -390,13 +392,36 @@ impl EngineApp {
 /// 화면 꼬리의 저장 설정(ADR-368). 파일은 세션 상태 폴더 아래다. **시크릿을 쥔 세션은 쓰지 않는다**: 이 엔진은 세션의 시크릿 값을 쥐지 않아 화면에서 그 값을 가릴 수 없다.
 /// 저장할 때마다 시크릿 선언이 없음을 다시 확인하고(세션 중 선언도 잡는다, #1879) 확인하지 못했으면(마지막 체크포인트를 모름·읽지 못함 포함) 쓰지 않는다. 지킴이 스레드에서 부른다
 fn scrollback_setup(boot: &Arc<LiveBoot>, shared: &super::serve::Shared, id: &str) -> ScrollbackSetup {
+    ScrollbackSetup::new(scrollback_file(Path::new(boot.state_dir())), secrets_gate(boot, shared, id))
+}
+
+/// 저장해도 되는가(화면 꼬리·쓰다 만 글이 같이 쓴다): 시크릿 선언이 없음을 마지막 체크포인트에서 다시 확인한다. 확인하지 못했으면 `false`다
+fn secrets_gate(boot: &Arc<LiveBoot>, shared: &super::serve::Shared, id: &str) -> SaveGate {
     let effects = Arc::new(EngineRevertEffects::new(boot.clone(), shared.clone(), id));
     let runtime = tokio::runtime::Handle::current();
-    let can_save: SaveGate = Arc::new(move || {
+    Arc::new(move || {
         let Ok(sha) = RevertEffects::last_checkpoint_sha(effects.as_ref()) else { return false };
         !sha.is_empty() && runtime.block_on(effects.secrets_undeclared_now(&sha)).is_ok()
-    });
-    ScrollbackSetup::new(scrollback_file(Path::new(boot.state_dir())), can_save)
+    })
+}
+
+/// 쓰다 만 글의 저장 설정(ADR-369). 도장 열쇠는 작업 복사본 밖(로컬 토큰과 같은 폴더)에 있다. **열쇠를 읽거나 만들지 못하면 쓰다 만 글을 저장도 되살리지도 않는다**(`None`) —
+/// 터미널은 연다(Node는 열쇠 오류로 열기가 실패한다). 시크릿을 쥔 세션은 저장할 때마다 `can_save`가 막는다
+async fn draft_setup(boot: &Arc<LiveBoot>, shared: &super::serve::Shared, id: &str, env: Env) -> Option<DraftSetup> {
+    let file = draft_file(Path::new(boot.state_dir()));
+    let context = file.to_string_lossy().into_owned();
+    let key = tokio::task::spawn_blocking(move || draft_key_path(&env).and_then(|path| read_or_create_draft_key(&path))).await;
+    match key {
+        Ok(Ok(key)) => Some(DraftSetup::new(file, DraftSeal::new(key, context), secrets_gate(boot, shared, id))),
+        Ok(Err(message)) => {
+            eprintln!("[b-studio] 쓰다 만 글의 도장 열쇠를 쓸 수 없어 쓰다 만 글을 지키지 않습니다: {message}");
+            None
+        }
+        Err(_) => {
+            eprintln!("[b-studio] 쓰다 만 글의 도장 열쇠를 읽다 내부 오류가 났습니다");
+            None
+        }
+    }
 }
 
 /// 열기가 실패한 뒤 만들던 것을 되돌린다: 관문 서버, 관문 폴더의 파일(토큰 포함), 기억한 관문. **코어가 열기 표시를 쥔 채 부른다**(`on_open_failed`):
