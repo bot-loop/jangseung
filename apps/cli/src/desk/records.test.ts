@@ -140,6 +140,19 @@ describe('기록 화면 그리기', () => {
     expect(out).toContain('질문 4건과 끝나지 않은 실행 2건은 넣지 않았습니다');
   });
 
+  it('최근 실패의 시각 칸은 폭이 같고, 시각이 없는 옛 기록은 "-"로 보여 줄이 어긋나지 않는다', () => {
+    const failures = [
+      { ...stats.recentFailures![0]!, at: '2026-10-22T03:03:00.000Z', request: '시각 있음' },
+      { ...stats.recentFailures![0]!, at: undefined as unknown as string, request: '시각 없음' },
+    ];
+    const lines = text({ ...openRecords(projects), loading: false, stats: { ...stats, recentFailures: failures } }).split('\n');
+    const has = lines.find((line) => line.includes('시각 있음'))!;
+    const none = lines.find((line) => line.includes('시각 없음'))!;
+    expect(none).toMatch(/^\s+-\s/);
+    // 백엔드 칸이 같은 자리에서 시작한다
+    expect(none.indexOf('Codex')).toBe(has.indexOf('Codex'));
+  });
+
   it('옛 서버가 계정별 묶음을 주지 않으면 AI별 줄로 대신하고, 기록이 없으면 그렇게 말한다', () => {
     const old: RecordsStats = {
       rows: [

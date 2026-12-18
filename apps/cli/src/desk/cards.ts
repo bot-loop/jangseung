@@ -663,7 +663,7 @@ function needsYouLines(state: DeskState, width: number, theme: Theme): string[] 
       ),
     );
   }
-  if (list.length > NEEDS_YOU_SHOWN) lines.push(compose([{ text: `   외 ${list.length - NEEDS_YOU_SHOWN}개 · 숫자 ${NEEDS_YOU_SHOWN + 1}~${list.length}로 고르기`, color: 'muted' }], width, theme));
+  if (list.length > NEEDS_YOU_SHOWN) lines.push(compose([{ text: `   외 ${list.length - NEEDS_YOU_SHOWN}개 · 숫자 ${list.length === NEEDS_YOU_SHOWN + 1 ? list.length : `${NEEDS_YOU_SHOWN + 1}~${list.length}`}로 고르기`, color: 'muted' }], width, theme));
   return lines;
 }
 

@@ -438,7 +438,10 @@ export function sidebarRows(
   for (const space of deskSpaces(items, unseen)) {
     const open = space.name === current;
     const count = `${muted}${space.sessions.length}${RESET}`;
-    const head = `${open ? fg(theme, 'text') : ''} ${statusMark(space.status, theme)} ${open ? '\x1b[1m' : ''}${space.name}${RESET}`;
+    // 이름이 넘치면 말줄임표로 자른다(fitAnsi는 표시 없이 잘라 이름이 다른 이름처럼 보였다). 앞 " ○ "가 3칸, 뒤 세션 수와 빈칸 둘
+    const room = width - 3 - String(space.sessions.length).length - 2;
+    const name = room > 1 && stringWidth(space.name) > room ? fit(space.name, room).trimEnd() : space.name;
+    const head = `${open ? fg(theme, 'text') : ''} ${statusMark(space.status, theme)} ${open ? '\x1b[1m' : ''}${name}${RESET}`;
     rows.push({ text: spreadPlain(head, count, String(space.sessions.length).length, width), selected: false, space: space.name });
     if (!open) continue;
     for (const index of space.sessions) {

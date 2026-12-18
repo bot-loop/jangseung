@@ -66,6 +66,8 @@ export interface AgentItem {
   activity?: string;
   /** 여러 명 비교(fleet)·나눠서 병렬(plan)에 속한 항목이면 그 작업. 작업 화면이 이 값으로 한 줄로 묶는다 */
   group?: AgentGroup;
+  /** 레인·플릿 구성원의 세션이 없다(지워졌다): 계획·플릿 기록만 남아 열거나 고칠 수 없다. desk는 이 항목을 올리지 않는다 */
+  sessionMissing?: boolean;
   /** 세션 터미널을 연 세션일 때만(#835): CLI가 떠 있는지, 권한 확인 창에서 사람을 기다리는지 */
   terminal?: AgentTerminalStatus;
   /** 게이트의 지금 상태와 게이트를 통과한 체크포인트 수(#835). 세션 스냅샷이 없으면 없다 */
@@ -328,6 +330,8 @@ interface AgentRow {
   /** 스냅샷이 없을 때의 토큰 */
   tokens?: AgentUsage;
   group?: AgentGroup;
+  /** 레인·플릿 구성원의 세션이 없다(지워졌다). 기록만 남아 열 수 없다 */
+  sessionMissing?: boolean;
   terminal?: TerminalPresence;
   costUsd?: number;
   agents?: readonly TerminalAgentRow[];
@@ -387,7 +391,7 @@ export function buildAgentOverview(input: AgentOverviewInput): { items: AgentIte
         owner: plan.owner,
         ...(source
           ? { snapshot: source.snapshot, recent: source.recent, updatedAt: source.updatedAt, ...(source.runningSince ? { runningSince: source.runningSince } : {}), ...(source.bootingSince ? { bootingSince: source.bootingSince } : {}), ...deskFactsOf(source), ...(lane.status === 'done' ? { finishedLane: true } : {}) }
-          : { updatedAt: lane.finishedAt ?? lane.startedAt ?? plan.createdAt, fallbackState: laneState(lane.status), fallbackAttention: laneAttention(lane), ...(lane.error ? { fallbackReason: lane.error } : {}) }),
+          : { updatedAt: lane.finishedAt ?? lane.startedAt ?? plan.createdAt, fallbackState: laneState(lane.status), fallbackAttention: laneAttention(lane), ...(lane.error ? { fallbackReason: lane.error } : {}), sessionMissing: true }),
         // 레인은 그 레인이 고른 백엔드(세션이 있으면 스냅샷)를 보여 준다
         backend: source ? sessionBackend(source.snapshot) : lane.backend,
         group: planGroup(plan.id),
@@ -409,7 +413,7 @@ export function buildAgentOverview(input: AgentOverviewInput): { items: AgentIte
         owner: fleet.owner,
         ...(source
           ? { snapshot: source.snapshot, recent: source.recent, updatedAt: source.updatedAt, ...(source.runningSince ? { runningSince: source.runningSince } : {}), ...(source.bootingSince ? { bootingSince: source.bootingSince } : {}), ...deskFactsOf(source) }
-          : { updatedAt: member.finishedAt ?? member.startedAt ?? fleet.createdAt, fallbackState: fleetMemberState(member.status), fallbackAttention: fleetMemberAttention(member.status) }),
+          : { updatedAt: member.finishedAt ?? member.startedAt ?? fleet.createdAt, fallbackState: fleetMemberState(member.status), fallbackAttention: fleetMemberAttention(member.status), sessionMissing: true }),
         backend: source ? sessionBackend(source.snapshot) : undefined,
         tokens: source?.snapshot.tokens ?? member.usage,
         group: { kind: 'fleet', id: fleet.id, href: `/fleets?id=${encodeURIComponent(fleet.id)}` },
@@ -544,6 +548,7 @@ function evaluate(row: AgentRow, now: number): AgentItem {
     ...(tokens ? { tokens } : {}),
     ...(state === 'working' ? { activity: activityOf(row.recent ?? []) } : {}),
     ...(row.group ? { group: row.group } : {}),
+    ...(row.sessionMissing ? { sessionMissing: true } : {}),
     ...(row.terminal ? { terminal: terminalStatusOf(row.terminal, row.snapshot, now) } : {}),
     ...(row.snapshot ? { gate: gateStatusOf(row.snapshot, row.recent ?? []) } : {}),
     ...(row.costUsd !== undefined ? { costUsd: row.costUsd } : {}),

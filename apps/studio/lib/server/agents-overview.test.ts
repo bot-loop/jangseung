@@ -185,6 +185,18 @@ describe('목록·합계·정렬', () => {
     expect(items[0]).toMatchObject({ kind: 'lane', state: 'stopped' });
   });
 
+  it('레인·플릿 구성원의 세션이 없으면(지워졌다) sessionMissing으로 알리고, 세션이 있으면 알리지 않는다', () => {
+    const lanes = plan({ status: 'running', lanes: [{ id: 'a', paths: ['web'], status: 'failed', tasks: [], sessionId: 'gone', error: '게이트 실패' }, { id: 'b', paths: ['api'], status: 'running', tasks: [], sessionId: 's1' }] });
+    const fleet = fleetView({
+      members: [{ sessionId: 'gone2', backend: 'api', modelId: 'm', label: 'M', provider: 'openai', status: 'failed', usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } }],
+    });
+    const { items } = overview({ sessions: [source({ snapshot: snapshot({ id: 's1', running: true }) })], plans: [lanes], fleets: [fleet] });
+    const byId = new Map(items.map((entry) => [entry.id, entry]));
+    expect(byId.get('gone')).toMatchObject({ kind: 'lane', sessionMissing: true });
+    expect(byId.get('gone2')).toMatchObject({ kind: 'fleet', sessionMissing: true });
+    expect(byId.get('s1')!.sessionMissing).toBeUndefined();
+  });
+
   it('플릿 구성원은 fleet 종류로 올린다', () => {
     const fleet = fleetView({
       members: [{ sessionId: 's1', backend: 'api', modelId: 'm', label: 'M', provider: 'openai', status: 'running', usage: { inputTokens: 3, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 } }],
