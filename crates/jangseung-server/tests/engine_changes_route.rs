@@ -315,6 +315,26 @@ async fn 시크릿을_선언했거나_선언을_확인하지_못한_세션은_�
 }
 
 #[tokio::test]
+async fn 바뀐_파일을_끝까지_읽지_못하면_빈_목록이_아니라_501이다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &[]).await;
+    let id = make_session(&world, &engine, &[]).await;
+    let work = world.work_dir(&id);
+    std::fs::write(work.join("app/readme.txt"), "PLAIN-CHANGE\n").unwrap();
+    assert_eq!(changes(&engine, &id).await.status(), 200);
+    // 중첩 저장소가 생기면 체크포인트의 목록 읽기가 거절한다: 빈 목록(200)으로 접지 않는다
+    std::fs::create_dir_all(work.join("app/nested/.git")).unwrap();
+    std::fs::write(work.join("app/nested/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let failed = changes(&engine, &id).await;
+    assert_eq!(failed.status(), 501, "{}", text_of(&failed));
+    assert!(!text_of(&failed).contains("PLAIN-CHANGE") && !text_of(&failed).contains(&*work.to_string_lossy()), "{}", text_of(&failed));
+    std::fs::remove_dir_all(work.join("app/nested")).unwrap();
+    assert_eq!(changes(&engine, &id).await.status(), 200, "중첩 저장소를 치우면 다시 읽는다");
+    stop(&engine, &id, &[]).await;
+}
+
+#[tokio::test]
 async fn 원격_저장소가_있는_세션은_기준_브랜치와_비교해야_해서_닫는다() {
     let _serial = SERIAL.lock().await;
     let world = World::new();
