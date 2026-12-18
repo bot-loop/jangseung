@@ -7,6 +7,8 @@
  *
  * - `trust`: `trustSessionFolder`. `source`: `sourceFolderTrusted`. `untrust`: `untrustSessionFolders`(Rust는 이 사례에서 앞서 적은 것을 거두는 `untrust_recorded`로 견준다.
  *   두 함수는 같지 않다: Node는 그 폴더 아래 모든 키를, Rust는 이 호출이 적은 것만 지운다. 견주는 사례는 둘이 같은 결과를 내는 것만 둔다)
+ * - `untrust-folders`: 같은 `untrustSessionFolders`를 Rust의 `untrust_session_folders`(그 폴더 아래 모든 키, Node와 같은 집합, #1936)로 견준다. CLI가 신뢰 창의 답으로
+ *   직접 적은 키(이 호출이 적지 않은 키)를 지우는 사례가 여기 있다.
  * - `record`: `sessions.ts`의 `recordFolderTrust`. 그 함수는 세션 객체와 터미널 판정에 묶여 있어 불러 쓸 수 없다. 그 줄들을 아래 `nodeRecord`에 그대로 옮겼다.
  *   옮긴 줄이 갈라지지 않게 시작할 때 `sessions.ts`의 해당 함수 글이 아래 `PINNED`의 해시와 같은지 확인하고 아니면 멈춘다.
  *
@@ -78,6 +80,7 @@ type Step =
   | { op: 'trust'; folder: string }
   | { op: 'source'; path: string }
   | { op: 'untrust'; folder: string }
+  | { op: 'untrust-folders'; folder: string }
   | { op: 'record'; pairs: [string, string][]; seeded?: boolean };
 interface Case {
   name: string;
@@ -225,6 +228,27 @@ add('untrust-config-broken', '{"projects":', [{ op: 'untrust', folder: 'sessions
 add('untrust-twice-second-unchanged', fmt(standard(), 2, { trailing: true }), [T('sessions/a-1'), { op: 'untrust', folder: 'sessions/a-1' }, { op: 'untrust', folder: 'sessions/a-1' }]);
 add('untrust-tab-indent-one-line-crlf-mix', fmt(standard(), '\t', { trailing: true }), [T('sessions/a-1'), { op: 'untrust', folder: 'sessions/a-1' }]);
 add('untrust-one-line', fmt(standard(), undefined), [T('sessions/a-1'), { op: 'untrust', folder: 'sessions/a-1' }]);
+// 거두기: 그 폴더 아래 모든 키(CLI가 신뢰 창의 답으로 직접 적은 키, #1936)
+const U = (rel: string): Step => ({ op: 'untrust-folders', folder: rel });
+const cli = (keys: Record<string, unknown>) => ({ numStartups: 3, projects: { '/elsewhere/other': { hasTrustDialogAccepted: true }, ...keys, '<BASE>/src': { hasTrustDialogAccepted: true } } });
+add('folders-cli-key-exact-removed', fmt(cli({ '<BASE>/sessions/a-1': { hasTrustDialogAccepted: true, allowedTools: [] } }), 2, { trailing: true }), [U('sessions/a-1')]);
+add('folders-cli-key-case-folded-removed', fmt(cli({ '<BASE>/Sessions/A-1': { hasTrustDialogAccepted: true } }), 2, { trailing: true }), [U('sessions/a-1')]);
+add('folders-children-removed-siblings-kept', fmt(cli({ '<BASE>/sessions/a-1/sub': {}, '<BASE>/sessions/a-1/sub/deeper': { hasTrustDialogAccepted: true }, '<BASE>/sessions/a-10': { hasTrustDialogAccepted: true }, '<BASE>/sessions/a-2': { hasTrustDialogAccepted: true }, '<BASE>/sessions/a-1-x': {} }), 2, { trailing: true }), [U('sessions/a-1')]);
+add('folders-nfd-key-removed', fmt(cli({ '<BASE>/sessions/cafe\u0301': { hasTrustDialogAccepted: true } }), 2, { trailing: true }), [U('sessions/caf\u00e9')], { dirs: ['sessions/caf\u00e9'], git: ['src'] });
+add('folders-folder-missing-lexical-removed', fmt(cli({ '<BASE>/sessions/a-9': { hasTrustDialogAccepted: true } }), 2, { trailing: true }), [U('sessions/a-9')]);
+add('folders-folder-links-inside-real-key-removed', fmt(cli({ '<BASE>/sessions/real-a-1': { hasTrustDialogAccepted: true }, '<BASE>/sessions/a-1': {} }), 2, { trailing: true }), [U('sessions/a-1')], { dirs: ['sessions/real-a-1'], git: ['src'], links: { 'sessions/a-1': '<BASE>/sessions/real-a-1' } });
+add('folders-folder-links-outside-real-key-kept', fmt(cli({ '<BASE>/outside/x': { hasTrustDialogAccepted: true }, '<BASE>/sessions/a-1': { hasTrustDialogAccepted: true } }), 2, { trailing: true }), [U('sessions/a-1')], { dirs: ['sessions', 'outside/x'], git: ['src'], links: { 'sessions/a-1': '<BASE>/outside/x' } });
+add('folders-outside-root-refused', fmt(cli({ '<BASE>/src/x': {} }), 2, { trailing: true }), [U('src')]);
+add('folders-root-itself-refused', fmt(cli({ '<BASE>/sessions': {} }), 2, { trailing: true }), [U('sessions')]);
+add('folders-nothing-matches-unchanged', fmt(cli({}), 2, { trailing: true }), [U('sessions/a-1')]);
+add('folders-only-key-leaves-empty-projects', fmt({ projects: { '<BASE>/sessions/a-1': { hasTrustDialogAccepted: true } } }, 2, { trailing: true }), [U('sessions/a-1')]);
+add('folders-crlf-indent-4', fmt(cli({ '<BASE>/sessions/a-1': { hasTrustDialogAccepted: true } }), 4, { crlf: true, trailing: true }), [U('sessions/a-1')]);
+add('folders-tab-indent', fmt(cli({ '<BASE>/sessions/a-1': { hasTrustDialogAccepted: true } }), '\t', { trailing: true }), [U('sessions/a-1')]);
+add('folders-one-line', fmt(cli({ '<BASE>/sessions/a-1': { hasTrustDialogAccepted: true } }), undefined), [U('sessions/a-1')]);
+add('folders-number-precision-refused', '{\n  "n": 1.0,\n  "projects": {\n    "<BASE>/sessions/a-1": {}\n  }\n}\n', [U('sessions/a-1')]);
+add('folders-config-missing', null, [U('sessions/a-1')]);
+add('folders-config-broken', '{"projects":', [U('sessions/a-1')]);
+add('folders-trust-then-untrust-folders', fmt(standard(), 2, { trailing: true }), [T('sessions/a-1'), T('sessions/a-2'), U('sessions/a-1'), U('sessions/a-1')]);
 // 쓰기 흐름 전체(recordFolderTrust)
 const trustedSrc = fmt({ numStartups: 2, projects: { '<BASE>/src': { hasTrustDialogAccepted: true } } }, 2, { trailing: true });
 const srcGit: Layout = { dirs: ['sessions/a-1', 'sessions/a-1/pkg', 'src/pkg'], git: ['src'] };
@@ -355,6 +379,9 @@ for (const testCase of cases) {
     if (step.op === 'trust') {
       const r = await trustSessionFolder(abs(step.folder), { sessionsRoot: sessions, configDir });
       steps.push({ op: 'trust', ...(r.ok ? { ok: true, changed: r.changed } : { ok: false, reason: head(unsub(r.reason)), missing: r.missing === true }), ...snapshot() });
+    } else if (step.op === 'untrust-folders') {
+      const r = await untrustSessionFolders(abs(step.folder), { sessionsRoot: sessions, configDir });
+      steps.push({ op: 'untrust-folders', ...(r.ok ? { ok: true, changed: r.changed } : { ok: false, reason: head(unsub(r.reason)), missing: r.missing === true }), ...snapshot() });
     } else if (step.op === 'untrust') {
       const r = await untrustSessionFolders(abs(step.folder), { sessionsRoot: sessions, configDir });
       steps.push({ op: 'untrust', ...(r.ok ? { ok: true, changed: r.changed } : { ok: false, reason: head(unsub(r.reason)), missing: r.missing === true }), ...snapshot() });

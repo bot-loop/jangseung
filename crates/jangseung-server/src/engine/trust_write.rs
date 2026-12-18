@@ -573,6 +573,61 @@ pub fn untrust_recorded(file: &Path, undo: &[Undo], options: &Options) -> TrustW
     })
 }
 
+/// 세션 폴더와 그 아래의 신뢰 기록을 모두 지운다(`untrustSessionFolders`, #1936). Node와 **같은 키 집합**만 지운다:
+/// 글자 경로(`path.resolve`)와, 세션 폴더 루트의 실제 경로 안에 있을 때의 실제 경로(폴더가 이미 없으면 루트의 실제 경로 아래 같은 이름)를 접두로 하고,
+/// 키와 접두를 NFC + 소문자로 접어 "같거나 그 아래"(`k === prefix || k.startsWith(prefix + '/')`)인 키다. 루트 밖이거나 루트 자체면 아무것도 지우지 않는다.
+/// 막는 쪽/여는 쪽: 믿음을 **줄이는** 쪽이다. 그래도 사용자 파일을 다시 쓰므로 `rewrite`가 같은 글자로 다시 쓴다고 확신할 때만 쓴다.
+/// 이것보다 넓게 맞추는 확인(`trust::check`, NFKD 접기·루트 밖 실제 경로)은 부르는 쪽이 쓴 뒤에 다시 돌린다. 여기서 Node보다 넓게 지우지 않는 것은 사용자의 다른 폴더 기록을 지우지 않기 위해서다
+pub fn untrust_session_folders(file: &Path, folder: &str, sessions_root: &str, options: &Options) -> TrustWrite {
+    if folder.is_empty() || sessions_root.is_empty() {
+        return TrustWrite::Refused { reason: "폴더 경로가 비어 있습니다".to_owned(), missing: false };
+    }
+    if !folder.starts_with('/') || !sessions_root.starts_with('/') {
+        return TrustWrite::Unknown { reason: "폴더나 세션 폴더 루트가 상대 경로입니다: Node는 작업 폴더에 달려 있어 같은 폴더를 가리킨다고 확신할 수 없습니다".to_owned() };
+    }
+    let (lexical_root, lexical) = (auth::path_resolve(sessions_root, "/"), auth::path_resolve(folder, "/"));
+    let Some(lexical_rel) = inside(&lexical_root, &lexical) else {
+        return TrustWrite::Refused { reason: "세션 폴더 루트 밖의 경로라 신뢰 기록을 지우지 않았습니다".to_owned(), missing: false };
+    };
+    let mut prefixes = vec![lexical.clone()];
+    if let Ok(real_root) = fs::canonicalize(&lexical_root) {
+        let Some(real_root_text) = real_root.to_str() else {
+            return TrustWrite::Unknown { reason: "세션 폴더 루트의 실제 경로가 UTF-8이 아니라 Node와 같은 글자로 맞출 수 없습니다".to_owned() };
+        };
+        match fs::canonicalize(&lexical) {
+            Ok(real) => {
+                let Some(real_text) = real.to_str() else {
+                    return TrustWrite::Unknown { reason: "세션 폴더의 실제 경로가 UTF-8이 아니라 Node와 같은 글자로 맞출 수 없습니다".to_owned() };
+                };
+                if inside(real_root_text, real_text).is_some() {
+                    prefixes.push(real_text.to_owned());
+                }
+            }
+            // 폴더가 이미 없다: 루트의 실제 경로 아래 같은 이름도 본다
+            Err(_) => prefixes.push(format!("{real_root_text}/{lexical_rel}")),
+        }
+    }
+    let folded: Vec<String> = prefixes.iter().map(|prefix| super::trust::fold(prefix)).collect();
+    let file = Shown(file.to_path_buf());
+    exclusive(|| {
+        rewrite(&file, options, &mut |projects| {
+            let doomed: Vec<String> = projects
+                .entries()
+                .iter()
+                .map(|(key, _)| key.clone())
+                .filter(|key| {
+                    let k = super::trust::fold(key);
+                    folded.iter().any(|prefix| k == *prefix || k.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('/')))
+                })
+                .collect();
+            for key in &doomed {
+                projects.remove(key);
+            }
+            (!doomed.is_empty()).then(Vec::new)
+        })
+    })
+}
+
 // ── 원본을 믿었는가 ─────────────────────────────────────────────────
 
 /// 사람이 CLI에서 원본 폴더를 이미 믿었는가(`sourceFolderTrusted`). 원본의 실제 경로나 그것을 담은 가장 가까운 git 저장소 루트의 키가 정확히(대소문자까지)
