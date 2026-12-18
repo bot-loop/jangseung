@@ -1,7 +1,7 @@
 //! 세션 만들기(`POST /api/sessions`)의 **앞부분**(ADR-258, #1525). 요청을 거절하는 모든 갈래(400·403·404·500)를 Node와 같은 순서·같은 글로 답한다.
 //! 이 앞부분은 **디스크와 docker에 아무것도 쓰지 않는다**: 읽는 것은 환경 변수, 프로젝트 폴더(`studio.yaml`·compose 파일), 프로젝트 등록부, 계정 목록 파일뿐이다.
 //! 거절 갈래를 모두 지난 요청 가운데 **좁은 대상**(작업 복사본 방식 + 기본 계정 + `claude-code` + 데모 아님, 라우트는 늘 지연 기동)만 만든다(`create_run`, ADR-263).
-//! 내 폴더 방식(`workspace: "local"`)은 `route` 없는 일반 만들기에서만 같은 좁은 대상으로 만든다(ADR-351). 첫 요청과 함께 만들기(`route`)의 내 폴더 방식은 터미널을 열어야 해서 501이다.
+//! 내 폴더 방식(`workspace: "local"`)은 일반 만들기(ADR-351)와 첫 요청과 함께 만들기(`route: direct`, ADR-364)에서 같은 좁은 대상으로 만든다. 규칙으로 고르기(`route: rules`)의 내 폴더 방식은 아직 501이다.
 //! 그 밖의 요청은 만들기가 시작될 자리에서 **아무것도 만들기 전에** 501로 답한다. 좁은 대상이라도 이 엔진이 Node와 같게 할 수 없는 입력(`create_run::plan`이 만들기 전에 거른다)은 501이다.
 //!
 //! 판정 순서(Node: `app/api/sessions/route.ts` → `lib/server/{access,terminal-access,routed-session,sessions,ai-accounts,projects}.ts`)는 ADR-258의 표에 있다.
@@ -433,9 +433,7 @@ async fn check_plain(app: &EngineApp, body: &JsValue, project_id: &str, account_
     resolve_account(env, account_id.filter(|id| !id.is_empty()), backend).await?;
     check_token_limit(env)?;
     check_preview(env)?;
-    if local && !matches!(auth::auth_is_none(env), Some(true)) {
-        return Err(bad(403, "내 폴더에서 바로 작업하기는 인증을 끈 개인 PC(JANGSEUNG_AUTH=none)에서만 쓸 수 있습니다. 여러 사람이 쓰는 서버에서는 복사본으로 시작하세요"));
-    }
+    check_local_allowed(env, local)?;
     let found = require_project(env, project_id).await?;
     // 13) 여기부터 `recoverSessions`·폴더 점유(`claimFolder`, 내 폴더 방식만)·`startSession`(폴더 만들기, 작업 복사본, 샌드박스)이다.
     //     좁은 대상(작업 복사본·내 폴더 방식, 계정을 고르지 않음, `claude-code`)만 만든다. 계정을 고른 요청은 기본 계정(CLI 이름과 같은 id)이어도 만들지 않는다:
@@ -529,8 +527,8 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
     if backend != "claude-code" {
         return Err(unknown("첫 요청과 함께 만들기는 claude-code만 옮겼습니다"));
     }
-    if local || account_id.is_some_and(|id| !id.is_empty()) {
-        return Err(unknown("첫 요청과 함께 만들기는 작업 복사본 방식과 기본 계정만 옮겼습니다"));
+    if account_id.is_some_and(|id| !id.is_empty()) {
+        return Err(unknown("첫 요청과 함께 만들기는 기본 계정만 옮겼습니다"));
     }
     let requested_model = match field("model") {
         Some(JsValue::Str(text)) => Some(text.as_str()),
@@ -546,7 +544,17 @@ async fn check_routed(app: &EngineApp, body: &JsValue, route: &JsValue, project_
     // 이 뒤는 일반 만들기와 같다(`createSession`): 계정(고르지 않음) → 토큰 한도(500) → 미리보기 설정(500) → 모델 기본값 → 작업 복사본·샌드박스
     check_token_limit(env)?;
     check_preview(env)?;
-    create_run::plan(app, project_id, session_mode(env)?, model.as_deref(), *found, Some(routed), create_run::Kind::Copy).await
+    check_local_allowed(env, local)?;
+    let workspace = if local { create_run::Kind::Local } else { create_run::Kind::Copy };
+    create_run::plan(app, project_id, session_mode(env)?, model.as_deref(), *found, Some(routed), workspace).await
+}
+
+/// 내 폴더 방식의 허용(`createSession`의 `localFolderAllowed`, 403): 인증을 끈 개인 PC에서만. **막는 쪽**이라 인증 설정을 읽지 못하면 허용하지 않는다
+fn check_local_allowed(env: &Env, local: bool) -> Check<()> {
+    if local && !matches!(auth::auth_is_none(env), Some(true)) {
+        return Err(bad(403, "내 폴더에서 바로 작업하기는 인증을 끈 개인 PC(JANGSEUNG_AUTH=none)에서만 쓸 수 있습니다. 여러 사람이 쓰는 서버에서는 복사본으로 시작하세요"));
+    }
+    Ok(())
 }
 
 /// 첫 요청과 함께 만들기의 좁은 대상 가운데 고른 AI와 무관한 조건. 아무것도 만들거나 실행하기 전에 501이다
@@ -659,6 +667,19 @@ mod tests {
 
     fn env(pairs: &[(&str, &str)]) -> Env {
         Env::from_pairs(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+    }
+
+    #[test]
+    fn 내_폴더_방식은_인증을_끈_것을_읽은_때만_허용한다() {
+        assert_eq!(status_of(check_local_allowed(&env(&[("JANGSEUNG_AUTH", "none")]), true)), 0);
+        assert_eq!(status_of(check_local_allowed(&env(&[]), true)), 0);
+        // 복사본 방식은 인증과 상관없다
+        assert_eq!(status_of(check_local_allowed(&env(&[("JANGSEUNG_AUTH", "proxy")]), false)), 0);
+        // 인증을 켰거나 인증 설정을 읽지 못하면 막는다(막는 쪽)
+        assert_eq!(status_of(check_local_allowed(&env(&[("JANGSEUNG_AUTH", "proxy"), ("JANGSEUNG_AUTH_PROXY_SECRET", &"S".repeat(32))]), true)), 403);
+        assert_eq!(status_of(check_local_allowed(&env(&[("JANGSEUNG_AUTH", "proxy")]), true)), 403);
+        assert_eq!(status_of(check_local_allowed(&env(&[("JANGSEUNG_AUTH", "token")]), true)), 403);
+        assert_eq!(status_of(check_local_allowed(&env(&[("JANGSEUNG_AUTH", "bogus")]), true)), 403);
     }
 
     fn status_of<T>(result: Check<T>) -> u16 {
