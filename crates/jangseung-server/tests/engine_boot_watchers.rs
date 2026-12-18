@@ -620,6 +620,8 @@ async fn 시각을_읽지_못한_줄에서_구독이_끝나면_docker_logs_자�
     wait_until("로그 따라가기가 끝남", || engine.app.watchers_running(&session.id).map(|(logs, _)| logs) == Some(false)).await;
     // 끝난 구독은 `logs --follow` 자식을 붙잡고 있지 않는다(가짜 docker는 끝나지 않고 멈춰 있다)
     wait_gone("docker logs 자식", || !world.alive_followers().is_empty()).await;
+    // 엔진은 첫 줄을 기록에 쌓은 뒤에 구독을 끝내지만, 그 이벤트가 이 시험의 소켓(`EventTap`)에 닿는 것은 따로 비동기다. 닿기를 기다린 뒤 단언한다(#1913)
+    wait_until("첫 줄의 log 이벤트가 닿음", || !of_type(&tap, "log").is_empty()).await;
     assert_eq!(of_type(&tap, "log"), vec![log_event("app", "hello from app", "2026-12-01T00:00:01.123Z")]);
     // 사용량은 계속 돌고 세션은 ready 그대로다
     let before = of_type(&tap, "usage").len();
