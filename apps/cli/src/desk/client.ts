@@ -14,6 +14,7 @@ import type { FolderListingView, FolderProposalView } from './folder';
 import type { DeskPlan } from './plans';
 import type { DeskAccount, DeskAccountLimits, DeskItem, DeskAccountStatus, DeskDocEntry, DeskFleet, DeskFleetCandidate, DeskLoginProgress, DeskLoginStart, DeskOverview, DeskPhonePairing, DeskPhoneView, DeskPreview, DeskProject, DeskProjectStatus, DeskRequirements, DeskRequirementsDraft, DeskRules, DeskRulesView, DeskSpend, DeskStartResult, DeskTerminalMessage, DeskTests } from './types';
 import { isSessionCookiePair } from './remote';
+import { cleanText } from './screen';
 import type { RecordsReport, RecordsStats } from './records';
 import type { DetailExportPreview, DetailExportResult, DetailSnapshot } from './session-detail';
 import { pickCachePath } from '@jangseung/spec/data-dirs';
@@ -68,6 +69,18 @@ export async function findStudio(env: Record<string, string | undefined>, option
 export type AgentsStreamMessage =
   | { type: 'full'; items: DeskItem[] }
   | { type: 'delta'; items: DeskItem[]; removed: string[]; order: string[] };
+
+/**
+ * 서버가 준 JSON의 글 값(키 포함)마다 터미널 제어 순서와 제어 글자를 지운다(줄바꿈은 남는다).
+ * desk는 이 글을 터미널에 그대로 그리므로, AI가 만든 글(마지막 답·활동·오류 사유)에 든 OSC 52(클립보드 쓰기)·화면 지우기 같은 순서가
+ * 보는 사람의 터미널로 나가지 않게 받는 자리에서 한 번에 지운다. 터미널 바이트(`data`)는 이 함수를 지나지 않는다
+ */
+export function cleanServerJson(value: unknown): unknown {
+  if (typeof value === 'string') return cleanText(value);
+  if (Array.isArray(value)) return value.map(cleanServerJson);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, entry]) => [cleanText(key), cleanServerJson(entry)]));
+  return value;
+}
 
 /** 지금 목록에 조각을 합친다. 전체를 아직 받지 못했는데 조각이 오면 없다 */
 export function applyAgentsMessage(items: readonly DeskItem[] | undefined, message: AgentsStreamMessage): DeskItem[] | undefined {
@@ -170,7 +183,7 @@ export class StudioClient {
     const text = await response.text();
     let parsed: unknown;
     try {
-      parsed = text ? JSON.parse(text) : {};
+      parsed = cleanServerJson(text ? JSON.parse(text) : {});
     } catch {
       parsed = {};
     }
@@ -538,7 +551,7 @@ export class StudioClient {
       throw error;
     }
     if (!response.ok || !response.body) {
-      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      const body = cleanServerJson(await response.json().catch(() => ({}))) as { error?: string };
       throw new StudioRequestError(body.error ?? `목록 통로를 열지 못했습니다 (${response.status})`, response.status);
     }
     const reader = response.body.getReader();
@@ -554,7 +567,7 @@ export class StudioClient {
         for (const data of parsed.events) {
           let message: AgentsStreamMessage;
           try {
-            message = JSON.parse(data) as AgentsStreamMessage;
+            message = cleanServerJson(JSON.parse(data)) as AgentsStreamMessage;
           } catch {
             continue;
           }
@@ -587,7 +600,7 @@ export class StudioClient {
       throw error;
     }
     if (!response.ok || !response.body) {
-      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      const body = cleanServerJson(await response.json().catch(() => ({}))) as { error?: string };
       throw new Error(body.error ?? `터미널 통로를 열지 못했습니다 (${response.status})`);
     }
     const reader = response.body.getReader();
@@ -602,7 +615,8 @@ export class StudioClient {
         for (const event of parsed.events) {
           try {
             const { id, message } = JSON.parse(event) as { id: string; message: DeskTerminalMessage };
-            onMessage(id, message);
+            // data는 CLI가 낸 터미널 바이트라 그대로 칸에 그린다. 그 밖의 메시지(상태·경고 글)는 desk가 그리므로 정리한다
+            onMessage(id, message.kind === 'data' ? message : (cleanServerJson(message) as DeskTerminalMessage));
           } catch {
             // 깨진 조각은 버린다
           }
@@ -632,7 +646,7 @@ export class StudioClient {
       throw error;
     }
     if (!response.ok || !response.body) {
-      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      const body = cleanServerJson(await response.json().catch(() => ({}))) as { error?: string };
       throw new StudioRequestError(body.error ?? `세션 이벤트를 받지 못했습니다 (${response.status})`, response.status);
     }
     const reader = response.body.getReader();
@@ -646,7 +660,7 @@ export class StudioClient {
         rest = parsed.rest;
         for (const data of parsed.events) {
           try {
-            onEvent(JSON.parse(data) as DeskSessionEvent);
+            onEvent(cleanServerJson(JSON.parse(data)) as DeskSessionEvent);
           } catch {
             // 깨진 조각은 버린다
           }
