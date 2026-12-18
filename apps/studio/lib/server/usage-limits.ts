@@ -216,7 +216,7 @@ export async function readClaudeLimits(account: UsageAccount, deps: UsageLimitDe
   } catch {
     throw new UsageLimitError('Claude 사용량 API에 닿지 못했습니다');
   }
-  if (response.status === 429) throw new UsageLimitError('Claude 사용량 API가 잠시 막혔습니다. 나중에 다시 묻습니다', true);
+  if (response.status === 429) throw new UsageLimitError('Claude 사용량 API가 요청을 잠시 막았습니다', true);
   if (response.status === 401 || response.status === 403) throw new UsageLimitError('Claude 로그인 토큰을 받아 주지 않았습니다. 그 계정으로 claude에 다시 로그인하세요');
   if (!response.ok) throw new UsageLimitError(`Claude 사용량 API가 ${response.status}로 답했습니다`);
   const body = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined;
@@ -306,6 +306,8 @@ interface CacheEntry {
   nextAllowed: number;
   failures: number;
   inflight?: Promise<AccountLimits>;
+  /** 마지막 읽기가 실패한 까닭. 다시 묻기를 기다리는 동안 이 까닭을 그대로 보여 준다(성공하면 지운다) */
+  lastError?: string;
   /** 읽기에 성공한 때의 5시간 창(오래된 것부터, 마지막 `QUOTA_SAMPLE_LIMIT`개). 프로세스 메모리에만 둔다 */
   samples?: QuotaSample[];
 }
@@ -317,6 +319,12 @@ const INTERVALS: Record<'claude-code' | 'codex', { ttl: number; min: number }> =
   codex: { ttl: 5 * MINUTE, min: MINUTE },
 };
 const MAX_BACKOFF = 2 * 60 * MINUTE;
+
+/** 다시 묻기를 기다리는 동안의 글: 마지막 실패 까닭과 다시 묻기까지 남은 분. 까닭이 없으면(처음 읽기가 아직 끝나지 않음) 기다린다는 말만 */
+function waitNote(entry: CacheEntry, now: number): string {
+  const minutes = Math.max(1, Math.ceil((entry.nextAllowed - now) / MINUTE));
+  return entry.lastError ? `${entry.lastError} · ${minutes}분 뒤 다시 묻습니다` : '잠시 뒤 다시 묻습니다';
+}
 
 export function createUsageLimits(deps: UsageLimitDeps) {
   const cache = new Map<string, CacheEntry>();
@@ -330,6 +338,7 @@ export function createUsageLimits(deps: UsageLimitDeps) {
       const read = kind === 'claude-code' ? { ...(await readClaudeLimits(account, deps)), reached: false } : await deps.readCodex(account);
       entry.failures = 0;
       entry.lastOk = true;
+      entry.lastError = undefined;
       entry.nextAllowed = now + INTERVALS[kind].min;
       entry.value = { id: account.id, backend: account.backend, plan: read.plan, status: judgeStatus(read.windows, read.reached), windows: read.windows, source, fetchedAt: new Date(now).toISOString() };
       if (entry.value.plan === undefined) delete entry.value.plan;
@@ -344,7 +353,8 @@ export function createUsageLimits(deps: UsageLimitDeps) {
       entry.lastOk = false;
       entry.failures = rateLimited ? entry.failures + 1 : 0;
       entry.nextAllowed = now + (rateLimited ? Math.min(MAX_BACKOFF, INTERVALS[kind].min * 2 ** entry.failures) : INTERVALS[kind].min);
-      const message = error instanceof UsageLimitError ? error.message : '한도를 읽지 못했습니다';
+      entry.lastError = error instanceof UsageLimitError ? error.message : '한도를 읽지 못했습니다';
+      const message = waitNote(entry, now);
       if (entry.value) return { ...entry.value, stale: true, error: message };
       return { id: account.id, backend: account.backend, status: 'unknown', windows: [], source, error: message };
     }
@@ -364,7 +374,7 @@ export function createUsageLimits(deps: UsageLimitDeps) {
     const wait = refresh ? INTERVALS[kind].min : INTERVALS[kind].ttl;
     const due = now >= entry.nextAllowed && now - entry.lastAttempt >= wait;
     if (!due && entry.value) return entry.value;
-    if (!due) return { id: account.id, backend: account.backend, status: 'unknown', windows: [], source: kind === 'claude-code' ? 'claude-oauth' : 'codex-app-server', error: '잠시 뒤 다시 묻습니다' };
+    if (!due) return { id: account.id, backend: account.backend, status: 'unknown', windows: [], source: kind === 'claude-code' ? 'claude-oauth' : 'codex-app-server', error: waitNote(entry, now) };
     entry.inflight = fetchOne(account, kind, entry).finally(() => {
       entry.inflight = undefined;
     });

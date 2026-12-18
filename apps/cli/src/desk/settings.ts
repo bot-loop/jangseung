@@ -885,7 +885,7 @@ function accountsPane(state: SettingsState, width: number, height: number, theme
   if (account) {
     const detail = [
       ['설정 폴더', account.configDir ?? `${DEFAULT_DIRS[account.backend] ?? '기본 폴더'}(기본 계정)`],
-      ['상태', account.statusError ?? account.status?.reason ?? (account.status?.connected ? '로그인됨' : account.status ? '' : 'r로 확인합니다')],
+      ['상태', account.statusError ?? account.status?.reason ?? (account.status?.connected ? '로그인됨' : account.status ? '' : account.checking ? '확인 중…' : 'r로 확인합니다')],
       ['그림', account.sprite ?? '무작위(그림 폴더에서 세션마다)'],
     ].filter(([, value]) => value);
     lines.push('', `${muted}${'─'.repeat(Math.max(0, width))}${RESET}`);

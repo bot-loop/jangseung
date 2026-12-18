@@ -721,6 +721,8 @@ export class DeskApp {
     const startMessage = [options.warnings?.length ? `설정: ${options.warnings.join(' / ')}` : '', options.updateNotice ?? ''].filter(Boolean).join(' / ');
     const warnings = startMessage ? { message: startMessage } : {};
     const theme = { name: options.theme ?? 'dark', depth: this.#truecolor ? 'truecolor' : '256' } as const;
+    // 세션이 지워져 기록만 남은 레인·플릿 구성원은 열거나 고칠 수 없다: 처음부터 올리지 않는다(갱신도 #applyItems에서 같게 거른다)
+    items = openableItems(items);
     const restored = this.#restoredLayout(items);
     // 열린 칸이 없으면 스페이스 화면(카드)부터 보인다(#887)
     const open = (restored.slots ?? []).some((id, slot) => id && slot < (restored.layout ?? 1));
@@ -3195,8 +3197,9 @@ export class DeskApp {
     }
   }
 
-  /** 받은 목록을 쓴다(묻기와 목록 통로가 같이 쓴다). 지난번과 같으면 아무것도 하지 않는다 */
-  #applyItems(received: DeskItem[]): void {
+  /** 받은 목록을 쓴다(묻기와 목록 통로가 같이 쓴다). 세션이 없는 항목은 뺀다. 지난번과 같으면 아무것도 하지 않는다 */
+  #applyItems(all: DeskItem[]): void {
+    const received = openableItems(all);
     // 고르기가 끝나면 같은 목록이라도 급한 순으로 다시 놓아야 하므로 순서를 지키는 중인지도 비교에 넣는다
     const hold = this.#holdOrder();
     const key = `${hold ? 1 : 0}${JSON.stringify(received)}`;
@@ -3701,4 +3704,16 @@ function oscText(text: string): string {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * desk에 올릴 항목: 세션이 지워져 계획·플릿 기록만 남은 항목(`sessionMissing`)은 열거나 자세히 볼 수 없어 뺀다(열면 "세션을 찾을 수 없습니다"만 났다).
+ * 제목·프로젝트 이름은 한 줄로 그리는 자리뿐이라 줄바꿈을 빈칸으로 바꾼다(빠른 전환 줄이 다음 줄로 넘어가 깨졌다)
+ */
+function openableItems(items: readonly DeskItem[]): DeskItem[] {
+  return items.filter((item) => !item.sessionMissing).map((item) => (/[\r\n]/.test(item.title + item.projectName) ? { ...item, title: oneLineText(item.title), projectName: oneLineText(item.projectName) } : item));
+}
+
+function oneLineText(text: string): string {
+  return text.replace(/\s*[\r\n]+\s*/g, ' ');
 }

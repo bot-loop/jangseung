@@ -13,6 +13,8 @@ export interface DeskMergePreview {
 /** `/api/agents` 항목(AgentItem)에서 desk가 쓰는 것 */
 export interface DeskItem {
   kind: 'session' | 'lane' | 'fleet';
+  /** 레인·플릿 구성원의 세션이 지워져 기록만 남았다. 열거나 고칠 수 없어 desk에 올리지 않는다 */
+  sessionMissing?: boolean;
   /** 세션 id. 계획 승인 대기는 `plan:<id>`라 세션이 아니다 */
   id: string;
   title: string;

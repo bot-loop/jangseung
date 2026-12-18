@@ -222,10 +222,14 @@ function rightCell(text: string, width: number): string {
   return w >= width ? fit(text, width) : ' '.repeat(width - w) + text;
 }
 
+/** "M/D HH:MM"(9~11칸). 시각이 없거나 읽지 못하면 "-". 부르는 쪽이 칸 폭을 맞춘다 */
+/** 최근 실패의 시각 칸 폭(가장 긴 "12/31 23:59") */
+const TIME_WIDTH = 11;
+
 function shortTime(iso: string | undefined): string {
-  if (!iso) return '     ';
+  if (!iso) return '-';
   const at = new Date(iso);
-  if (!Number.isFinite(at.getTime())) return '     ';
+  if (!Number.isFinite(at.getTime())) return '-';
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${at.getMonth() + 1}/${at.getDate()} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
@@ -273,7 +277,7 @@ function aiLines(state: RecordsState, theme: Theme, width: number, names: Readon
     for (const failure of failures) {
       const account = failure.accountId ? ` · ${names[failure.accountId] ?? failure.accountId}` : '';
       const what = failure.outcome === 'failed' ? `${fg(theme, 'red')}검증 실패${RESET}` : `${fg(theme, 'yellow')}오류${RESET}`;
-      lines.push(`  ${muted}${shortTime(failure.at)}${RESET}  ${cell(`${backendLabel(failure.backend)}${account}`, 16)}  ${what}  ${failure.request.replace(/\s+/g, ' ')}`);
+      lines.push(`  ${muted}${cell(shortTime(failure.at), TIME_WIDTH)}${RESET}  ${cell(`${backendLabel(failure.backend)}${account}`, 16)}  ${what}  ${failure.request.replace(/\s+/g, ' ')}`);
     }
   }
   const { asks, unfinished } = state.stats.excluded;

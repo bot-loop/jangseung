@@ -385,6 +385,23 @@ describe('createUsageLimits', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it('처음 읽기가 실패해 지난 값이 없으면, 다시 묻기를 기다리는 동안에도 실패 까닭과 남은 분을 보여 준다(까닭이 "잠시 뒤 다시 묻습니다"로 덮이던 일)', async () => {
+    await claudeHome();
+    let now = NOW;
+    const fetch = vi.fn(async () => new Response('', { status: 429 }));
+    const limits = createUsageLimits(deps({ fetch, now: () => now }));
+    const accounts = [{ id: 'claude-code', backend: 'claude-code' }];
+
+    const [first] = await limits.read(accounts);
+    expect(first?.error).toBe('Claude 사용량 API가 요청을 잠시 막았습니다 · 20분 뒤 다시 묻습니다');
+    now += 3 * 60_000;
+    const [waiting] = await limits.read(accounts, { refresh: true });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(waiting).toMatchObject({ status: 'unknown', windows: [] });
+    // 물러남은 20분이고 3분이 지났다
+    expect(waiting?.error).toBe('Claude 사용량 API가 요청을 잠시 막았습니다 · 17분 뒤 다시 묻습니다');
+  });
+
   it('JANGSEUNG_CLAUDE_USAGE_API=0이면 Claude 사용량 API를 부르지 않는다', async () => {
     await claudeHome();
     const fetch = vi.fn(async () => Response.json(usageBody()));

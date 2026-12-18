@@ -37,6 +37,13 @@ describe('권한 대기 중에 이미 쓰기가 거절됐다', () => {
     expect(row).toContain('쓰기 2번 거절');
   });
 
+  it('확인 필요가 넷이면 "외 1개 · 숫자 4로 고르기", 다섯이면 "숫자 4~5로 고르기"다("4~4"로 쓰지 않는다)', () => {
+    const many = (count: number) => Array.from({ length: count }, (_, at) => ({ ...waiting, id: `w${at}`, title: `요청 ${at}` }));
+    const more = (count: number) => spaceScreen({ ...initialState(), items: many(count), view: 'space' } as DeskState, { x: 0, y: 0, w: 140, h: 30 }, NOW).lines.map(stripAnsi).find((line) => line.includes('외 '));
+    expect(more(4)).toContain('외 1개 · 숫자 4로 고르기');
+    expect(more(5)).toContain('외 2개 · 숫자 4~5로 고르기');
+  });
+
   it('거절이 없으면 지금처럼 묻는 것만 보인다', () => {
     const text = draw({ ...waiting, turnDenied: 0 }).join('\n');
     expect(text).toContain('Bash 허락 필요');

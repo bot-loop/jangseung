@@ -84,6 +84,14 @@ describe('사이드바 줄', () => {
     { ...base, id: 'c', title: '글쓰기', projectName: 'blog' },
   ];
 
+  it('긴 프로젝트 이름은 말줄임표로 자르고 세션 수는 끝에 그대로 둔다', () => {
+    const long: DeskItem[] = [{ ...base, id: 'x', projectName: 'apr-product-engineer-assignment' }, { ...base, id: 'y', projectName: 'apr-product-engineer-assignment' }];
+    const rows = sidebarRows(long, 0, new Map(), 30);
+    const head = stripAnsi(rows[1]!.text);
+    expect(stringWidth(head)).toBe(30);
+    expect(head).toBe(' ○ apr-product-engineer-as… 2 ');
+  });
+
   it('스페이스마다 한 줄이고, 고른 세션이 든 스페이스 아래에만 세션을 한 줄씩 편다', () => {
     const rows = sidebarRows(items, 1, new Map(), 40);
     const texts = rows.map((row) => stripAnsi(row.text));

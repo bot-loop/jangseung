@@ -297,6 +297,13 @@ describe('그리기', () => {
     for (const label of ['계정', '라우팅 규칙', '화면', '키·알림', '피오', 'Claude', 'Codex', '로그인됨', '로그인 필요', 'pokemon/25.gif']) expect(text).toContain(label);
   });
 
+  it('상태를 확인하는 중인 계정은 자세히 줄도 "확인 중…"이다("r로 확인합니다"와 엇갈리지 않는다)', () => {
+    const checking: SettingsAccount = { id: 'claude-code', name: '기본', backend: 'claude-code', checking: true } as SettingsAccount;
+    const text = renderSettings(loaded({ accounts: [checking], row: 0 }), size, DEFAULT_THEME).lines.map(stripAnsi).join('\n');
+    expect(text).toMatch(/상태\s+확인 중…/);
+    expect(text).not.toContain('r로 확인합니다');
+  });
+
   it('규칙 탭은 조건 요약과 보낼 곳, 기본값, 저장하지 않음 표시를 보인다', () => {
     const text = renderSettings(loaded({ tab: 'rules', rulesDirty: true }), size, DEFAULT_THEME).lines.map(stripAnsi).join('\n');
     expect(text).toContain('복잡');
