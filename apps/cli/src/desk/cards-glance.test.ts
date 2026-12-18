@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi, onTestFinished } from 'vitest';
 import { cardLines, clipWords, needsYou, spaceScreen } from './cards';
 import { handleInput, initialState, type DeskState } from './keys';
 import { stringWidth, stripAnsi } from './screen';
@@ -143,7 +143,7 @@ describe('확인 필요 줄', () => {
   const state = (patch: Partial<DeskState> = {}): DeskState => ({ ...initialState(), items, view: 'space', ...patch });
 
   it('권한·질문·입력과 검증 실패를 스페이스와 상관없이 모아 번호를 붙인다', () => {
-    const list = needsYou(state());
+    const list = needsYou(state(), NOW);
     expect(list.map((entry) => entry.item.id)).toEqual(['p', 'g']);
     const text = spaceScreen(state(), { x: 0, y: 1, w: 120, h: 30 }, NOW).lines.map(stripAnsi).join('\n');
     expect(text).toMatch(/확인 필요 2/);
@@ -152,6 +152,12 @@ describe('확인 필요 줄', () => {
   });
 
   it('스페이스 화면에서 숫자로 고르고 Enter로 그 칸에 연다(키를 CLI로 보내지 않는다)', () => {
+    // 숫자 키는 지금 시각으로 확인 필요를 다시 만든다(7일 넘은 실패는 번호가 없다): 화면과 같은 시각으로 맞춘다
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const picked = handleInput(state(), '2');
     expect(picked.effects).toEqual([]);
     expect(deskSessions(picked.state.items)[picked.state.selected]?.id).toBe('g');

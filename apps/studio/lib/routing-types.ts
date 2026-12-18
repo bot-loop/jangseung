@@ -96,8 +96,11 @@ export interface RoutingFailure {
 
 export interface RoutingStats {
   rows: RoutingStatsRow[];
-  /** 표에 넣지 않은 실행. asks: 질문, unfinished: 취소·되묻기·진행 중 */
-  excluded: { asks: number; unfinished: number };
+  /**
+   * 표에 넣지 않은 실행. asks: 질문, unfinished: 취소·되묻기·진행 중.
+   * undated: 기간을 골랐을 때 받은 시각이 없어(옛 기록) 기간 안인지 몰라 뺀 실행. 기간을 고르지 않았으면 없다
+   */
+  excluded: { asks: number; unfinished: number; undated?: number };
   /** 모델별 묶음(#1439). 옛 서버는 주지 않는다 */
   byModel?: RoutingModelRow[];
   /** AI × 계정별 묶음(#891). 옛 서버는 주지 않는다 */

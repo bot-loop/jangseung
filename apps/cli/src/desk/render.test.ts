@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { initialState, type DeskState } from './keys';
 import { helpMaxOffset, previewLine, renderScreen, stripAnsi } from './render';
+import { switcherEntries } from './switcher';
 import { PaneTerminal } from './pane';
 import { computeLayout, stringWidth } from './screen';
 import { bg, fg } from './theme';
@@ -177,6 +178,17 @@ describe('여러 AI 비교 화면 그리기(#892)', () => {
 });
 
 describe('빠른 전환과 안 본 끝남(#922)', () => {
+  it('빠른 전환도 같은 프로젝트의 같은 제목 세션 끝에 가르는 꼬리를 붙인다', () => {
+    const items = [item('7645a922', { title: 'orders', lastActivityAt: '2026-09-30T21:25:06Z' }), item('58f1fc11', { title: 'orders', lastActivityAt: '2026-09-28T17:36:06Z' })];
+    const plain = renderScreen(state({ items, switcher: { query: '', index: 0, order: [] } }), size, []).lines.map(stripAnsi);
+    const day = (iso: string) => `${new Date(iso).getMonth() + 1}/${new Date(iso).getDate()}`;
+    expect(plain.some((line) => line.includes(`orders ${day('2026-09-30T21:25:06Z')} · shop`))).toBe(true);
+    expect(plain.some((line) => line.includes(`orders ${day('2026-09-28T17:36:06Z')} · shop`))).toBe(true);
+    // 꼬리로 찾는다
+    const same = [item('b917c702', { title: 'orders' }), item('5b64fcc4', { title: 'orders' })];
+    expect(switcherEntries({ items: same, switcher: { query: '#5b64', index: 0, order: [] } }).map((entry) => entry.id)).toEqual(['5b64fcc4']);
+  });
+
   it('빠른 전환 목록을 본문 자리에 급한 순으로 그리고, 커서를 찾기 칸에 둔다', () => {
     const items = [item('a'), item('b', { terminal: { cli: 'up', waiting: 'permission' } })];
     const switcher = { query: '요청', index: 0, order: ['b', 'a'] };

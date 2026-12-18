@@ -428,9 +428,9 @@ export class StudioClient {
     return this.#request('POST', `/api/sessions/${encodeURIComponent(id)}/requirements/apply`, { requirements: draft.requirements, assumptions: draft.assumptions ?? [], manualSteps: draft.manualSteps ?? [] });
   }
 
-  /** AI별 결과표(#891). 서버가 계정별 묶음과 최근 실패를 함께 준다(옛 서버는 주지 않는다) */
-  routingStats(): Promise<RecordsStats> {
-    return this.#request('GET', '/api/routing/stats');
+  /** AI별 결과표(#891). 서버가 계정별 묶음과 최근 실패를 함께 준다(옛 서버는 주지 않는다). from을 주면 그 시각부터(옛 서버는 무시한다) */
+  routingStats(from?: string): Promise<RecordsStats> {
+    return this.#request('GET', `/api/routing/stats${from ? `?${new URLSearchParams({ from })}` : ''}`);
   }
 
   /** 프로젝트 토큰 보고서(#891). from을 주면 그 시각부터 */

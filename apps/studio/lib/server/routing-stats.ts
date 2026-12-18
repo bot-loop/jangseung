@@ -138,9 +138,14 @@ function kindKey(kind: TaskKindKey): string {
   return kind === UNKNOWN_KIND ? UNKNOWN_KIND : `${kind.complexity}/${kind.risk}`;
 }
 
-export function buildRoutingStats(input: { sessions: readonly RoutingSessionEvents[]; pricing?: TokenPricing }): RoutingStats {
+/**
+ * from(ISO)을 주면 그 시각부터 받은 실행만 센다(desk 기록 화면의 기간). 받은 시각(run_started.at)이 없는 실행은 그 필드가 생기기 전(2026-09-29 전)의
+ * 것이라 기간 안인지 모른다 — 넣지 않고 excluded.undated로 센다. from이 없으면 모두 센다(라우팅 미리보기의 힌트는 from 없이 부른다)
+ */
+export function buildRoutingStats(input: { sessions: readonly RoutingSessionEvents[]; pricing?: TokenPricing; from?: string }): RoutingStats {
   const rows = new Map<string, RoutingStatsRow & { costs: number[]; durations: number[] }>();
-  const excluded = { asks: 0, unfinished: 0 };
+  const excluded: RoutingStats['excluded'] = { asks: 0, unfinished: 0, ...(input.from !== undefined ? { undated: 0 } : {}) };
+  const from = input.from !== undefined ? Date.parse(input.from) : undefined;
   const accounts = new Map<string, RoutingAccountRow & { tokens: number[]; costs: number[] }>();
   const failures: RoutingFailure[] = [];
   const models = new Map<string, RoutingModelRow>();
@@ -149,6 +154,14 @@ export function buildRoutingStats(input: { sessions: readonly RoutingSessionEven
     const runs = collectRuns(session);
     const costs = new Map(buildTokenReports(session.events, input.pricing ?? {}).map((report) => [report.runId, report.estimatedCostUsd]));
     for (const [runId, run] of runs) {
+      if (from !== undefined) {
+        const at = run.at !== undefined ? Date.parse(run.at) : NaN;
+        if (!Number.isFinite(at)) {
+          excluded.undated! += 1;
+          continue;
+        }
+        if (at < from) continue;
+      }
       if (run.ask) {
         excluded.asks += 1;
         continue;
@@ -242,10 +255,11 @@ export function buildRoutingStats(input: { sessions: readonly RoutingSessionEven
 }
 
 /** 얇은 읽기: 모든 세션(projectId를 주면 그 프로젝트만)의 기록으로 결과표를 만든다. 세션 기록을 바꾸지 않는다 */
-export async function routingStats(options: { projectId?: string } = {}): Promise<RoutingStats> {
+export async function routingStats(options: { projectId?: string; from?: string } = {}): Promise<RoutingStats> {
   const sessions = (await listSessions()).filter((session) => !options.projectId || session.projectId === options.projectId);
   return buildRoutingStats({
     sessions: sessions.map((session) => ({ sessionId: session.id, backend: session.backend ?? session.mode, ...(session.accountId ? { accountId: session.accountId } : {}), events: sessionHistory(session.id) })),
     pricing: tokenPricing(process.env),
+    ...(options.from !== undefined ? { from: options.from } : {}),
   });
 }

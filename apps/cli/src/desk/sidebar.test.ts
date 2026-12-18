@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { stringWidth, stripAnsi } from './screen';
-import { agentStatus, byUrgency, compactTokens, deskSessions, deskSpaces, detailLines, gateStatus, keepOrder, sessionTag, shortElapsed, sidebarRows, subagentName, urgencyRank } from './sidebar';
+import { agentStatus, byUrgency, compactTokens, deskSessions, deskSpaces, detailLines, gateStatus, keepOrder, sessionTag, shortElapsed, sidebarRows, subagentName, urgencyRank, titleTails } from './sidebar';
 import type { DeskAgent, DeskItem } from './types';
 
+/** 로컬 시각의 "M/D"(꼬리가 쓰는 꼴) */
+const dayOf = (iso: string) => `${new Date(iso).getMonth() + 1}/${new Date(iso).getDate()}`;
 const base: DeskItem = { kind: 'session', id: 's1', title: '주문 목록', projectName: 'shop', state: 'idle', backend: 'claude-code', lastActivityAt: '2026-10-22T00:00:00Z' };
 
 describe('사이드바 상태', () => {
@@ -83,6 +85,33 @@ describe('사이드바 줄', () => {
     { ...base, id: 'b', title: '결제', backend: 'codex' },
     { ...base, id: 'c', title: '글쓰기', projectName: 'blog' },
   ];
+
+  it('같은 프로젝트에서 제목이 똑같은 세션은 끝에 마지막 활동 날짜를, 날짜까지 겹치면 id 앞 네 자리를 붙여 가른다', () => {
+    const same = (id: string, at: string, patch: Partial<DeskItem> = {}): DeskItem => ({ ...base, id, title: 'orders', projectName: 'orders', lastActivityAt: at, ...patch });
+    expect(titleTails([same('7645a922', '2026-09-30T21:25:06Z'), same('58f1fc11', '2026-09-28T17:36:06Z'), same('lone', '2026-09-30T00:00:00Z', { title: '다른 제목' })])).toEqual(
+      new Map([
+        ['7645a922', dayOf('2026-09-30T21:25:06Z')],
+        ['58f1fc11', dayOf('2026-09-28T17:36:06Z')],
+      ]),
+    );
+    // 날짜가 하나라도 겹치면 그 묶음은 모두 id로 가른다
+    expect(titleTails([same('b917c702', '2026-09-30T22:39:40Z'), same('5b64fcc4', '2026-09-30T22:39:39Z'), same('d53f548b', '2026-09-28T00:00:00Z')])).toEqual(
+      new Map([
+        ['b917c702', '#b917'],
+        ['5b64fcc4', '#5b64'],
+        ['d53f548b', '#d53f'],
+      ]),
+    );
+    // 다른 프로젝트의 같은 제목은 가르지 않는다(스페이스가 다르다)
+    expect(titleTails([same('a', '2026-09-30T00:00:00Z'), same('b', '2026-09-30T00:00:00Z', { projectName: 'pay' })]).size).toBe(0);
+
+    const rows = sidebarRows([same('b917c702', '2026-09-30T22:39:40Z', { title: '다음 필수(must) 요구사항을 모두 구현: R2~R20' }), same('5b64fcc4', '2026-09-30T22:39:39Z', { title: '다음 필수(must) 요구사항을 모두 구현: R2~R20' })], 0, new Map(), 30).map((row) => stripAnsi(row.text));
+    const sessionRows = rows.filter((text) => text.includes('다음 필수'));
+    expect(sessionRows).toHaveLength(2);
+    expect(sessionRows[0]).toMatch(/…\s#b917/);
+    expect(sessionRows[1]).toMatch(/…\s#5b64/);
+    for (const text of sessionRows) expect(stringWidth(text)).toBe(30);
+  });
 
   it('긴 프로젝트 이름은 말줄임표로 자르고 세션 수는 끝에 그대로 둔다', () => {
     const long: DeskItem[] = [{ ...base, id: 'x', projectName: 'apr-product-engineer-assignment' }, { ...base, id: 'y', projectName: 'apr-product-engineer-assignment' }];

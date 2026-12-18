@@ -29,7 +29,7 @@ describe('권한 대기 중에 이미 쓰기가 거절됐다', () => {
   });
 
   it('확인 필요 줄에도 "쓰기 2번 거절"을 보인다', () => {
-    expect(needsYou({ items: [waiting] })).toHaveLength(1);
+    expect(needsYou({ items: [waiting] }, NOW)).toHaveLength(1);
     const state: DeskState = { ...initialState(), items: [waiting], view: 'space' } as DeskState;
     const lines = spaceScreen(state, { x: 0, y: 0, w: 140, h: 30 }, NOW).lines.map(stripAnsi);
     const row = lines.find((line) => line.includes('1  결제 실패 경로'));
@@ -69,5 +69,32 @@ describe('칸 머리와 카드는 같은 판정을 쓴다', () => {
     expect(line).toContain('검증 통과');
     expect(line).not.toContain('CLI 대기');
     expect(line.match(/통과/g)).toHaveLength(1);
+  });
+});
+
+describe('확인 필요는 7일 넘게 지난 실패를 접는다', () => {
+  const failed = (id: string, seconds: number) => item({ id, title: `실패 ${id}`, state: 'error', reason: '켜지 못했습니다', lastActivityAt: ago(seconds) });
+  const DAY = 86_400;
+  const waitingOld = item({ id: 'w', title: '오래 묻는 중', lastActivityAt: ago(30 * DAY), terminal: { cli: 'up', waiting: 'permission', message: 'Bash 허락 필요' } });
+
+  it('7일 넘은 실패·오류는 빼고, 사람을 기다리는 것과 최근 실패는 남긴다', () => {
+    const items = [failed('old', 8 * DAY), failed('new', DAY), waitingOld];
+    expect(needsYou({ items }, NOW).map((entry) => entry.item.id)).toEqual(['w', 'new']);
+    // 숫자 키가 고르는 차례와 같다: 접은 것은 번호를 받지 않는다
+    expect(needsYou({ items }, NOW + 7 * DAY * 1000).map((entry) => entry.item.id)).toEqual(['w']);
+  });
+
+  it('시각을 모르는 실패는 접지 않는다(모르면 보인다)', () => {
+    expect(needsYou({ items: [{ ...failed('x', 0), lastActivityAt: '' }] }, NOW)).toHaveLength(1);
+  });
+
+  it('접은 수를 확인 필요 줄 아래에 알리고, 모두 접혔어도 그 한 줄은 보인다', () => {
+    const screen = (items: DeskItem[]) => spaceScreen({ ...initialState(), items, view: 'space' } as DeskState, { x: 0, y: 0, w: 140, h: 30 }, NOW).lines.map(stripAnsi).join('\n');
+    const some = screen([failed('old', 8 * DAY), failed('new', DAY)]);
+    expect(some).toContain('확인 필요 1');
+    expect(some).toContain('7일 넘게 지난 실패 1개는 접었습니다(사이드바에 있습니다)');
+    const all = screen([failed('old', 8 * DAY)]);
+    expect(all).not.toContain('확인 필요 1');
+    expect(all).toContain('7일 넘게 지난 실패 1개는 접었습니다(사이드바에 있습니다)');
   });
 });
