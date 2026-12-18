@@ -479,7 +479,7 @@ pub(super) fn fail_text(fail: &Fail) -> String {
     }
 }
 
-/// 진짜 세션의 기다리는 효과. 작업 복사본(`boot.state_dir()`)의 Git·파일과 터미널의 감시 등록부를 읽는다
+/// 진짜 세션의 기다리는 효과. 체크포인트 저장소(`boot.checked_repo()`)의 Git·작업 트리와 터미널의 감시 등록부를 읽는다
 pub struct EnginePromptEffects {
     boot: Arc<LiveBoot>,
     shared: Shared,
@@ -493,9 +493,10 @@ impl EnginePromptEffects {
         EnginePromptEffects { boot, shared, id: id.to_owned(), watches }
     }
 
-    /// 체크포인트 저장소(`session.checkpoints`): 작업 복사본의 Git. 변경 전 기준 만들기(H4e)와 같은 함수로 연다
-    fn repo(&self) -> Repo {
-        self.boot.repo()
+    /// 체크포인트 저장소(`session.checkpoints`): 작업 복사본의 Git. 변경 전 기준 만들기(H4e)와 같은 함수로 연다.
+    /// 내 폴더 방식은 사용자 폴더 자리를 먼저 본다(바뀌었으면 `Err`, git을 부르지 않는다)
+    fn repo(&self) -> Result<Repo, String> {
+        self.boot.checked_repo()
     }
 }
 
@@ -518,7 +519,7 @@ impl RunEffects for EnginePromptEffects {
 
     fn pending_fingerprint(&self) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move {
-            let mut repo = self.repo();
+            let mut repo = self.repo()?;
             pending_fingerprint(&mut repo).await.map_err(|fail| format!("작업 복사본의 지문을 읽지 못했습니다: {}", fail_text(&fail)))
         })
     }
@@ -538,7 +539,7 @@ impl RunEffects for EnginePromptEffects {
 impl PromptEffects for EnginePromptEffects {
     fn changes_outside_tools(&self) -> BoxFut<'_, Result<bool, String>> {
         Box::pin(async move {
-            let mut repo = self.repo();
+            let mut repo = self.repo()?;
             Ok(!changes_outside_tools(&mut repo).await?.is_empty())
         })
     }

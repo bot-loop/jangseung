@@ -248,7 +248,7 @@ fn 범위_함수는_claude_code와_이_컴퓨터_방식만_통과시키고_모�
         (scope(Some(true), Some("claude-code\n"), Some(false), Some(false)), false, "끝 줄바꿈"),
         (scope(Some(true), Some("claude-code\u{200b}"), Some(false), Some(false)), false, "보이지 않는 글자"),
         (scope(Some(false), Some("claude-code"), Some(false), Some(false)), false, "컨테이너 방식"),
-        (scope(Some(true), Some("claude-code"), Some(true), Some(false)), false, "내 폴더 방식"),
+        (scope(Some(true), Some("claude-code"), Some(true), Some(false)), true, "내 폴더 방식(ADR-360부터 연다. 폴더 자리 확인은 준비의 다음 단계)"),
         (scope(Some(true), Some("claude-code"), Some(false), Some(true)), false, "카드 맥락(쓰기 범위)"),
         (scope(None, Some("claude-code"), Some(false), Some(false)), false, "방식을 모름"),
         (scope(Some(true), None, Some(false), Some(false)), false, "백엔드를 읽지 못함"),

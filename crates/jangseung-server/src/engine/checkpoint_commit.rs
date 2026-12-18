@@ -414,7 +414,7 @@ pub fn read_heads(boot: &Arc<LiveBoot>, shared: &Shared, id: &str) -> Result<(St
     Ok((head, boot.git_memory()))
 }
 
-/// 진짜 세션의 체크포인트 저장 입력을 읽어 커밋한다(`saveCheckpoint`의 앞부분). 작업 복사본(`boot.state_dir()`)의 Git·a1의 훅 세트를 쓰고,
+/// 진짜 세션의 체크포인트 저장 입력을 읽어 커밋한다(`saveCheckpoint`의 앞부분). 체크포인트 저장소(`boot.checked_repo()`: 작업 복사본, 내 폴더 방식은 세션 폴더의 `.git`과 사용자 폴더)·a1의 훅 세트를 쓰고,
 /// `expectedHead`는 `LiveBoot::git_memory()`, `head`는 세션 스냅샷의 마지막 체크포인트, 제목 규칙은 세션의 프로젝트 값에서 읽는다.
 /// `tracked`는 게이트가 본 지문이다(추적기의 `tracked()`)
 pub async fn commit_session_checkpoint(
@@ -428,6 +428,8 @@ pub async fn commit_session_checkpoint(
     on_committed: Option<OnCommitted>,
 ) -> Result<CommitOutcome, CommitError> {
     let (snapshot_head, memory) = read_heads(boot, shared, id)?;
+    // 내 폴더 방식: 사용자 폴더 자리가 만들 때의 폴더가 아니면 git을 부르지 않는다(링크 너머 폴더를 작업 트리로 읽어 커밋하지 않는다, #1883). 체크포인트는 남지 않는다
+    let repo = boot.checked_repo().map_err(|reason| CommitError::other(OtherFailure::Checkpoint(reason)))?;
     let input = CommitInput {
         request,
         request_is_answer,
@@ -436,7 +438,6 @@ pub async fn commit_session_checkpoint(
         expected_head: memory.as_ref().map(|memory| memory.last_checkpoint.as_str()),
         head: &snapshot_head,
     };
-    let repo = boot.repo();
     let engine = boot.clone();
     // 훅의 `findSecrets`는 그 시점의 선언이 없음을 확인한 뒤에만 "없음"으로 답한다(#1879). 커밋이 놓일 부모(`expectedHead`)와 같은 체크포인트의 선언을 본다
     let refused = Arc::new(AtomicBool::new(false));

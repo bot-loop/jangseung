@@ -127,6 +127,19 @@ impl PersistBase {
     }
 }
 
+/// 사용자 폴더 자리(`work_dir`)가 만들 때 잰 실제 경로(`expected`)의 폴더인가(`LiveBoot::local_folder_unchanged`의 본체). 막는 쪽: 읽지 못함·다른 곳·폴더 아님·만들 때 값 없음은 `Err`다
+fn local_folder_at(work_dir: &str, expected: Option<&Path>) -> Result<(), String> {
+    let moved = || super::local_edits::LOCAL_FOLDER_MOVED.to_owned();
+    let Some(expected) = expected else { return Err(moved()) };
+    let now = std::fs::canonicalize(work_dir).map_err(|_| moved())?;
+    let is_dir = std::fs::metadata(&now).map(|meta| meta.is_dir()).unwrap_or(false);
+    if now == expected && is_dir {
+        Ok(())
+    } else {
+        Err(moved())
+    }
+}
+
 struct Slot {
     /// 지금(또는 마지막) 켜기의 끝을 알리는 신호
     current: Option<watch::Receiver<bool>>,
@@ -649,15 +662,21 @@ impl LiveBoot {
     /// 작업 복사본 방식은 늘 `Ok`다(작업 폴더가 세션 폴더다)
     pub fn local_folder_unchanged(&self) -> Result<(), String> {
         let Some(work_dir) = self.persist.local_work_dir.as_deref() else { return Ok(()) };
-        let moved = || super::local_edits::LOCAL_FOLDER_MOVED.to_owned();
-        let Some(expected) = self.local_work_real.as_deref() else { return Err(moved()) };
-        let now = std::fs::canonicalize(work_dir).map_err(|_| moved())?;
-        let is_dir = std::fs::metadata(&now).map(|meta| meta.is_dir()).unwrap_or(false);
-        if now == expected && is_dir {
-            Ok(())
-        } else {
-            Err(moved())
-        }
+        local_folder_at(work_dir, self.local_work_real.as_deref())
+    }
+
+    /// 프로젝트 파일이 있는 작업 트리(`snapshot.workDir`): 내 폴더 방식은 사용자 폴더, 작업 복사본 방식은 세션 상태 폴더(작업 복사본)다.
+    /// CLI의 작업 폴더·같은 폴더 확인·발행 기록 읽기처럼 **프로젝트 파일**을 보는 자리가 쓴다. 저장 파일·산출물·시험 결과 파일·세션 홈은 `state_dir`이다(Node도 세션 폴더).
+    /// 내 폴더 방식에서 이 경로를 읽기 전에는 `local_folder_unchanged`를 먼저 본다
+    pub(super) fn work_tree(&self) -> &str {
+        self.persist.local_work_dir.as_deref().unwrap_or(&self.persist.state_dir)
+    }
+
+    /// 폴더 자리를 먼저 보고 연 체크포인트 저장소. 작업 트리를 읽는 git(바뀐 파일·지문·커밋)은 이것으로 연다(막는 쪽: 자리가 바뀌었으면 git을 부르지 않는다, #1883).
+    /// 확인과 git 호출 사이의 바꿔치기는 막지 못한다(ADR-353의 남긴 한계)
+    pub(super) fn checked_repo(&self) -> Result<jangseung_io::checkpoint_remote::Repo, String> {
+        self.local_folder_unchanged()?;
+        Ok(self.repo())
     }
 
     /// 이 세션의 체크포인트 저장소(`session.checkpoints`). 만들 때 정한 작성자로 연다.
@@ -673,8 +692,12 @@ impl LiveBoot {
     pub(super) fn repo_opener(&self) -> super::terminal_verification::RepoOpener {
         match &self.persist.local_work_dir {
             Some(work_dir) => {
-                let (work_dir, state_dir, author) = (work_dir.clone(), self.persist.state_dir.clone(), self.persist.author.clone());
-                Arc::new(move || Ok(super::terminal_verification::local_session_repo(&work_dir, &state_dir, &author)))
+                // 열 때마다 폴더 자리를 본다: 만든 읽기를 나중에 불러도 자리가 바뀌었으면 git을 부르지 않는다(확인하는 쪽과 읽는 쪽이 같은 규칙, #1883)
+                let (work_dir, state_dir, author, expected) = (work_dir.clone(), self.persist.state_dir.clone(), self.persist.author.clone(), self.local_work_real.clone());
+                Arc::new(move || {
+                    local_folder_at(&work_dir, expected.as_deref())?;
+                    Ok(super::terminal_verification::local_session_repo(&work_dir, &state_dir, &author))
+                })
             }
             None => super::terminal_verification::session_repo_opener(&self.persist.state_dir, self.persist.author.clone()),
         }

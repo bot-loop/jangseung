@@ -2,7 +2,7 @@
 //! `requirement-issues.ts`의 `loadStore`(발행 기록 `docs/requirements.issues.json`을 읽는다)다.
 //!
 //! **실제 GitHub 동기화는 옮기지 않았다**(결정 Q1, 2026-12-10): HTTPS 클라이언트·저장소 호스트 API·요구사항 평가는 이 엔진에 없다. 이 모듈은 체크포인트를 남긴 뒤 부수 효과 자리에서
-//! **작업 복사본의 발행 기록 파일을 보고**, 동기화할 기록이 있는데도 이 엔진이 하지 않는 경우를 조용히 넘기지 않고 알린다.
+//! **작업 트리(작업 복사본, 내 폴더 방식은 사용자 폴더)의 발행 기록 파일을 보고**, 동기화할 기록이 있는데도 이 엔진이 하지 않는 경우를 조용히 넘기지 않고 알린다.
 //!
 //! 판정([`probe`]): 파일이 없거나 `byId`가 비면 아무것도 하지 않는다(Node도 그렇다). `byId`에 항목이 있으면 알린다. **읽지 못하면 "있음"으로 본다**(모르는 것을 "없음"으로 접지 않는다):
 //! 모양이 틀림·링크·일반 파일이 아님·상한(1MiB) 초과·읽기 오류. 링크는 따라가지 않는다(`docs` 폴더도 파일도 `O_NOFOLLOW`·`symlink_metadata`로 본다). 크기는 읽기 전에 열린 파일에서 본다.
@@ -109,7 +109,11 @@ pub fn notify_if_published(boot: &Arc<LiveBoot>, shared: &Shared, id: &str) {
         if !boot.claim_issue_sync_notice() {
             return; // 이미 알렸다: 다시 읽지도 않는다
         }
-        let records = probe(Path::new(boot.state_dir()));
+        // 발행 기록은 프로젝트 파일이라 작업 트리에서 읽는다(내 폴더 방식은 사용자 폴더). 그 자리가 만들 때의 폴더가 아니면 읽지 않고 모름(=알림)이다(#1883)
+        let records = match boot.local_folder_unchanged() {
+            Ok(()) => probe(Path::new(boot.work_tree())),
+            Err(reason) => Records::Unknown(reason),
+        };
         if !records.should_notify() {
             boot.release_issue_sync_notice();
             return;

@@ -564,9 +564,9 @@ async fn 열기가_받지_못하면_거절이고_알림은_소비하지_않는�
     assert!(outcome.blocked.as_deref().is_some_and(|text| text.contains("스튜디오 밖에서 바꾼 파일") && text.contains("HEAD가 다릅니다")), "{outcome:?}");
     assert_eq!(guard(&host.notes).clone(), ["남아야 하는 알림"], "거절된 요청은 알림을 가져가지 않는다");
     assert!(!host.state().busy(), "점유가 풀렸다");
-    // 실험 경로는 Err(막는 답)
+    // 실험 경로는 Err(막는 답). 내 폴더 방식은 ADR-360부터 열리므로 다른 실험 경로(codex)로 본다
     let (host, effects, usage) = rig();
-    guard(&host.facts).workspace_local = true;
+    guard(&host.facts).backend = "codex".to_owned();
     assert!(submit(&host, &effects, &usage, Some("고쳐 주세요")).await.is_err());
     assert!(host.runs().current().is_none() && !host.state().busy());
 }

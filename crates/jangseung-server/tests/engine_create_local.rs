@@ -493,19 +493,20 @@ async fn 종료_신호에는_compose_down만_부르고_사용자_폴더는_그�
     assert!(stored_path.is_file());
 }
 
-// ───────────────────────── 옮기지 않은 뒤 라우트는 아무것도 바꾸기 전에 501(켜기는 `engine_boot_local.rs`) ─────────────────────────
+// ───────────────────────── 옮기지 않은 뒤 라우트는 아무것도 바꾸기 전에 501(켜기는 `engine_boot_local.rs`, 터미널 열기의 성공 길은 `engine_terminal_local_open.rs`) ─────────────────────────
 
 #[tokio::test]
-async fn 내_폴더_세션의_터미널_열기_이어서_작업은_아무것도_바꾸지_않고_501이다() {
+async fn 내_폴더_세션의_터미널_열기는_내_폴더라서_거절하지_않고_이어서_작업은_아무것도_바꾸지_않고_501이다() {
     let _serial = SERIAL.lock().await;
     let world = World::new();
     let engine = start(&world, &[]).await;
     let id = session_id(&json(&create(&engine, LOCAL).await));
     let before = (world.user_tree(), tree_of(&world.sessions), world.docker_calls());
 
-    // 켜기와 켠 뒤 폴더 변경 알림은 옮겼다(ADR-355, `engine_boot_local.rs`). 터미널 열기는 작업 트리를 세션 폴더로 보는 자리가 남아 아직 닫는다
+    // 터미널 열기는 연다(ADR-360). 이 세계에는 훅을 돌릴 node가 없어 준비에서 501이다: 내 폴더라서 거절하지 않고, 아무것도 바꾸지 않는다
     let open = send(&engine, "POST", &format!("/api/sessions/{id}/terminal"), Some(r#"{"action":"open","cols":80,"rows":24}"#)).await;
     assert_eq!(open.status(), 501, "{}", text(&open));
+    assert!(!text(&open).contains("내 폴더"), "{}", text(&open));
     // 멈춘 뒤 이어서 작업하기
     assert_eq!(send(&engine, "DELETE", &format!("/api/sessions/{id}"), None).await.status(), 200);
     let after_stop = (world.user_tree(), world.docker_calls());
