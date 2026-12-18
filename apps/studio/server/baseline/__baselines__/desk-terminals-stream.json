@@ -333,10 +333,6 @@
         "workspace": "copy"
       },
       "sourceDirtyFiles": 0,
-      "terminalConversation": {
-        "cli": "claude",
-        "id": "conversation-1"
-      },
       "version": 1
     }
   },
