@@ -221,6 +221,10 @@ fn boolean(input: Option<&JsValue>) -> Outcome {
 
 // ───────────────────────── 스키마 ─────────────────────────
 
+/// `ready.timeoutSeconds`의 최댓값(초). TS 스키마(`packages/spec/src/schema.ts`의 `READY_TIMEOUT_MAX_SECONDS`)와 같은 값이다.
+/// 최댓값이 없으면 준비되지 않는 서비스를 매초 확인하며 사실상 끝나지 않는다(#1545). 실행 시점에도 같은 값으로 자른다(`jangseung-io`의 `readiness_io`)
+pub const READY_TIMEOUT_MAX_SECONDS: f64 = 600.0;
+
 pub fn http_probe(input: Option<&JsValue>) -> Outcome {
     let Ok(mut obj) = object_start(input) else { return Outcome::failed(input.cloned(), invalid_type(input, "object")) };
     obj.set("path", ready_path(obj.field("path")));
@@ -229,7 +233,7 @@ pub fn http_probe(input: Option<&JsValue>) -> Outcome {
         defaulted(obj.field("expectStatus"), || JsValue::Num(200.0), |value| validate_number(value, &[NumberCheck::Int, NumberCheck::Min(100.0, true), NumberCheck::Max(599.0, true)])),
     );
     if let Some(timeout) = obj.field("timeoutSeconds") {
-        obj.set("timeoutSeconds", validate_number(Some(timeout), &[NumberCheck::Int, NumberCheck::Positive]));
+        obj.set("timeoutSeconds", validate_number(Some(timeout), &[NumberCheck::Int, NumberCheck::Positive, NumberCheck::Max(READY_TIMEOUT_MAX_SECONDS, true)]));
     }
     obj.finish()
 }
@@ -643,6 +647,18 @@ mod tests {
     }
 
     const BASE: &str = r#"{"version":1,"name":"orders","services":{"web":{"source":"managed","template":"nextjs","path":"web","port":3000,"preview":"browser"}}}"#;
+
+    #[test]
+    fn 준비_제한_시간은_600초까지만_받는다() {
+        let with = |value: &str| BASE.replace(r#""preview":"browser""#, &format!(r#""preview":"browser","ready":{{"path":"/","timeoutSeconds":{value}}}"#));
+        let path = |segs: &[&str]| segs.iter().map(|seg| Seg::Key((*seg).to_owned())).collect::<Vec<_>>();
+        for ok in ["1", "599", "600"] {
+            assert!(issues(&with(ok)).is_empty(), "{ok}");
+        }
+        for (bad, message) in [("601", "Too big: expected number to be <=600"), ("1000000", "Too big: expected number to be <=600")] {
+            assert_eq!(issues(&with(bad)), vec![(path(&["services", "web", "ready", "timeoutSeconds"]), message.to_owned())], "{bad}");
+        }
+    }
 
     #[test]
     fn 지운_design_항목은_까닭과_함께_거절한다() {

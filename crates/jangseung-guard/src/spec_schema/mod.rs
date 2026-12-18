@@ -12,6 +12,7 @@
 //! - 모르는 키는 오류 없이 버린다(`strict` 없음).
 
 mod project;
+pub use project::READY_TIMEOUT_MAX_SECONDS;
 mod workflow;
 
 use crate::js;

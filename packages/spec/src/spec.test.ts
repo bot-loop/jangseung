@@ -592,6 +592,38 @@ services:
   });
 });
 
+describe('ready.timeoutSeconds 최댓값(#1545)', () => {
+  const withTimeout = (value: string) => ORDERS_SPEC.replace('timeoutSeconds: 600', `timeoutSeconds: ${value}`);
+
+  /** 같은 입력을 선언 읽기(parseSpec)와 프로젝트 읽기(loadProject)가 같게 읽는다: 600은 받고, 그 위·0 이하·소수는 같은 글로 거절한다.
+   *  둘 다 Rust 스키마로 검증한다(zod 정의는 타입용, #1347) */
+  it('600초까지만 받고 선언 읽기와 프로젝트 읽기가 같은 입력을 같게 읽는다', async () => {
+    for (const value of ['600', '1', '599']) {
+      expect(parseSpec(withTimeout(value)).services.api).toMatchObject({ ready: { timeoutSeconds: Number(value) } });
+    }
+    for (const value of ['601', '1000000', '0', '-1', '1.5']) {
+      const dir = await mkdtemp(path.join(tmpdir(), 'spec-test-'));
+      await writeFile(path.join(dir, 'studio.yaml'), withTimeout(value));
+      await writeFile(path.join(dir, 'compose.yaml'), 'services:\n  web: { build: ./web }\n  api: { build: ./api }\n');
+      const ts = captureError(() => parseSpec(withTimeout(value)));
+      const rust = await loadProject(dir).then(
+        () => expect.unreachable(`${value}: Rust가 받았다`),
+        (e: unknown) => e as SpecError,
+      );
+      expect(ts.issues.some((issue) => issue.startsWith('services.api.ready.timeoutSeconds')), `${value}: ${ts.issues.join(' | ')}`).toBe(true);
+      expect(rust.issues, value).toEqual(ts.issues);
+    }
+    const ok = await mkdtemp(path.join(tmpdir(), 'spec-test-'));
+    await writeFile(path.join(ok, 'studio.yaml'), withTimeout('600'));
+    await writeFile(path.join(ok, 'compose.yaml'), 'services:\n  web: { build: ./web }\n  api: { build: ./api }\n');
+    await expect(loadProject(ok)).resolves.toBeDefined();
+  });
+
+  it('최댓값을 넘으면 어떤 글로 거절하는지 알려 준다', () => {
+    expect(captureError(() => parseSpec(withTimeout('601'))).issues).toContain('services.api.ready.timeoutSeconds: Too big: expected number to be <=600');
+  });
+});
+
 describe('loadProject', () => {
   it('크기 확인 뒤 읽는 사이에 커진 파일도 상한 + 1바이트까지만 읽고 거절한다', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'spec-test-'));

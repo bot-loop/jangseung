@@ -36,6 +36,8 @@ s=$(pick sleep)
 [ -n "$s" ] && sleep "$s"
 pick out
 pick err >&2
+a=$(pick after)
+[ -n "$a" ] && sleep "$a"
 code=$(pick code)
 exit ${{code:-0}}
 "#,
@@ -66,6 +68,18 @@ exit ${{code:-0}}
     pub fn fail(&self, key: &str, code: i32, err: &str) -> &Self {
         fs::write(self.dir.path().join(format!("{key}.code")), code.to_string()).unwrap();
         fs::write(self.dir.path().join(format!("{key}.err")), err).unwrap();
+        self
+    }
+
+    /// `<키>`(또는 `<키>.<호출 번호>`) 호출이 출력하기 전에 `seconds`초 멈춘다(얼어붙은 데몬·컨테이너를 흉내 낸다)
+    pub fn sleeps(&self, key: &str, seconds: &str) -> &Self {
+        fs::write(self.dir.path().join(format!("{key}.sleep")), seconds).unwrap();
+        self
+    }
+
+    /// `<키>` 호출이 **출력한 뒤** `seconds`초 멈춘다(결과 일부를 내고 얼어붙은 데몬을 흉내 낸다)
+    pub fn sleeps_after(&self, key: &str, seconds: &str) -> &Self {
+        fs::write(self.dir.path().join(format!("{key}.after")), seconds).unwrap();
         self
     }
 

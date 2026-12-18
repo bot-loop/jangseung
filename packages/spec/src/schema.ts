@@ -34,12 +34,18 @@ const READY_PATH = SERVICE_PATH.refine((value) => !/[\\\u0000-\u001f\u007f]/.tes
 export const SYSTEM_PACKAGE_NAME = /^[a-z0-9][a-z0-9.+-]{0,63}$/;
 const MAX_SYSTEM_PACKAGES = 20;
 
+/**
+ * `ready.timeoutSeconds`의 최댓값(초). 최댓값이 없으면 준비되지 않는 서비스를 매초 확인하며 사실상 끝나지 않는다(#1545).
+ * 검증은 Rust 스키마(`crates/jangseung-guard/src/spec_schema/project.rs`의 `READY_TIMEOUT_MAX_SECONDS`)가 한다(아래 `useRust`). 여기 `.max()`는 타입·문서용으로 같은 값을 적는다. 실행 시점에도 같은 값으로 자른다(`readyTimeoutMs`)
+ */
+export const READY_TIMEOUT_MAX_SECONDS = 600;
+
 /** 서비스가 요청을 받을 준비가 됐는지 HTTP로 확인하는 방법 */
 export const HttpProbeSchema = z.object({
   path: READY_PATH,
   expectStatus: z.number().int().min(100).max(599).default(200),
   /** 첫 기동은 의존성 다운로드 때문에 오래 걸릴 수 있다 (Gradle 등) */
-  timeoutSeconds: z.number().int().positive().optional(),
+  timeoutSeconds: z.number().int().positive().max(READY_TIMEOUT_MAX_SECONDS).optional(),
 });
 
 export const PreviewKindSchema = z.enum(['browser', 'openapi', 'logs']);

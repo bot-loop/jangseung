@@ -27,9 +27,10 @@ use jangseung_guard::up_loop::{self as judge, Mask, GIT_MASK_ATTEMPTS};
 use jangseung_guard::{compose_deps, compose_helpers};
 use serde_json::Value;
 
-use crate::container_verify::{start_verified, verify_containers, Cancel, StartInput, VerifiedContainer, VerifyFailure, VerifyInput, VerifyOutcome};
+use crate::container_verify::{start_verified, verify_containers_with, Cancel, FailureKind, StartInput, VerifiedContainer, VerifyFailure, VerifyInput, VerifyOutcome};
 use crate::git_mask_fs::{detect_git_entries, prepare_state_masks, real_path};
-use crate::process::{run_command, run_command_with_limit};
+use crate::docker_call::{call_limit, run_bounded_capped, run_docker_bounded};
+use crate::process::run_command;
 use crate::stream_exec::ExecOutput;
 
 /// `compose config`를 읽을 대상. `up`을 부르는 쪽과 같은 파일·프로젝트 이름·프로젝트 폴더·환경이다(프로필만 모두 켠다)
@@ -77,8 +78,9 @@ pub enum LoadProblem {
     Mask(MaskError),
 }
 
-async fn read_compose_config(compose: &ComposeRef) -> Result<Value, LoadProblem> {
-    let result = run_command(&compose.docker_bin, &compose.config_args(), None, compose.env.as_deref(), None, std::future::pending::<()>()).await;
+async fn read_compose_config(compose: &ComposeRef, cancel: Option<&Cancel>) -> Result<Value, LoadProblem> {
+    // 데몬이 응답하지 않아도 끝나게 상한을 건다. 시간이 다 되면 읽지 못한 것(`ConfigFailed`)이라 보호 없이 띄우지 않는다(#1545)
+    let result = run_docker_bounded(&compose.docker_bin, &compose.config_args(), compose.env.as_deref(), cancel).await;
     if result.exit_code != 0 {
         return Err(LoadProblem::ConfigFailed(result.stderr));
     }
@@ -87,7 +89,12 @@ async fn read_compose_config(compose: &ComposeRef) -> Result<Value, LoadProblem>
 
 /// `compose config`를 읽어 서비스별 마스크 마운트를 계산한다(옛 TS `loadGitMask`). 읽지 못하면 막을 자리를 알 수 없으므로 보호 없이 띄우지 않는다
 pub async fn load_git_mask(compose: &ComposeRef, assets: &[AssetCopy], cwd: &str) -> Result<Mask, LoadProblem> {
-    let config = read_compose_config(compose).await?;
+    load_git_mask_with(compose, assets, cwd, None).await
+}
+
+/// `load_git_mask`에 취소를 거는 판. 취소되면 `compose config`를 멈추고 읽지 못한 것(`ConfigFailed`)으로 돌려준다(부르는 쪽이 취소를 따로 본다)
+pub async fn load_git_mask_with(compose: &ComposeRef, assets: &[AssetCopy], cwd: &str, cancel: Option<&Cancel>) -> Result<Mask, LoadProblem> {
+    let config = read_compose_config(compose, cancel).await?;
     refuse_platform_service_names(&config).map_err(LoadProblem::Mask)?;
     compute_git_mask(&compose.project_root, &config, assets, cwd).await.map_err(LoadProblem::Mask)
 }
@@ -282,6 +289,11 @@ pub(crate) async fn docker(compose: &ComposeRef, args: &[String], cancel: Option
     }
 }
 
+/// `docker`와 같되 시간 상한(`docker_call::call_limit`)을 건다. 데몬이 바로 답하는 읽기 호출(`ps`·`port`·`exec`·`logs`)용이다. 상한이 지나면 종료 코드 124(실패)다(#1545)
+pub(crate) async fn docker_bounded(compose: &ComposeRef, args: &[String], cancel: Option<&Cancel>) -> ExecOutput {
+    run_docker_bounded(&compose.docker_bin, args, compose.env.as_deref(), cancel).await
+}
+
 /// `docker compose --project-name … --project-directory … --file <compose> --file <override> <rest…>`(옛 TS `#composeArgs`)
 pub(crate) fn compose_command(compose: &ComposeRef, override_path: &str, rest: &[String]) -> Vec<String> {
     let mut args: Vec<String> = vec!["compose".to_owned(), "--project-name".to_owned(), compose.project_name.clone().unwrap_or_default()];
@@ -302,8 +314,8 @@ fn strings(parts: &[&str]) -> Vec<String> {
 
 /// compose 파일의 마운트를 다시 읽어 마스크가 달라졌으면 override를 새로 쓴다. 읽지 못하면 보호 없이 띄우지 않고 멈춘다.
 /// 쓰지 못하면 `mask`를 올리지 않는다(`mask`는 파일에 쓰인 값이다)
-async fn refresh(input: &UpInput, mask: &mut Mask) -> Result<(), UpOutcome> {
-    let next = load_git_mask(&input.compose, &input.assets, &input.cwd).await.map_err(UpOutcome::Load)?;
+async fn refresh(input: &UpInput, mask: &mut Mask, cancel: &Cancel) -> Result<(), UpOutcome> {
+    let next = load_git_mask_with(&input.compose, &input.assets, &input.cwd, Some(cancel)).await.map_err(UpOutcome::Load)?;
     if judge::masks_equal(&next, mask) {
         return Ok(());
     }
@@ -312,7 +324,7 @@ async fn refresh(input: &UpInput, mask: &mut Mask) -> Result<(), UpOutcome> {
     Ok(())
 }
 
-async fn verify(input: &UpInput, mask: &Mask, phase: Phase) -> Result<Vec<VerifiedContainer>, UpOutcome> {
+async fn verify(input: &UpInput, mask: &Mask, phase: Phase, cancel: &Cancel) -> Result<Vec<VerifiedContainer>, UpOutcome> {
     let verify_input = VerifyInput {
         docker_bin: input.compose.docker_bin.clone(),
         env: input.compose.env.clone(),
@@ -329,15 +341,16 @@ async fn verify(input: &UpInput, mask: &Mask, phase: Phase) -> Result<Vec<Verifi
         git_mask: mask.clone(),
         assets: input.assets.clone(),
     };
-    match verify_containers(&verify_input).await {
+    match verify_containers_with(&verify_input, Some(cancel)).await {
         VerifyOutcome::Verified(containers) => Ok(containers),
         VerifyOutcome::Failed(failure) => Err(UpOutcome::Verify { failure, phase }),
     }
 }
 
 /// 서비스 사이의 의존 관계를 읽는다(옛 TS `loadDependsOn`). 출력 상한은 64MB다
-async fn load_depends_on(compose: &ComposeRef) -> Result<JsValue, DepsProblem> {
-    let result = run_command_with_limit(&compose.docker_bin, &compose.config_args(), None, compose.env.as_deref(), None, std::future::pending::<()>(), 64 * 1024 * 1024).await;
+async fn load_depends_on(compose: &ComposeRef, cancel: &Cancel) -> Result<JsValue, DepsProblem> {
+    // 상한 시간·취소를 함께 건다(#1545). 출력 상한 64MB는 읽는 중에 본다
+    let result = run_bounded_capped(&compose.docker_bin, &compose.config_args(), compose.env.as_deref(), Some(cancel), call_limit(), 64 * 1024 * 1024).await;
     if result.exit_code != 0 {
         return Err(DepsProblem::Failed(result.stderr));
     }
@@ -353,14 +366,64 @@ pub async fn up_with_git_mask(input: &UpInput, cancel: &Cancel) -> UpResult {
     UpResult { mask, outcome }
 }
 
+/// 취소됐고 실패가 "docker 읽기 호출을 마치지 못해서"(취소로 멈춘 자식의 결과)이면 그 실패 대신 취소로 돌려준다.
+/// 읽기를 끝까지 한 뒤의 판단(정책 위반·마스크 빠짐)은 그대로 둔다 — 취소가 위반을 가리지 않는다
+fn cancelled_read(cancel: &Cancel, outcome: UpOutcome) -> UpOutcome {
+    if !cancel.is_cancelled() {
+        return outcome;
+    }
+    match &outcome {
+        UpOutcome::Load(LoadProblem::ConfigFailed(_)) | UpOutcome::Deps(DepsProblem::Failed(_)) => UpOutcome::Aborted,
+        UpOutcome::Verify { failure, .. } if matches!(failure.kind, FailureKind::ListFailed | FailureKind::InspectFailed | FailureKind::VolumeFailed) => UpOutcome::Aborted,
+        _ => outcome,
+    }
+}
+
+/// 확인한 컨테이너를 시작한다. **시작하기 직전에 취소를 본다**(#1545): 만들기·확인이 끝난 뒤에 취소됐으면 확인한 컨테이너도 시작하지 않는다.
+/// 만든 컨테이너는 시작하지 않은 채 남고 부르는 쪽이 정리한다. 시작이 중간에 실패하면 이번에 시작한 컨테이너는 `start_verified`가 멈춘다
+async fn start_services(input: &UpInput, split: &compose_helpers::UpArgs, verified: Vec<VerifiedContainer>, cancel: &Cancel) -> Result<ExecOutput, UpOutcome> {
+    if cancel.is_cancelled() {
+        return Err(UpOutcome::Aborted);
+    }
+    // 포트 바인드 충돌은 여기서 난다(바인드는 시작할 때 일어난다)
+    if split.by_id {
+        let depends_on = if split.services.len() == 1 {
+            None
+        } else {
+            Some(load_depends_on(&input.compose, cancel).await.map_err(UpOutcome::Deps)?)
+        };
+        let start_input = StartInput {
+            docker_bin: input.compose.docker_bin.clone(),
+            env: input.compose.env.clone(),
+            verified,
+            services: split.services.clone(),
+            depends_on,
+            poll_ms: input.poll_ms,
+            wait_ms: input.wait_ms,
+        };
+        let outcome = start_verified(&start_input, cancel).await;
+        if !outcome.missing.is_empty() {
+            return Err(UpOutcome::Missing(outcome.missing));
+        }
+        if outcome.aborted {
+            return Err(UpOutcome::Aborted);
+        }
+        Ok(outcome.result)
+    } else {
+        let mut rest = vec!["start".to_owned()];
+        rest.extend(split.services.iter().cloned());
+        Ok(docker(&input.compose, &compose_args(input, &rest), Some(cancel)).await)
+    }
+}
+
 async fn attempts(input: &UpInput, cancel: &Cancel, mask: &mut Mask) -> UpOutcome {
     let split = compose_helpers::split_up_args(&input.args);
     for _ in 1..=GIT_MASK_ATTEMPTS {
         if cancel.is_cancelled() {
             return UpOutcome::Aborted;
         }
-        if let Err(outcome) = refresh(input, mask).await {
-            return outcome;
+        if let Err(outcome) = refresh(input, mask, cancel).await {
+            return cancelled_read(cancel, outcome);
         }
         // 빌드 실패는 여기서 난다(`--build`는 만들기 단계에만 준다)
         let created = docker(&input.compose, &compose_args(input, &split.create), Some(cancel)).await;
@@ -368,53 +431,25 @@ async fn attempts(input: &UpInput, cancel: &Cancel, mask: &mut Mask) -> UpOutcom
             return UpOutcome::Done(created);
         }
         let before = mask.clone();
-        if let Err(outcome) = refresh(input, mask).await {
-            return outcome;
+        if let Err(outcome) = refresh(input, mask, cancel).await {
+            return cancelled_read(cancel, outcome);
         }
         if !judge::masks_equal(&before, mask) {
             continue;
         }
-        let verified = match verify(input, mask, Phase::Created).await {
+        let verified = match verify(input, mask, Phase::Created, cancel).await {
             Ok(verified) => verified,
-            Err(outcome) => return outcome,
+            Err(outcome) => return cancelled_read(cancel, outcome),
         };
-        // 포트 바인드 충돌은 여기서 난다(바인드는 시작할 때 일어난다)
-        let started = if split.by_id {
-            let depends_on = if split.services.len() == 1 {
-                None
-            } else {
-                match load_depends_on(&input.compose).await {
-                    Ok(depends_on) => Some(depends_on),
-                    Err(problem) => return UpOutcome::Deps(problem),
-                }
-            };
-            let start_input = StartInput {
-                docker_bin: input.compose.docker_bin.clone(),
-                env: input.compose.env.clone(),
-                verified,
-                services: split.services.clone(),
-                depends_on,
-                poll_ms: input.poll_ms,
-                wait_ms: input.wait_ms,
-            };
-            let outcome = start_verified(&start_input, cancel).await;
-            if !outcome.missing.is_empty() {
-                return UpOutcome::Missing(outcome.missing);
-            }
-            if outcome.aborted {
-                return UpOutcome::Aborted;
-            }
-            outcome.result
-        } else {
-            let mut rest = vec!["start".to_owned()];
-            rest.extend(split.services.iter().cloned());
-            docker(&input.compose, &compose_args(input, &rest), Some(cancel)).await
+        let started = match start_services(input, &split, verified, cancel).await {
+            Ok(started) => started,
+            Err(outcome) => return cancelled_read(cancel, outcome),
         };
         if started.exit_code != 0 {
             return UpOutcome::Done(started);
         }
-        if let Err(outcome) = verify(input, mask, Phase::Started).await {
-            return outcome;
+        if let Err(outcome) = verify(input, mask, Phase::Started, cancel).await {
+            return cancelled_read(cancel, outcome);
         }
         return UpOutcome::Done(started);
     }
@@ -663,6 +698,135 @@ pub(crate) mod tests {
         match result.outcome {
             UpOutcome::Load(LoadProblem::Mask(error)) => assert!(error.message.contains("평가 자산 자리"), "{error:?}"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    // ── 취소와 시간 상한(#1545) ──
+
+    async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(4), future).await.expect("4초 안에 끝나야 한다(멈춘 docker 자식을 기다리고 있다)")
+    }
+
+    fn cancel_after(cancel: &std::sync::Arc<Cancel>, millis: u64) {
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+            trigger.cancel();
+        });
+    }
+
+    #[tokio::test]
+    async fn 멈춘_compose_config는_상한_뒤_읽지_못한_것으로_멈춘다() {
+        crate::docker_call::set_limit_for_test(std::time::Duration::from_millis(300));
+        let (fake, project) = prepared();
+        fake.sleeps("config", "3");
+        let result = within(up(&input(&fake, &project, Vec::new(), Vec::new(), &BY_ID))).await;
+        assert!(matches!(result.outcome, UpOutcome::Load(LoadProblem::ConfigFailed(_))), "{:?}", result.outcome);
+        assert!(!fake.verbs().iter().any(|verb| verb == "compose up"), "읽지 못했으면 만들지 않는다");
+    }
+
+    #[tokio::test]
+    async fn compose_config를_읽는_중_취소하면_취소로_끝난다() {
+        let (fake, project) = prepared();
+        fake.sleeps("config", "3");
+        let cancel = std::sync::Arc::new(Cancel::default());
+        cancel_after(&cancel, 200);
+        let result = within(up_with_git_mask(&input(&fake, &project, Vec::new(), Vec::new(), &BY_ID), &cancel)).await;
+        assert_eq!(result.outcome, UpOutcome::Aborted);
+        assert!(!fake.verbs().iter().any(|verb| verb == "compose up"));
+    }
+
+    #[tokio::test]
+    async fn 멈춘_확인용_ps는_상한_뒤_확인하지_못한_것으로_멈추고_시작하지_않는다() {
+        crate::docker_call::set_limit_for_test(std::time::Duration::from_millis(300));
+        let (fake, project) = prepared();
+        fake.sleeps("ps", "3");
+        let result = within(up(&input(&fake, &project, Vec::new(), Vec::new(), &BY_ID))).await;
+        match &result.outcome {
+            UpOutcome::Verify { failure, .. } => assert_eq!(failure.kind.as_str(), "list-failed"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!fake.verbs().iter().any(|verb| verb == "start"));
+    }
+
+    #[tokio::test]
+    async fn 확인하는_중_취소하면_확인한_컨테이너도_시작하지_않는다() {
+        let (fake, project) = prepared();
+        // 확인의 inspect가 느리다. 그 사이에 취소한다
+        fake.sleeps("inspect.1", "1");
+        let cancel = std::sync::Arc::new(Cancel::default());
+        cancel_after(&cancel, 200);
+        let started = std::time::Instant::now();
+        let result = within(up_with_git_mask(&input(&fake, &project, Vec::new(), Vec::new(), &BY_ID), &cancel)).await;
+        assert_eq!(result.outcome, UpOutcome::Aborted);
+        assert!(started.elapsed() < std::time::Duration::from_millis(800), "취소가 멈춘 inspect를 끊어야 한다: {:?}", started.elapsed());
+        assert!(!fake.verbs().iter().any(|verb| verb == "start"), "{:?}", fake.verbs());
+    }
+
+    #[tokio::test]
+    async fn 확인용_목록을_읽는_중_취소하면_멈춘_목록을_기다리지_않는다() {
+        let (fake, project) = prepared();
+        // 확인의 첫 단계(컨테이너 목록 ps)가 멈췄다. 취소가 그 자식을 끊어야 한다(상한 30초를 기다리지 않는다)
+        fake.sleeps("ps.1", "3");
+        let cancel = std::sync::Arc::new(Cancel::default());
+        cancel_after(&cancel, 200);
+        let started = std::time::Instant::now();
+        let result = within(up_with_git_mask(&input(&fake, &project, Vec::new(), Vec::new(), &BY_ID), &cancel)).await;
+        assert_eq!(result.outcome, UpOutcome::Aborted);
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500), "취소가 멈춘 ps를 끊어야 한다: {:?}", started.elapsed());
+        assert!(!fake.verbs().iter().any(|verb| verb == "start"), "{:?}", fake.verbs());
+    }
+
+    #[tokio::test]
+    async fn 의존_순서를_읽는_중_취소하면_취소로_끝나고_아무것도_시작하지_않는다() {
+        let (fake, project) = prepared();
+        fake.set("config", &json!({ "services": { "api": { "volumes": [{ "type": "bind", "source": project.root, "target": "/app" }] },
+            "worker": { "volumes": [{ "type": "bind", "source": project.root, "target": "/app" }] } } }).to_string());
+        fake.set("ps", "c1\nc2\n");
+        let mut second = container(&project, ok_mounts(&project, "/app"));
+        second["Id"] = json!("c2");
+        second["Config"]["Labels"]["com.docker.compose.service"] = json!("worker");
+        fake.set("inspect", &json!([container(&project, ok_mounts(&project, "/app")), second]).to_string());
+        fake.sleeps("config.3", "3");
+        let cancel = std::sync::Arc::new(Cancel::default());
+        cancel_after(&cancel, 300);
+        let started = std::time::Instant::now();
+        let result = within(up_with_git_mask(&input(&fake, &project, Vec::new(), Vec::new(), &["up", "--detach", "--no-deps", "api", "worker"]), &cancel)).await;
+        assert_eq!(result.outcome, UpOutcome::Aborted);
+        assert!(started.elapsed() < std::time::Duration::from_millis(2500), "{:?}", started.elapsed());
+        assert!(!fake.verbs().iter().any(|verb| verb == "start"));
+    }
+
+    #[tokio::test]
+    async fn 멈춘_의존_순서_읽기도_상한_뒤_멈추고_아무것도_시작하지_않는다() {
+        crate::docker_call::set_limit_for_test(std::time::Duration::from_millis(300));
+        let (fake, project) = prepared();
+        fake.set("config", &json!({ "services": { "api": { "volumes": [{ "type": "bind", "source": project.root, "target": "/app" }] },
+            "worker": { "volumes": [{ "type": "bind", "source": project.root, "target": "/app" }] } } }).to_string());
+        fake.set("ps", "c1\nc2\n");
+        let mut second = container(&project, ok_mounts(&project, "/app"));
+        second["Id"] = json!("c2");
+        second["Config"]["Labels"]["com.docker.compose.service"] = json!("worker");
+        fake.set("inspect", &json!([container(&project, ok_mounts(&project, "/app")), second]).to_string());
+        fake.sleeps("config.3", "3");
+        let result = within(up(&input(&fake, &project, Vec::new(), Vec::new(), &["up", "--detach", "--no-deps", "api", "worker"]))).await;
+        assert!(matches!(result.outcome, UpOutcome::Deps(DepsProblem::Failed(_))), "{:?}", result.outcome);
+        assert!(!fake.verbs().iter().any(|verb| verb == "start"));
+    }
+
+    #[tokio::test]
+    async fn 시작하기_직전에_취소돼_있으면_두_시작_방식_모두_아무것도_시작하지_않는다() {
+        // 만들기·확인이 끝난 뒤의 취소(#1545). id로 시작하는 쪽(`start_verified`)과 compose로 시작하는 쪽(`compose start`)이 같은 자리에서 본다
+        let cancel = Cancel::default();
+        cancel.cancel();
+        for args in [&BY_ID[..], &["up", "--detach", "--remove-orphans"][..]] {
+            let (fake, project) = prepared();
+            let up_input = input(&fake, &project, Vec::new(), Vec::new(), args);
+            let split = compose_helpers::split_up_args(&up_input.args);
+            let verified = vec![VerifiedContainer { id: "c1".into(), service: Some("api".into()) }];
+            let result = start_services(&up_input, &split, verified, &cancel).await;
+            assert_eq!(result, Err(UpOutcome::Aborted), "{args:?}");
+            assert!(fake.calls().is_empty(), "{args:?}: {:?}", fake.calls());
         }
     }
 

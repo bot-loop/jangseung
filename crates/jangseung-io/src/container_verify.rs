@@ -28,6 +28,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::git_mask_fs::{detect_git_entries, real_path};
+use crate::docker_call::{call_limit, run_bounded, run_docker_bounded};
 use crate::process::run_command;
 use crate::stream_exec::ExecOutput;
 
@@ -66,6 +67,12 @@ async fn docker(bin: &str, env: Option<&[(String, String)]>, args: &[String], ca
         Some(cancel) => run_command(bin, args, None, env, None, cancel.cancelled()).await,
         None => run_command(bin, args, None, env, None, std::future::pending::<()>()).await,
     }
+}
+
+/// `docker`와 같되 시간 상한(`docker_call::call_limit`)을 건다. 읽기 호출(`ps`·`inspect`·`volume inspect`)과 위반 컨테이너 지우기용이다.
+/// 지우기에는 취소를 넘기지 않는다: 위반이 드러난 컨테이너를 취소 때문에 남기지 않는다. 상한이 지나면 종료 코드 124(실패)다(#1545)
+async fn docker_bounded(bin: &str, env: Option<&[(String, String)]>, args: &[String], cancel: Option<&Cancel>) -> ExecOutput {
+    run_docker_bounded(bin, args, env, cancel).await
 }
 
 fn args(parts: &[&str], rest: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -252,8 +259,13 @@ fn failed(kind: FailureKind, stderr: Option<String>, detail: Option<String>) -> 
 }
 
 pub async fn verify_containers(input: &VerifyInput) -> VerifyOutcome {
+    verify_containers_with(input, None).await
+}
+
+/// `verify_containers`에 취소를 거는 판. 취소되면 읽기 호출이 멈춰 확인하지 못한 것(`*Failed`)으로 끝난다(통과가 아니다). 부르는 쪽이 취소를 따로 본다
+pub async fn verify_containers_with(input: &VerifyInput, cancel: Option<&Cancel>) -> VerifyOutcome {
     let env = input.env.as_deref();
-    let listed = docker(&input.docker_bin, env, &input.list_args, None).await;
+    let listed = docker_bounded(&input.docker_bin, env, &input.list_args, cancel).await;
     // 목록을 읽지 못한 것을 "컨테이너 없음"으로 보면 확인을 건너뛴 채 시작하게 된다
     if listed.exit_code != 0 {
         return failed(FailureKind::ListFailed, Some(listed.stderr), None);
@@ -263,7 +275,7 @@ pub async fn verify_containers(input: &VerifyInput) -> VerifyOutcome {
     if ids.is_empty() {
         return failed(FailureKind::NoContainers, None, None);
     }
-    let inspected = docker(&input.docker_bin, env, &args(&["inspect"], ids.iter().cloned()), None).await;
+    let inspected = docker_bounded(&input.docker_bin, env, &args(&["inspect"], ids.iter().cloned()), cancel).await;
     if inspected.exit_code != 0 {
         return failed(FailureKind::InspectFailed, Some(inspected.stderr), None);
     }
@@ -276,7 +288,7 @@ pub async fn verify_containers(input: &VerifyInput) -> VerifyOutcome {
     let names = judge::volume_names(&containers);
     let mut volumes: HashMap<String, Value> = HashMap::new();
     if !names.is_empty() {
-        let output = docker(&input.docker_bin, env, &args(&["volume", "inspect"], names.iter().cloned()), None).await;
+        let output = docker_bounded(&input.docker_bin, env, &args(&["volume", "inspect"], names.iter().cloned()), cancel).await;
         // 볼륨 정보를 읽지 못하면 호스트 폴더에 묶인 이름 있는 볼륨을 알아볼 수 없어, 그 마운트의 보호가 빠져도 지나치게 된다
         if output.exit_code != 0 {
             return failed(FailureKind::VolumeFailed, Some(output.stderr), None);
@@ -336,7 +348,7 @@ pub async fn verify_containers(input: &VerifyInput) -> VerifyOutcome {
         return VerifyOutcome::Verified(verified);
     }
     // 지워 두면 다음 up이 새로 만들고 다시 확인한다. 남겨 두면 만들어진 채로 있어 다른 경로로 시작될 여지가 생긴다
-    let removed = docker(&input.docker_bin, env, &args(&["rm", "--force"], remove), None).await;
+    let removed = docker_bounded(&input.docker_bin, env, &args(&["rm", "--force"], remove), None).await;
     let kind = if violations.is_empty() { FailureKind::Mask } else { FailureKind::Policy };
     let detail = if kind == FailureKind::Policy { violations.into_iter().chain(failures).collect::<Vec<_>>().join("\n") } else { failures.join("\n") };
     VerifyOutcome::Failed(VerifyFailure { kind, stderr: None, detail: Some(detail), removal_failed: removed.exit_code != 0 })
@@ -399,7 +411,12 @@ pub async fn start_verified(input: &StartInput, cancel: &Cancel) -> StartOutcome
     if !missing.is_empty() {
         return StartOutcome { missing, aborted: false, result: ok_result() };
     }
+    let cancelled = |result: ExecOutput| StartOutcome { missing: Vec::new(), aborted: true, result };
+    // 만들기·확인 뒤에 취소됐으면 확인한 컨테이너도 시작하지 않는다(#1545). 묶음마다 시작하기 직전에 본다
     if input.services.len() == 1 {
+        if cancel.is_cancelled() {
+            return cancelled(ok_result());
+        }
         return outcome(docker(&input.docker_bin, env, &args(&["start"], ids_of(&input.services)), Some(cancel)).await);
     }
     let Some(depends_on) = &input.depends_on else {
@@ -408,22 +425,45 @@ pub async fn start_verified(input: &StartInput, cancel: &Cancel) -> StartOutcome
 
     let waves = compose_deps::start_waves(&input.services, depends_on);
     let mut last = ok_result();
+    // 이번 시도에서 시작하려 한 컨테이너(시작이 중간에 실패해도 일부는 떠 있을 수 있다). 실패하면 앞 묶음만 시작된 채 남지 않게 멈춘다
+    let mut attempted: Vec<String> = Vec::new();
     for (index, wave) in waves.iter().enumerate() {
-        last = docker(&input.docker_bin, env, &args(&["start"], ids_of(wave)), Some(cancel)).await;
+        if cancel.is_cancelled() {
+            return rolled_back(input, &attempted, cancelled(last)).await;
+        }
+        let wave_ids = ids_of(wave);
+        attempted.extend(wave_ids.iter().cloned());
+        last = docker(&input.docker_bin, env, &args(&["start"], wave_ids), Some(cancel)).await;
         if last.exit_code != 0 {
-            return outcome(last);
+            return rolled_back(input, &attempted, outcome(last)).await;
         }
         let later: Vec<String> = waves[index + 1..].iter().flatten().cloned().collect();
         for service in wave {
             let Some(condition) = compose_deps::awaited_condition(service, &later, depends_on) else { continue };
             match wait_for_dependency(input, &ids_of(std::slice::from_ref(service)), service, condition, cancel).await {
                 Ok(None) => {}
-                Ok(Some(problem)) => return outcome(ExecOutput { exit_code: 1, stdout: String::new(), stderr: problem }),
-                Err(Aborted) => return StartOutcome { missing: Vec::new(), aborted: true, result: last },
+                Ok(Some(problem)) => return rolled_back(input, &attempted, outcome(ExecOutput { exit_code: 1, stdout: String::new(), stderr: problem })).await,
+                Err(Aborted) => return rolled_back(input, &attempted, cancelled(last)).await,
             }
         }
     }
     outcome(last)
+}
+
+/// 시작이 중간에 실패하거나 취소됐으면 이번에 시작하려 한 컨테이너를 멈춘다. 멈추기에는 취소를 넘기지 않는다(취소 때문에 시작된 채 남기지 않는다).
+/// 멈추지 못했으면 그 사실을 실패 글에 덧붙인다(실패의 원래 까닭은 그대로 앞에 둔다)
+async fn rolled_back(input: &StartInput, attempted: &[String], mut outcome: StartOutcome) -> StartOutcome {
+    if attempted.is_empty() {
+        return outcome;
+    }
+    let stopped = run_bounded(&input.docker_bin, &args(&["stop"], attempted.iter().cloned()), input.env.as_deref(), None, call_limit() * 4).await;
+    if stopped.exit_code != 0 {
+        if !outcome.result.stderr.is_empty() && !outcome.result.stderr.ends_with('\n') {
+            outcome.result.stderr.push('\n');
+        }
+        outcome.result.stderr.push_str(&format!("이번에 시작한 컨테이너를 멈추지 못했습니다 ({}) — 아직 돌고 있을 수 있습니다", attempted.join(" ")));
+    }
+    outcome
 }
 
 struct Aborted;
@@ -435,7 +475,10 @@ async fn wait_for_dependency(input: &StartInput, ids: &[String], service: &str, 
         if cancel.is_cancelled() {
             return Err(Aborted);
         }
-        let inspected = docker(&input.docker_bin, input.env.as_deref(), &args(&["inspect", "--format", "{{json .State}}"], ids.iter().cloned()), None).await;
+        let inspected = docker_bounded(&input.docker_bin, input.env.as_deref(), &args(&["inspect", "--format", "{{json .State}}"], ids.iter().cloned()), Some(cancel)).await;
+        if cancel.is_cancelled() {
+            return Err(Aborted);
+        }
         if inspected.exit_code != 0 {
             return Ok(Some(format!("dependency failed to start: {service}의 상태를 읽지 못했습니다")));
         }
@@ -476,7 +519,7 @@ mod tests {
         fn new() -> Fake {
             let dir = tempfile::tempdir().unwrap();
             let script = format!(
-                "#!/bin/sh\nD='{}'\nprintf '%s\\n' \"$*\" >> \"$D/calls\"\nkey=$1\n[ \"$1\" = inspect ] && [ \"$2\" = --format ] && key=state\n[ -f \"$D/$key.out\" ] && cat \"$D/$key.out\"\n[ -f \"$D/$key.err\" ] && cat \"$D/$key.err\" >&2\ncode=0\n[ -f \"$D/$key.code\" ] && code=$(cat \"$D/$key.code\")\nexit $code\n",
+                "#!/bin/sh\nD='{}'\nprintf '%s\\n' \"$*\" >> \"$D/calls\"\nkey=$1\n[ \"$1\" = inspect ] && [ \"$2\" = --format ] && key=state\nn=$(cat \"$D/n.$key\" 2>/dev/null || echo 0)\nn=$((n + 1))\necho \"$n\" > \"$D/n.$key\"\npick() {{ if [ -f \"$D/$key.$n.$1\" ]; then cat \"$D/$key.$n.$1\"; elif [ -f \"$D/$key.$1\" ]; then cat \"$D/$key.$1\"; fi; }}\ns=$(pick sleep)\n[ -n \"$s\" ] && sleep \"$s\"\npick out\npick err >&2\ncode=$(pick code)\nexit ${{code:-0}}\n",
                 dir.path().display()
             );
             let bin = dir.path().join("docker");
@@ -504,6 +547,19 @@ mod tests {
         fn fail(&self, key: &str, code: i32, err: &str) -> &Self {
             fs::write(self.dir.path().join(format!("{key}.code")), code.to_string()).unwrap();
             fs::write(self.dir.path().join(format!("{key}.err")), err).unwrap();
+            self
+        }
+
+        /// `<키>.<호출 번호>`번째 호출만 실패한다
+        fn fail_at(&self, key: &str, call: u32, code: i32, err: &str) -> &Self {
+            fs::write(self.dir.path().join(format!("{key}.{call}.code")), code.to_string()).unwrap();
+            fs::write(self.dir.path().join(format!("{key}.{call}.err")), err).unwrap();
+            self
+        }
+
+        /// 출력하기 전에 `seconds`초 멈춘다(얼어붙은 데몬·컨테이너)
+        fn sleeps(&self, key: &str, seconds: &str) -> &Self {
+            fs::write(self.dir.path().join(format!("{key}.sleep")), seconds).unwrap();
             self
         }
 
@@ -939,7 +995,8 @@ mod tests {
         fake.fail("start", 1, "port is already allocated");
         let outcome = start_verified(&start_input(&fake, &[("c1", "api"), ("c2", "db")], &["api", "db"], Some("{}")), &Cancel::default()).await;
         assert_eq!(outcome.result.exit_code, 1);
-        assert_eq!(fake.calls().len(), 1);
+        // 일부가 떴을 수 있으므로 이번에 시작하려던 컨테이너를 멈춘다(#1545)
+        assert_eq!(fake.calls(), vec!["start c1 c2", "stop c1 c2"]);
     }
 
     #[tokio::test]
@@ -974,6 +1031,110 @@ mod tests {
         let outcome = tokio::time::timeout(Duration::from_secs(60), start_verified(&input, &cancel)).await.expect("취소하면 끝나야 한다");
         assert!(outcome.aborted, "{outcome:?}");
         assert!(!fake.calls().iter().any(|call| call == "start c1"));
+    }
+
+    // ── 취소와 시작 실패의 되돌리기(#1545) ──
+
+    #[tokio::test]
+    async fn 이미_취소됐으면_확인한_컨테이너도_시작하지_않는다() {
+        let fake = Fake::new();
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let single = start_verified(&start_input(&fake, &[("c1", "api")], &["api"], None), &cancel).await;
+        assert!(single.aborted, "{single:?}");
+        let several = start_verified(&start_input(&fake, &[("c1", "api"), ("c2", "db")], &["api", "db"], Some("{}")), &cancel).await;
+        assert!(several.aborted, "{several:?}");
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
+
+    #[tokio::test]
+    async fn 둘째_묶음의_시작이_실패하면_이번에_시작한_컨테이너를_모두_멈추고_실패로_돌려준다() {
+        let fake = Fake::new();
+        fake.set("state", "{\"Status\":\"running\",\"Health\":{\"Status\":\"healthy\"}}\n");
+        // 첫 시작(c2)은 되고 둘째 시작(c1)이 실패한다
+        fake.fail_at("start", 2, 1, "cannot start c1");
+        let depends = "{\"api\":{\"db\":{\"condition\":\"service_healthy\"}}}";
+        let outcome = start_verified(&start_input(&fake, &[("c1", "api"), ("c2", "db")], &["api", "db"], Some(depends)), &Cancel::default()).await;
+        assert_eq!(outcome.result.exit_code, 1);
+        assert!(outcome.result.stderr.contains("cannot start c1"), "{}", outcome.result.stderr);
+        let calls = fake.calls();
+        assert_eq!(calls.last().map(String::as_str), Some("stop c2 c1"), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn 의존_서비스가_준비되지_않아도_이미_시작한_첫_묶음을_멈춘다() {
+        let fake = Fake::new();
+        fake.set("state", "{\"Status\":\"running\",\"Health\":{\"Status\":\"starting\"}}\n");
+        let depends = "{\"api\":{\"db\":{\"condition\":\"service_healthy\"}}}";
+        let outcome = start_verified(&start_input(&fake, &[("c1", "api"), ("c2", "db")], &["api", "db"], Some(depends)), &Cancel::default()).await;
+        assert_eq!(outcome.result.exit_code, 1);
+        assert_eq!(fake.calls().last().map(String::as_str), Some("stop c2"), "{:?}", fake.calls());
+    }
+
+    #[tokio::test]
+    async fn 멈추기가_실패해도_시작_실패를_그대로_돌려주고_그_사실을_글에_남긴다() {
+        let fake = Fake::new();
+        fake.fail("start", 1, "cannot start");
+        fake.fail("stop", 1, "daemon gone");
+        let outcome = start_verified(&start_input(&fake, &[("c1", "api"), ("c2", "db")], &["api", "db"], Some("{}")), &Cancel::default()).await;
+        assert_eq!(outcome.result.exit_code, 1);
+        assert!(outcome.result.stderr.contains("cannot start"), "{}", outcome.result.stderr);
+        assert!(outcome.result.stderr.contains("멈추지 못했습니다"), "{}", outcome.result.stderr);
+    }
+
+    #[tokio::test]
+    async fn 확인용_inspect가_멈추면_상한_뒤_확인하지_못한_것으로_멈춘다() {
+        crate::docker_call::set_limit_for_test(Duration::from_millis(300));
+        let fake = Fake::new();
+        let project = project();
+        fake.set("compose", "c1\n");
+        fake.sleeps("inspect", "3");
+        let outcome = tokio::time::timeout(Duration::from_secs(4), verify_containers(&input(&fake, &project, false))).await.expect("상한 안에 끝나야 한다");
+        assert_eq!(failure(outcome).kind, FailureKind::InspectFailed);
+    }
+
+    #[tokio::test]
+    async fn 의존_상태를_읽는_중_취소하면_읽지_못한_의존이_아니라_취소로_끝난다() {
+        let fake = Fake::new();
+        fake.set("state", "{\"Status\":\"running\",\"Health\":{\"Status\":\"healthy\"}}\n").sleeps("state", "3");
+        let depends = "{\"api\":{\"db\":{\"condition\":\"service_healthy\"}}}";
+        let input = start_input(&fake, &[("c1", "api"), ("c2", "db")], &["api", "db"], Some(depends));
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            trigger.cancel();
+        });
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(Duration::from_secs(4), start_verified(&input, &cancel)).await.expect("취소하면 끝나야 한다");
+        assert!(outcome.aborted, "{outcome:?}");
+        assert!(started.elapsed() < Duration::from_millis(2500), "{:?}", started.elapsed());
+        // 이미 시작한 첫 묶음(c2)은 멈추고, 둘째 묶음(c1)은 시작하지 않는다
+        assert!(!fake.calls().iter().any(|call| call == "start c1"), "{:?}", fake.calls());
+        assert_eq!(fake.calls().last().map(String::as_str), Some("stop c2"), "{:?}", fake.calls());
+    }
+
+    #[tokio::test]
+    async fn 위반_컨테이너를_지우는_중에는_취소해도_지우기를_끊지_않는다() {
+        // 지우기는 취소를 듣지 않는다: 위반이 드러난 컨테이너를 취소 때문에 남기지 않는다
+        let (fake, project) = (Fake::new(), project());
+        let violating = {
+            let mut c = healthy(&fake, &project, json!([]));
+            c["HostConfig"]["Privileged"] = json!(true);
+            c
+        };
+        put(&fake, vec![violating]);
+        fake.sleeps("rm", "1");
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            trigger.cancel();
+        });
+        let outcome = verify_containers_with(&input(&fake, &project, false), Some(&cancel)).await;
+        let failure = failure(outcome);
+        assert_eq!(failure.kind, FailureKind::Policy);
+        assert!(!failure.removal_failed, "취소가 지우기를 끊었다: {failure:?}");
     }
 
     #[test]

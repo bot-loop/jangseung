@@ -15,6 +15,7 @@ pub mod checkpoint_remote;
 pub mod cli_command;
 pub mod cli_process;
 pub mod container_verify;
+pub mod docker_call;
 pub mod exec_stream;
 #[cfg(test)]
 mod fake_docker;
