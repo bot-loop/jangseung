@@ -26,6 +26,7 @@ import {
   pasteBytes,
   readClaudeInput,
   readDraftFile,
+  readScreenInput,
   restoreRefusal,
   sanitizePasteText,
   writeDraftFile,
@@ -140,6 +141,19 @@ add('넓은 글자가 칸 끝에서 줄바꿈', 11, 8, PASTE_ON, `${E}[2J${E}[H$
 add('대체 화면이면 일반 화면이 아니다', 100, 14, PASTE_ON, screenOf(['❯ x']), `${E}[?1049h전체 화면 UI`);
 add('대체 화면에서 돌아옴', 100, 14, PASTE_ON, screenOf(['❯ x']), `${E}[?1049h전체 화면 UI${E}[?1049l`);
 add('대체 화면 47', 100, 14, PASTE_ON, screenOf(['❯']), `${E}[?47hALT`);
+// Claude Code 전체 화면 모드(`tui: fullscreen`, #1955): 대체 화면에서는 위아래 가로줄이 터미널 너비를 꽉 채울 때만 입력창으로 읽는다(지킴이의 읽기 `readScreenInput`)
+const ALT = `${E}[?1049h`;
+add('전체 화면 claude 입력창(가로줄이 너비를 채움)', 100, 14, PASTE_ON, ALT, screenOf([`❯ ${DRAFT}`]));
+add('전체 화면 claude 두 줄 입력창', 100, 14, PASTE_ON, ALT, screenOf(['❯ 첫 줄', '  둘째 줄']));
+add('전체 화면 빈 입력창(흐린 안내)', 100, 14, PASTE_ON, ALT, screenOf([`❯ ${E}[2mTry "edit <filepath> to…"${E}[0m`]));
+add('전체 화면 번호 선택지', 100, 14, PASTE_ON, ALT, screenOf(['❯ 1. Yes', '  2. No']));
+add('전체 화면 가로줄이 너비보다 한 칸 짧음', 100, 14, PASTE_ON, ALT, `${E}[2J${E}[H${[...ANSWER, '─'.repeat(99), `❯ ${DRAFT}`, '─'.repeat(99), ...STATUS].join('\r\n')}`);
+add('전체 화면 아래 가로줄만 너비를 채움', 100, 14, PASTE_ON, ALT, `${E}[2J${E}[H${[...ANSWER, '─'.repeat(40), `❯ ${DRAFT}`, RULE, ...STATUS].join('\r\n')}`);
+add('전체 화면 가로줄 앞에 공백', 100, 14, PASTE_ON, ALT, `${E}[2J${E}[H${[...ANSWER, ` ${'─'.repeat(99)}`, `❯ ${DRAFT}`, ` ${'─'.repeat(99)}`, ...STATUS].join('\r\n')}`);
+add('전체 화면 크기를 늘린 뒤(다시 그리기 전)', 100, 14, PASTE_ON, ALT, screenOf([`❯ ${DRAFT}`]), [120, 14]);
+add('전체 화면 크기를 줄인 뒤', 100, 14, PASTE_ON, ALT, screenOf([`❯ ${DRAFT}`]), [60, 10]);
+add('전체 화면 크기를 바꾸고 다시 그림', 100, 14, PASTE_ON, ALT, screenOf([`❯ ${DRAFT}`]), [120, 14], `${E}[2J${E}[H${[...ANSWER, '─'.repeat(120), `❯ ${DRAFT}`, '─'.repeat(120), ...STATUS].join('\r\n')}`);
+add('전체 화면에서 돌아온 뒤 짧은 가로줄', 100, 14, PASTE_ON, ALT, screenOf(['❯ x']), `${E}[?1049l`, `${E}[2J${E}[H${['─'.repeat(40), '❯ 일반 화면', '─'.repeat(40), '  s'].join('\r\n')}`);
 add('크기를 줄인 뒤', 100, 14, PASTE_ON, screenOf([`❯ ${DRAFT}`]), [60, 10]);
 add('크기를 늘린 뒤', 60, 10, PASTE_ON, screenOf([`❯ ${DRAFT}`], [], STATUS), [100, 14]);
 add('크기 바꾸기 뒤 다시 그림', 100, 14, PASTE_ON, screenOf([`❯ ${DRAFT}`]), [70, 14], screenOf([`❯ ${DRAFT}`]));
@@ -206,6 +220,16 @@ for (let index = 0; index < 150; index += 1) {
   if (rand(5) === 0) steps.push([10 + rand(70), 3 + rand(12)]);
   add(`입력창 무작위 ${index + 1}`, cols, rows, ...steps.filter((step) => step !== ''));
 }
+// 전체 화면(대체 화면)의 무작위 입력창: 가로줄이 너비를 채우거나 한두 칸 모자라거나, 위아래가 다르다(#1955)
+for (let index = 0; index < 60; index += 1) {
+  const cols = 20 + rand(60);
+  const body = Array.from({ length: 1 + rand(3) }, (_, i) => `${i === 0 ? '❯ ' : '  '}${pick(boxWords)}`);
+  const lenOf = (): number => (rand(2) === 0 ? cols : cols - 1 - rand(3));
+  const rows = 6 + rand(10);
+  const steps: Array<string | [number, number]> = [PASTE_ON, ALT, `${E}[2J${E}[H${[...(rand(2) === 0 ? ['out'] : []), '─'.repeat(lenOf()), ...body, '─'.repeat(lenOf()), ...(rand(3) === 0 ? [] : ['  status'])].join('\r\n')}`];
+  if (rand(5) === 0) steps.push([10 + rand(70), 3 + rand(12)]);
+  add(`전체 화면 입력창 무작위 ${index + 1}`, cols, rows, ...steps);
+}
 
 // ── 만들기 ──
 interface Expected {
@@ -213,6 +237,8 @@ interface Expected {
   bracketed: boolean;
   normal: boolean;
   read: ReturnType<typeof readClaudeInput>;
+  /** 지킴이가 실제로 쓰는 읽기(일반 화면·전체 화면을 가른다, #1955) */
+  input: ReturnType<typeof readScreenInput>;
 }
 
 // 진짜 xterm은 스크롤백 0에서 스크롤 영역·크기 바꾸기가 섞이면 해석 중 던지는 일이 있다(`lineFeed`가 없는 줄에 `isWrapped`를 씀).
@@ -250,7 +276,7 @@ async function runInner(spec: Case, chunk: number | undefined): Promise<Expected
     dropped += 1;
     return undefined;
   }
-  const expected: Expected = { lines, bracketed: screen.bracketedPaste(), normal: screen.isNormalScreen(), read: readClaudeInput(lines) };
+  const expected: Expected = { lines, bracketed: screen.bracketedPaste(), normal: screen.isNormalScreen(), read: readClaudeInput(lines), input: readScreenInput(lines, screen.isNormalScreen(), screen.cols) };
   screen.dispose();
   return expected;
 }

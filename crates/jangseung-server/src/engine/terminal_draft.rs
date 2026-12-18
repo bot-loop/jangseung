@@ -94,13 +94,19 @@ fn starts_with_choice_number(head: &str) -> bool {
 /// 이 모양이 아니면 모른다. 번호 선택지(`❯ 1. Yes`)는 입력창이 아니라 묻는 창이라 모른다. `screen`은 화면의 줄이고 흐린 글(자리 표시 문구)은 비워서 준다(`Screen::draft_lines`).
 /// 일은 줄 수(화면 높이)에 비례하고 입력창 안 줄 수는 `MAX_BOX_LINES`로 막힌다
 pub fn read_claude_input(screen: &[String]) -> InputRead {
+    read_claude_input_with(screen, None)
+}
+
+/// `rule_width`가 있으면 가로줄은 앞뒤 공백 없이 그 칸 수를 꽉 채운 줄만이다(전체 화면 모드, `read_screen_input`. Node `readClaudeInput(screen, ruleWidth)`)
+fn read_claude_input_with(screen: &[String], rule_width: Option<usize>) -> InputRead {
     // 화면 아래의 빈 줄은 뺀다(줄 수가 큰 화면에서 입력창 아래가 비어 있는 것은 이상한 것이 아니다)
     let mut end = screen.len();
     while end > 0 && js::trim(&screen[end - 1]).is_empty() {
         end -= 1;
     }
     let lines = &screen[..end];
-    let rules: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| is_rule(line)).map(|(index, _)| index).collect();
+    let fills = |line: &str| rule_width.is_none_or(|width| line.chars().count() == width && line.chars().all(|c| c == '─'));
+    let rules: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| is_rule(line) && fills(line)).map(|(index, _)| index).collect();
     // 마지막으로 보이는, 첫 줄이 ❯인 (위 가로줄, 아래 가로줄) 쌍
     for pair in (0..rules.len().saturating_sub(1)).rev() {
         let (top, bottom) = (rules[pair], rules[pair + 1]);
@@ -510,10 +516,18 @@ fn draft_screen(size: TerminalSize) -> Screen {
 pub const DRAFT_SCREEN_OPTIONS: ScreenOptions = ScreenOptions { scrollback: 0, unicode: Unicode::V11 };
 
 fn read_input(shared: &Shared) -> InputRead {
-    if !shared.screen.is_normal_screen() {
-        return InputRead::Unknown("전체 화면이다".to_owned());
+    read_screen_input(&shared.screen.draft_lines(), shared.screen.is_normal_screen(), shared.screen.size().0)
+}
+
+/// 지킴이가 화면에서 입력창을 읽는다(Node `readScreenInput`, #1955). 일반 화면은 입력창 모양(`read_claude_input`)만 본다.
+/// 대체 화면(전체 화면 UI)은 Claude Code의 전체 화면 모드(`tui: fullscreen`)만 읽는다: 위아래 가로줄이 터미널 너비(`cols`)를 꽉 채워야 한다.
+/// claude는 입력창의 가로줄을 화면 끝까지 그린다(2026-12-19 v2.1.352 기록). 다른 전체 화면 프로그램(vim·less)의 화면은 그렇지 않으면 모른다
+pub fn read_screen_input(lines: &[String], normal: bool, cols: usize) -> InputRead {
+    if normal {
+        read_claude_input(lines)
+    } else {
+        read_claude_input_with(lines, Some(cols))
     }
-    read_claude_input(&shared.screen.draft_lines())
 }
 
 /// 한 터미널의 입력창 글을 지킨다. 화면을 먹이고(`feed`), 바뀌었으면 몇 초마다 저장하고, CLI가 뜨면(`cli_up`) 저장해 둔 글을 되살린다.
