@@ -322,6 +322,141 @@ impl Serializer {
     }
 }
 
+/// 같은 값의 토큰 열인지 보는 JSON 토큰(Node `sameJsonTokens`와 같은 규칙, ADR-370). 문자열은 UTF-16 코드 단위로 푼 값이다(외톨이 서로게이트 이스케이프까지 `JSON.parse`가 읽는 값과 같다)
+#[derive(PartialEq)]
+enum Token<'a> {
+    Punct(u8),
+    Str(Vec<u16>),
+    /// 숫자·true·false·null의 원문 글자
+    Word(&'a str),
+}
+
+fn is_json_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+fn is_json_punct(byte: u8) -> bool {
+    matches!(byte, b'{' | b'}' | b'[' | b']' | b':' | b',')
+}
+
+/// `true`·`false`·`null`·JSON 숫자 문법(`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`)
+fn json_word_ok(word: &str) -> bool {
+    if matches!(word, "true" | "false" | "null") {
+        return true;
+    }
+    let bytes = word.as_bytes();
+    let digits = |at: &mut usize| -> usize {
+        let start = *at;
+        while *at < bytes.len() && bytes[*at].is_ascii_digit() {
+            *at += 1;
+        }
+        *at - start
+    };
+    let mut at = usize::from(bytes.first() == Some(&b'-'));
+    match bytes.get(at) {
+        Some(b'0') => at += 1,
+        Some(b'1'..=b'9') => {
+            digits(&mut at);
+        }
+        _ => return false,
+    }
+    if bytes.get(at) == Some(&b'.') {
+        at += 1;
+        if digits(&mut at) == 0 {
+            return false;
+        }
+    }
+    if matches!(bytes.get(at), Some(b'e' | b'E')) {
+        at += 1;
+        if matches!(bytes.get(at), Some(b'+' | b'-')) {
+            at += 1;
+        }
+        if digits(&mut at) == 0 {
+            return false;
+        }
+    }
+    at == bytes.len()
+}
+
+/// `at`부터 다음 토큰. 끝이면 `Ok(None)`, 읽을 수 없는 글자면 `Err`
+fn next_token<'a>(text: &'a str, at: &mut usize) -> Result<Option<Token<'a>>, ()> {
+    let bytes = text.as_bytes();
+    while *at < bytes.len() && is_json_space(bytes[*at]) {
+        *at += 1;
+    }
+    let Some(&first) = bytes.get(*at) else { return Ok(None) };
+    if is_json_punct(first) {
+        *at += 1;
+        return Ok(Some(Token::Punct(first)));
+    }
+    if first == b'"' {
+        let mut units: Vec<u16> = Vec::new();
+        let mut chars = text[*at + 1..].char_indices();
+        loop {
+            let (offset, c) = chars.next().ok_or(())?;
+            match c {
+                '"' => {
+                    *at += 1 + offset + 1;
+                    return Ok(Some(Token::Str(units)));
+                }
+                '\\' => {
+                    let (_, escape) = chars.next().ok_or(())?;
+                    match escape {
+                        '"' | '\\' | '/' => units.push(escape as u16),
+                        'b' => units.push(0x08),
+                        'f' => units.push(0x0c),
+                        'n' => units.push(0x0a),
+                        'r' => units.push(0x0d),
+                        't' => units.push(0x09),
+                        'u' => {
+                            let mut unit: u16 = 0;
+                            for _ in 0..4 {
+                                let (_, digit) = chars.next().ok_or(())?;
+                                unit = unit * 16 + digit.to_digit(16).ok_or(())? as u16;
+                            }
+                            units.push(unit);
+                        }
+                        _ => return Err(()),
+                    }
+                }
+                c if (c as u32) < 0x20 => return Err(()),
+                c => {
+                    let mut buf = [0u16; 2];
+                    units.extend_from_slice(c.encode_utf16(&mut buf));
+                }
+            }
+        }
+    }
+    let start = *at;
+    let mut end = start;
+    while end < bytes.len() && !is_json_space(bytes[end]) && !is_json_punct(bytes[end]) && bytes[end] != b'"' {
+        end += 1;
+    }
+    *at = end;
+    let word = &text[start..end];
+    if json_word_ok(word) {
+        Ok(Some(Token::Word(word)))
+    } else {
+        Err(())
+    }
+}
+
+/// 두 JSON 글이 같은 값의 같은 토큰 열인가(Node `sameJsonTokens`). 구조 토큰과 순서, 문자열(키 포함)은 풀어 낸 값, 숫자·true·false·null은 원문 글자가 같아야 한다.
+/// 공백과 이스케이프 꼴은 보지 않는다. 읽지 못하는 글자가 있으면 다르다고 본다(**여는 쪽**이라 모르면 거절). 길이에 비례하는 한 번 훑기이고 재귀가 없다
+pub(crate) fn same_tokens(original: &str, rewritten: &str) -> bool {
+    if original == rewritten {
+        return true;
+    }
+    let (mut a, mut b) = (0, 0);
+    loop {
+        match (next_token(original, &mut a), next_token(rewritten, &mut b)) {
+            (Ok(None), Ok(None)) => return true,
+            (Ok(Some(left)), Ok(Some(right))) if left == right => {}
+            _ => return false,
+        }
+    }
+}
+
 /// `JSON.stringify(값, null, gap)`. 객체의 순서는 JS의 순서(정수 꼴 키가 먼저)다. 문자열은 `json_out`과 같은 글자(짝 없는 서로게이트는 `\ud800` 꼴)다
 /// 글이 `limit`바이트를 넘으면 false를 돌려주고 멈춘다(부르는 쪽은 그 글을 쓰지 않는다)
 fn write_value(value: &JsValue, gap: Option<&str>, depth: usize, limit: usize, out: &mut String) -> bool {
@@ -405,7 +540,7 @@ fn random_hex() -> Result<String, String> {
 }
 
 /// 설정 파일을 읽고 `mutate`로 고쳐 바꿔치기한다(`rewriteConfig`). `mutate`가 None을 돌려주면 바꿀 것이 없다. 다시 써도 우리가 바꾸지 않은 값이 달라지는 파일
-/// (원본을 같은 꼴로 다시 써 보아 글이 다르면)은 쓰지 않는다.
+/// (원본과 다시 쓴 글이 같은 값의 토큰 열이 아니면)은 쓰지 않는다. 이스케이프 꼴과 공백은 값이 아니다(ADR-370).
 /// 막는 쪽/여는 쪽: 쓰기는 **여는 쪽**이다. 확신 못 하면 쓰지 않는다(`Refused`·`Unknown`). 임시 파일은 이 호출이 만든 것만 지운다
 fn rewrite(file: &Shown, options: &Options, mutate: &mut dyn FnMut(&mut JsObject) -> Option<Vec<Undo>>) -> TrustWrite {
     let shown = file.0.display();
@@ -427,8 +562,9 @@ fn rewrite(file: &Shown, options: &Options, mutate: &mut dyn FnMut(&mut JsObject
             return TrustWrite::Refused { reason: format!("claude 설정 파일({shown})의 최상위가 객체가 아니라 고치지 않았습니다"), missing: false };
         }
         let serializer = serializer_for(&before.text);
-        // 같은 글이어야 하므로 원본 길이를 넘는 글은 끝까지 만들지 않고 거절한다
-        if serializer.apply_within(&config, before.text.len()).as_deref() != Some(before.text.as_str()) {
+        // 우리가 바꾸지 않은 값이 그대로인가: 공백 없이 다시 쓴 글(같은 값이면 원본보다 길 수 없다: 넘으면 끝까지 만들지 않고 거절한다)을 같은 값의 토큰 열로 견준다(ADR-370)
+        let compact = Serializer { crlf: false, indent: None, trailing: false };
+        if !compact.apply_within(&config, before.text.len()).is_some_and(|text| same_tokens(&before.text, &text)) {
             return TrustWrite::Refused { reason: format!("claude 설정 파일({shown})을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다"), missing: false };
         }
         let JsValue::Obj(root) = &mut config else { unreachable!("위에서 객체임을 확인했다") };
@@ -904,6 +1040,48 @@ pub fn forget_folder_trust(env: &Env, account: &Account, workspace_local: bool, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 토큰_견주기는_이스케이프_꼴과_공백을_값으로_보지_않는다() {
+        assert!(same_tokens("{\"a\":\"\\u2014 \\/ \\u00E9\"}", "{ \"a\" : \"— / é\" }"));
+        assert!(same_tokens("[\"\\uD83D\\uDE00\"]", "[\"😀\"]"));
+        assert!(same_tokens("{\"\\u0061\":1}", "{\"a\":1}"));
+        // 외톨이 서로게이트도 코드 단위가 같으면 같다
+        assert!(same_tokens("[\"\\ud800x\\uDC00\"]", "[\"\\uD800x\\udc00\"]"));
+        assert!(same_tokens("\n\t{ }\r\n", "{}"));
+    }
+
+    #[test]
+    fn 토큰_견주기는_숫자_글자가_다르면_다르다고_본다() {
+        for (a, b) in [("1.0", "1"), ("1e5", "100000"), ("1E5", "1e5"), ("-0", "0"), ("12345678901234567890", "12345678901234567000"), ("0.10", "0.1")] {
+            assert!(!same_tokens(&format!("[{a}]"), &format!("[{b}]")), "{a} {b}");
+        }
+        assert!(same_tokens("[1.5e+21,-2]", "[ 1.5e+21 , -2 ]"));
+    }
+
+    #[test]
+    fn 토큰_견주기는_구조_순서_끝_읽지_못하는_글자가_다르면_다르다고_본다() {
+        assert!(!same_tokens("{\"a\":1,\"b\":2}", "{\"b\":2,\"a\":1}"));
+        assert!(!same_tokens("{\"a\":1,\"a\":2}", "{\"a\":2}"));
+        assert!(!same_tokens("{\"a\":1}", "{\"a\":\"1\"}"));
+        assert!(!same_tokens("[true]", "[false]"));
+        assert!(!same_tokens("[null]", "[\"null\"]"));
+        // 한쪽이 먼저 끝나면 다르다(토큰 열 끝도 본다)
+        assert!(!same_tokens("[1]", "[1] 2"));
+        assert!(!same_tokens("[1] 2", "[1]"));
+        assert!(!same_tokens("{\"a\":\"\\u2014\"", "{\"a\":\"—\"}"));
+        // 읽지 못하는 글자(잘린 문자열, 잘못된 이스케이프, 제어 글자, 문법 밖 낱말)는 같은 글이어도 같다고 하지 않는다
+        for bad in ["[\"abc", "[\"\\x\"]", "[\"\\u12\"]", "[\"a\tb\"]", "[tru]", "[01]", "[1.]", "[+1]", "\u{feff}[1]"] {
+            assert!(!same_tokens(bad, &format!("{bad} ")), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 토큰_견주기는_긴_글도_한_번_훑는다() {
+        let big = format!("[{}]", "\"\\u2014\",".repeat(200_000) + "0");
+        let raw = format!("[{}]", "\"—\",".repeat(200_000) + "0");
+        assert!(same_tokens(&big, &raw));
+    }
 
     #[test]
     fn 들여쓰기는_첫_줄바꿈_뒤_공백과_탭_묶음이고_없으면_두_칸이다() {

@@ -174,13 +174,73 @@ function serializerFor(text: string): (value: unknown) => string {
   };
 }
 
+type JsonToken = { kind: 'punct' | 'word'; text: string } | { kind: 'string'; value: string };
+
+const JSON_SPACE = new Set([' ', '\t', '\n', '\r']);
+const JSON_PUNCT = new Set(['{', '}', '[', ']', ':', ',']);
+const JSON_WORD = /^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$/;
+
+/** `at`부터 다음 JSON 토큰 하나. 끝이면 `null`, 읽을 수 없는 글자면 `'invalid'`. 문자열은 JSON.parse가 읽는 값(외톨이 서로게이트 포함)이고, 숫자·true·false·null은 원문 글자 그대로다 */
+function nextJsonToken(text: string, at: { pos: number }): JsonToken | null | 'invalid' {
+  while (at.pos < text.length && JSON_SPACE.has(text[at.pos] as string)) at.pos += 1;
+  if (at.pos >= text.length) return null;
+  const first = text[at.pos] as string;
+  if (JSON_PUNCT.has(first)) {
+    at.pos += 1;
+    return { kind: 'punct', text: first };
+  }
+  if (first === '"') {
+    let end = at.pos + 1;
+    for (;;) {
+      if (end >= text.length) return 'invalid';
+      const char = text[end] as string;
+      if (char === '\\') end += 2;
+      else if (char === '"') break;
+      else end += 1;
+    }
+    const lexeme = text.slice(at.pos, end + 1);
+    at.pos = end + 1;
+    try {
+      const value: unknown = JSON.parse(lexeme);
+      return typeof value === 'string' ? { kind: 'string', value } : 'invalid';
+    } catch {
+      return 'invalid';
+    }
+  }
+  let end = at.pos;
+  while (end < text.length && !JSON_SPACE.has(text[end] as string) && !JSON_PUNCT.has(text[end] as string) && text[end] !== '"') end += 1;
+  const word = text.slice(at.pos, end);
+  at.pos = end;
+  return JSON_WORD.test(word) ? { kind: 'word', text: word } : 'invalid';
+}
+
+/**
+ * 두 JSON 글이 같은 값의 같은 토큰 열인가. 구조 토큰과 순서, 문자열(키 포함)은 풀어 낸 값, 숫자·true·false·null은 원문 글자가 같아야 한다.
+ * 공백과 이스케이프 꼴(`\u2014`와 `—`, `\/`와 `/`, 대소문자 hex)은 보지 않는다. 읽지 못하는 글자가 있으면 다르다고 본다(여는 쪽이라 모르면 거절).
+ * 길이에 비례하는 한 번 훑기다. Rust `trust_write.rs`의 `same_tokens`와 같은 규칙이다(ADR-370)
+ */
+export function sameJsonTokens(original: string, rewritten: string): boolean {
+  if (original === rewritten) return true;
+  const a = { pos: 0 };
+  const b = { pos: 0 };
+  for (;;) {
+    const left = nextJsonToken(original, a);
+    const right = nextJsonToken(rewritten, b);
+    if (left === 'invalid' || right === 'invalid') return false;
+    if (left === null || right === null) return left === right;
+    if (left.kind !== right.kind) return false;
+    if (left.kind === 'string' ? left.value !== (right as { value: string }).value : left.text !== (right as { text: string }).text) return false;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
  * 설정 파일을 읽고 `mutate`로 고쳐 바꿔치기한다. `mutate`가 false를 돌려주면 바꿀 것이 없다.
- * 다시 써도 우리가 바꾸지 않은 값이 달라지는 파일(원본을 같은 꼴로 다시 써 보아 글이 다르면)은 쓰지 않는다
+ * 다시 써도 우리가 바꾸지 않은 값이 달라지는 파일(원본과 다시 쓴 글이 같은 값의 토큰 열이 아니면)은 쓰지 않는다. 이스케이프 꼴과 공백은 값이 아니라 같다고 본다(ADR-370).
+ * 같다고 보면 `serialize(고친 config)`를 쓰므로 이스케이프는 날 글자로 바뀐다(값은 같다)
  */
 async function rewriteConfig(file: string, options: TrustOptions, mutate: (projects: Record<string, unknown>) => boolean): Promise<TrustResult> {
   const max = options.maxAttempts ?? DEFAULT_ATTEMPTS;
@@ -200,7 +260,8 @@ async function rewriteConfig(file: string, options: TrustOptions, mutate: (proje
     }
     if (!isRecord(config)) return { ok: false, reason: `claude 설정 파일(${file})의 최상위가 객체가 아니라 고치지 않았습니다` };
     const serialize = serializerFor(before.text);
-    if (serialize(config) !== before.text) {
+    // 다시 써도 우리가 바꾸지 않은 값이 그대로인가: 공백 없이 다시 쓴 글(길이를 부풀리지 않는다)을 같은 값의 토큰 열로 견준다
+    if (!sameJsonTokens(before.text, JSON.stringify(config))) {
       return { ok: false, reason: `claude 설정 파일(${file})을 같은 꼴로 다시 쓸 수 없어(숫자 정밀도·들여쓰기·이스케이프 등) 다른 값이 바뀔 수 있어 고치지 않았습니다` };
     }
     if (config.projects !== undefined && !isRecord(config.projects)) return { ok: false, reason: `claude 설정 파일(${file})의 projects가 객체가 아니라 고치지 않았습니다` };
