@@ -957,3 +957,53 @@ async fn bash로_연_터미널은_cli가_도는_동안에도_끝난_뒤에도_�
     assert!(!seen.contains(&Foreground::Shell), "{seen:?}");
     assert!(!seen.contains(&Foreground::Cli), "앞 그룹이 셸이라 cli로 확인하지 못한다: {seen:?}");
 }
+
+/// 사용자의 .zshrc가 시작 파일을 도는 동안 표준 입출력을 다른 곳으로 돌려 두는 경우(p10k 즉시 프롬프트: 입력은 /dev/null, 출력은 임시 파일, 첫 프롬프트에서 되돌림).
+/// 그대로 CLI를 띄우면 CLI는 터미널이 아닌 줄 알고 대화형으로 뜨지 않는다(claude는 `--print`로 빠져 "Input must be provided"로 끝난다)
+#[tokio::test]
+async fn zsh_시작_파일이_입출력을_돌려_두어도_처음_띄우는_cli는_터미널에_붙는다() {
+    let Some(shell) = shell_path("zsh") else {
+        eprintln!("zsh가 없어 건너뛴다");
+        return;
+    };
+    let world = world();
+    let package = world._dir.path().join("lib/node_modules/@anthropic-ai/claude-code");
+    std::fs::create_dir_all(&package).unwrap();
+    let claude = std::fs::canonicalize(&package).unwrap().join("cli.sh");
+    write_executable(
+        &claude,
+        "#!/bin/sh\nif [ -t 0 ]; then echo FAKE_STDIN_TTY; else echo FAKE_STDIN_NOT_TTY; fi\nif [ -t 1 ]; then echo FAKE_STDOUT_TTY; else echo FAKE_STDOUT_NOT_TTY; fi\necho FAKE_CLAUDE_END\n",
+    );
+    let home = world._dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // p10k 즉시 프롬프트의 꼴: 원래 입출력을 남겨 두고 돌린 뒤, 첫 프롬프트 직전(precmd)에 되돌린다
+    std::fs::write(
+        home.join(".zshrc"),
+        "exec {_kin}<&0 {_kout}>&1 {_kerr}>&2 </dev/null >\"$HOME/instant.out\" 2>&1\n\
+         _krestore() { exec <&$_kin >&$_kout 2>&$_kerr; precmd_functions=(${precmd_functions:#_krestore}); }\n\
+         precmd_functions+=(_krestore)\n",
+    )
+    .unwrap();
+    let env = env_of(&[
+        ("HOME", &home.to_string_lossy()),
+        ("PATH", &format!("{}:/usr/bin:/bin", world.bin.to_string_lossy())),
+        ("SHELL", &shell),
+        ("JANGSEUNG_CLAUDE_BIN", &claude.to_string_lossy()),
+    ]);
+    let backend = HostTerminalBackend::new(HostBackendConfig { local_folder_allowed: Arc::new(|| true), gateway_root: world.root.clone(), node_path: node_path(), env, account_dir: None });
+    let place = backend.prepare_checked(&target(&world, "s-tty"), Some(&gateway_text(1))).await.unwrap();
+    let (options, collected) = collect_options(None, None);
+    let handle = backend.open(&place, options).await.unwrap();
+    let mut text = String::new();
+    for _ in 0..200 {
+        text = String::from_utf8_lossy(&collected.data.lock().unwrap()).into_owned();
+        if text.contains("[jangseung] claude에서 나왔습니다") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    handle.close();
+    let captured = std::fs::read_to_string(home.join("instant.out")).unwrap_or_default();
+    assert!(text.contains("FAKE_STDIN_TTY") && text.contains("FAKE_STDOUT_TTY"), "터미널에 붙지 않았다\n터미널: {text}\n돌려 둔 출력: {captured}");
+    assert!(!captured.contains("FAKE_"), "CLI의 출력이 돌려 둔 곳으로 갔다: {captured}");
+}
