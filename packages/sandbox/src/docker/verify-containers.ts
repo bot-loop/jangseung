@@ -26,6 +26,8 @@ export function envVarsOf(env: NodeJS.ProcessEnv): { envVars?: Record<string, st
 export interface VerifiedContainer {
   id: string;
   service: string | undefined;
+  /** 확인할 때 이미 떠 있었는가(시작이 중간에 실패해 되돌릴 때 이것은 멈추지 않는다) */
+  running?: boolean;
 }
 
 export interface VerifyOptions {
@@ -66,7 +68,7 @@ export async function verifyContainers(options: VerifyOptions): Promise<Verified
     gitMaskJson: JSON.stringify(options.gitMask),
     assetsJson: JSON.stringify(options.evaluationAssets.map(({ path: assetPath, source }) => ({ path: assetPath, source }))),
   });
-  if (result.kind === 'verified') return result.containers.map((container) => ({ id: container.id, service: container.service ?? undefined }));
+  if (result.kind === 'verified') return result.containers.map((container) => ({ id: container.id, service: container.service ?? undefined, ...(container.running == null ? {} : { running: container.running }) }));
   throw verifyError(result, id, options.phase, redact);
 }
 
@@ -138,7 +140,11 @@ export async function startVerifiedContainers(options: StartOptions): Promise<Ex
     {
       dockerBin: options.dockerBin,
       ...envVarsOf(options.env),
-      verified: options.verified.map((container) => ({ id: container.id, ...(container.service === undefined ? {} : { service: container.service }) })),
+      verified: options.verified.map((container) => ({
+        id: container.id,
+        ...(container.service === undefined ? {} : { service: container.service }),
+        ...(container.running === undefined ? {} : { running: container.running }),
+      })),
       services: [...options.services],
       ...(options.dependsOn === undefined ? {} : { dependsOnJson: encodeNative(options.dependsOn) }),
       pollMs: options.pollMs,

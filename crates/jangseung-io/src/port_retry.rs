@@ -6,9 +6,10 @@
 //! **재시도 반복 전체가 함수 하나다.** 시도마다 A4c-1의 `up_with_git_mask`를 직접 부르고, 시도가 끝날 때마다 그 시도가 마지막으로 쓴 마스크를 다음
 //! 시도와 override 다시 쓰기에 넘긴다(override에 쓰는 마스크 = 방금 확인한 마스크). 부르는 쪽은 돌려받은 마스크·포트로 자기 상태를 맞춘다(실패해도).
 //!
-//! 막는 쪽/여는 쪽: 충돌이라고 읽으면 **다시 시도한다**(여는 쪽에 가깝다). 그래서 충돌 판정(`is_port_bind_conflict`)이 보는 대상을 옛 TS와 글자까지 같게 한다 —
-//! 옛 코드는 던져진 `SandboxError.detail`을 봤다. `compose up`이 비0으로 끝난 경우 그 detail은 `describeDockerFailure(redact(stderr))`이고, 그 밖의 실패
-//! (확인 실패·compose 설정 읽기 실패 등)는 각자의 `detail`이다(`failure_detail`). 모르는 결과·detail이 없는 결과는 충돌이 아니다(바로 실패).
+//! 막는 쪽/여는 쪽: 충돌이라고 읽으면 **다시 시도한다**(여는 쪽에 가깝다). 그래서 충돌 판정(`is_port_bind_conflict`)이 보는 대상을 **docker 자식이 낸 오류 출력(stderr)으로만** 좁힌다(#1545, `failure_detail`).
+//! 옛 코드는 던져진 `SandboxError.detail`을 봤는데, 정책 위반·마스크 빠짐·마스크 계산 실패·override 쓰기 실패의 설명 글에는 프로젝트가 정한 경로·이름이 들어가
+//! 거기에 충돌 문구가 있으면 세 번 되풀이하고 원래 까닭이 "포트 충돌이 반복돼…"로 묻혔다. `compose up`이 비0으로 끝난 경우 그 detail은 `describeDockerFailure(redact(stderr))`이고,
+//! 확인 실패(목록·inspect·볼륨 읽기)와 compose 설정 읽기 실패의 stderr도 docker가 낸 글이라 그대로 읽는다. 우리가 만든 글·모르는 결과·detail이 없는 결과는 충돌이 아니다(바로 실패).
 //! 충돌이 아닌 실패는 다시 시도하지 않고 그 결과를 그대로 돌려준다. 마지막 시도도 충돌이면 `Exhausted`다.
 
 use jangseung_guard::compose_helpers::{describe_docker_failure, is_port_bind_conflict};
@@ -52,7 +53,11 @@ pub struct RetryResult {
     pub outcome: RetryOutcome,
 }
 
-/// 옛 TS가 던진 오류의 `detail`(재시도 판정의 대상). 성공이면 `None`
+/// 포트 충돌 판정이 읽는 글. **docker 자식이 낸 오류 출력(stderr)만** 돌려준다(성공이면 `None`). 우리가 만든 설명 글은 비운다(#1545):
+/// 정책 위반·마스크 빠짐·마스크 계산 실패·override 쓰기 실패·확인한 목록에 없는 서비스의 글에는 프로젝트가 정한 경로·이름이 들어가
+/// 거기에 충돌 문구가 있으면 충돌로 읽혀 세 번 되풀이하고 원래 까닭이 "포트 충돌이 반복돼…"로 묻혔다.
+/// (compose가 시작할 때 내는 시작 단계의 합성 글 — 의존 순서·의존 서비스 상태 — 은 서비스 이름과 컨테이너 상태만 담고, 서비스 이름은 공백을 가질 수 없어 충돌 문구가 될 수 없다.)
+/// 옛 TS는 던져진 오류의 `detail`을 봤고 `compose up`이 비0으로 끝난 경우 그것은 `describeDockerFailure(redact(stderr))`였다. 그 밖에 docker가 낸 stderr를 detail로 싣는 것(확인 실패·compose 설정 읽기 실패)은 그대로 읽는다
 fn failure_detail(outcome: &UpOutcome, redactor: &Redactor) -> Option<String> {
     let redact_stderr = |stderr: &str| redactor.redact(if js::trim(stderr).is_empty() { "docker 실행 실패" } else { stderr });
     Some(match outcome {
@@ -62,17 +67,17 @@ fn failure_detail(outcome: &UpOutcome, redactor: &Redactor) -> Option<String> {
         UpOutcome::Aborted | UpOutcome::NotStable => String::new(),
         UpOutcome::Load(problem) => match problem {
             crate::up_loop::LoadProblem::ConfigFailed(stderr) => redact_stderr(stderr),
-            crate::up_loop::LoadProblem::ConfigUnparsed => String::new(),
-            crate::up_loop::LoadProblem::Mask(error) => error.detail.clone().unwrap_or_default(),
+            // 마스크 계산 실패의 글은 우리가 만든 것이다(프로젝트의 경로·이름이 든다)
+            crate::up_loop::LoadProblem::ConfigUnparsed | crate::up_loop::LoadProblem::Mask(_) => String::new(),
         },
-        UpOutcome::Override(WriteProblem::Build(_)) => String::new(),
-        UpOutcome::Override(WriteProblem::Write(message)) => message.clone(),
+        // override 만들기·쓰기 실패의 글도 우리가 만든 것이다(경로가 든다)
+        UpOutcome::Override(_) => String::new(),
         UpOutcome::Verify { failure, .. } => match failure.kind {
             FailureKind::ListFailed | FailureKind::InspectFailed | FailureKind::VolumeFailed => redactor.redact(failure.stderr.as_deref().unwrap_or("")),
-            FailureKind::VolumePartial | FailureKind::Policy | FailureKind::Mask => failure.detail.clone().unwrap_or_default(),
-            FailureKind::NoContainers | FailureKind::InspectUnparsed | FailureKind::InspectPartial | FailureKind::VolumeUnparsed => String::new(),
+            // 사유 글(위반·빠진 자리·빠진 볼륨 이름)은 우리가 만든 것이다
+            FailureKind::VolumePartial | FailureKind::Policy | FailureKind::Mask | FailureKind::NoContainers | FailureKind::InspectUnparsed | FailureKind::InspectPartial | FailureKind::VolumeUnparsed => String::new(),
         },
-        UpOutcome::Missing(missing) => missing.join(", "),
+        UpOutcome::Missing(_) => String::new(),
         UpOutcome::Deps(crate::up_loop::DepsProblem::Failed(stderr)) => redact_stderr(stderr),
         UpOutcome::Deps(crate::up_loop::DepsProblem::Unparsed) => String::new(),
     })
@@ -343,10 +348,11 @@ mod tests {
         assert_eq!(failure_detail(&done(1, "no space left on device"), &redactor).unwrap(), format!("no space left on device\n{}", jangseung_guard::compose_helpers::DOCKER_OUT_OF_SPACE));
         assert_eq!(failure_detail(&done(1, "x SECRETSECRET"), &redactor).unwrap(), "x [T 가림]");
         assert_eq!(failure_detail(&UpOutcome::Load(crate::up_loop::LoadProblem::ConfigFailed("  ".into())), &redactor).unwrap(), "docker 실행 실패");
-        assert_eq!(failure_detail(&UpOutcome::Missing(vec!["a".into(), "b".into()]), &redactor).unwrap(), "a, b");
+        // 우리가 만든 설명 글(프로젝트가 정한 이름·경로가 들어간다)은 충돌 판정의 대상이 아니다: 비어 있다(#1545)
+        assert_eq!(failure_detail(&UpOutcome::Missing(vec!["a".into(), "b".into()]), &redactor).unwrap(), "");
         assert_eq!(failure_detail(&UpOutcome::Aborted, &redactor).unwrap(), "");
         assert_eq!(failure_detail(&UpOutcome::NotStable, &redactor).unwrap(), "");
-        assert_eq!(failure_detail(&UpOutcome::Override(WriteProblem::Write("boom".into())), &redactor).unwrap(), "boom");
+        assert_eq!(failure_detail(&UpOutcome::Override(WriteProblem::Write("boom".into())), &redactor).unwrap(), "");
         // 확인 실패: 명령이 실패한 종류는 가린 stderr, 사유가 있는 종류는 detail, 나머지는 비어 있다
         let verify = |kind: FailureKind| UpOutcome::Verify {
             failure: crate::container_verify::VerifyFailure { kind, stderr: Some("err SECRETSECRET".into()), detail: Some("why".into()), removal_failed: false },
@@ -355,11 +361,57 @@ mod tests {
         for kind in [FailureKind::ListFailed, FailureKind::InspectFailed, FailureKind::VolumeFailed] {
             assert_eq!(failure_detail(&verify(kind), &redactor).unwrap(), "err [T 가림]", "{kind:?}");
         }
-        for kind in [FailureKind::VolumePartial, FailureKind::Policy, FailureKind::Mask] {
-            assert_eq!(failure_detail(&verify(kind), &redactor).unwrap(), "why", "{kind:?}");
+        for kind in [FailureKind::NoContainers, FailureKind::InspectUnparsed, FailureKind::InspectPartial, FailureKind::VolumeUnparsed, FailureKind::VolumePartial, FailureKind::Policy, FailureKind::Mask] {
+            assert_eq!(failure_detail(&verify(kind), &redactor).unwrap(), "", "{kind:?}: 우리가 만든 사유 글은 읽지 않는다");
         }
-        for kind in [FailureKind::NoContainers, FailureKind::InspectUnparsed, FailureKind::InspectPartial, FailureKind::VolumeUnparsed] {
-            assert_eq!(failure_detail(&verify(kind), &redactor).unwrap(), "", "{kind:?}");
+    }
+
+    #[test]
+    fn 우리가_만든_설명_글에_충돌_문구가_있어도_충돌로_읽지_않는다() {
+        // 정책 위반·마스크 실패·마스크 계산 실패·override 쓰기 실패의 글에는 프로젝트가 정한 경로·이름이 들어간다
+        let redactor = Redactor::new(Vec::new());
+        let text = "서비스 /port is already allocated: address already in use";
+        let verify = |kind: FailureKind| UpOutcome::Verify {
+            failure: crate::container_verify::VerifyFailure { kind, stderr: None, detail: Some(text.into()), removal_failed: false },
+            phase: crate::up_loop::Phase::Created,
+        };
+        let outcomes = [
+            verify(FailureKind::Policy),
+            verify(FailureKind::Mask),
+            verify(FailureKind::VolumePartial),
+            UpOutcome::Load(crate::up_loop::LoadProblem::Mask(crate::up_loop::MaskError { message: text.into(), detail: Some(text.into()), platform: false })),
+            UpOutcome::Override(WriteProblem::Write(text.into())),
+            UpOutcome::Missing(vec![text.into()]),
+        ];
+        for outcome in &outcomes {
+            let detail = failure_detail(outcome, &redactor).expect("실패다");
+            assert!(!is_port_bind_conflict(&detail), "{outcome:?} -> {detail:?}");
         }
+        // docker 자식의 오류 출력은 그대로 충돌로 읽는다
+        for outcome in [
+            UpOutcome::Done(ExecOutput { exit_code: 1, stdout: String::new(), stderr: "port is already allocated".into() }),
+            UpOutcome::Load(crate::up_loop::LoadProblem::ConfigFailed("address already in use".into())),
+            UpOutcome::Deps(crate::up_loop::DepsProblem::Failed("address already in use".into())),
+        ] {
+            assert!(is_port_bind_conflict(&failure_detail(&outcome, &redactor).unwrap()), "{outcome:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn 마스크_실패_글에_충돌_문구가_있어도_다시_시도하지_않고_원래_실패를_돌려준다() {
+        let (fake, project) = prepared();
+        // 프로젝트가 정한 마운트 자리가 충돌 문구를 닮았다. 컨테이너에는 그 자리의 `.git` 가림이 없다
+        let target = "/port is already allocated";
+        fake.set("config", &crate::up_loop::tests::config_for(&project, target));
+        let mut mounts = crate::up_loop::tests::ok_mounts(&project, target);
+        mounts.truncate(1);
+        fake.set("inspect", &serde_json::json!([crate::up_loop::tests::container(&project, mounts)]).to_string());
+        let result = run(retry(&fake, &project, &BY_ID, &["api"], 3), &mut counter()).await;
+        match &result.outcome {
+            RetryOutcome::Up(UpOutcome::Verify { failure, .. }) => assert_eq!(failure.kind.as_str(), "mask"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fake.verbs().iter().filter(|v| *v == "compose up").count(), 1, "재시도하지 않는다");
+        assert_eq!(result.host_ports, None);
     }
 }

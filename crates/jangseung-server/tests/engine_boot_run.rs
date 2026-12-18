@@ -894,12 +894,12 @@ async fn 켜는_중에_종료_신호가_오면_작업을_취소하고_정리한_
 }
 
 #[tokio::test]
-async fn 취소를_듣지_않는_docker_호출이_멈춰_있어도_종료_정리는_기다리지_않고_끝난다() {
+async fn 준비_확인의_상태_조회가_멈춰_있어도_종료_정리는_기다리지_않고_부른_쪽도_취소로_끝난다() {
     let _serial = SERIAL.lock().await;
     let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
     let engine = start(&world, false).await;
     let session = make_session(&world, &engine, &config_answer(false), vec![]).await;
-    // 준비 확인의 상태 조회(`ps --format`)는 취소를 듣지 않는다(#1545)
+    // 준비 확인의 상태 조회(`ps --format`)가 멈췄다. 이 조회는 취소와 시간 상한을 듣는다(#1545, 전에는 취소를 듣지 않아 부른 쪽이 끝나지 않았다)
     world.answers(&with(success_answers(), &[("state.app.hang", "")]));
     let app = engine.app.clone();
     let id = session.id.clone();
@@ -909,9 +909,11 @@ async fn 취소를_듣지_않는_docker_호출이_멈춰_있어도_종료_정리
     shutdown_within(&engine, Duration::from_secs(5));
     wait_cleanup_calls(&world, &session.sandbox).await;
     assert_eq!(world.stored(&session.id)["snapshot"]["status"], "starting");
-    assert!(!caller.is_finished(), "멈춘 호출이 끝나지 않았는데 부른 쪽이 끝났습니다");
-    caller.abort();
+    // 종료 신호의 취소가 멈춘 조회를 끊어 부른 쪽도 끝난다. 끝난 결과는 켜짐(성공)이 아니다
+    let finished = tokio::time::timeout(Duration::from_secs(5), caller).await;
     world.kill_hung();
+    let result = finished.expect("종료 신호 뒤 5초 안에 부른 쪽이 끝나야 합니다(멈춘 조회가 취소를 들어야 한다)").expect("켜기 작업이 패닉했습니다");
+    assert!(result.is_err(), "취소됐는데 켜기가 성공으로 끝났습니다: {result:?}");
 }
 
 #[tokio::test]

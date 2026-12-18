@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { LoadedProject, ManagedServiceSpec } from '@jangseung/spec';
 import { isDockerUnreachable, SandboxError } from '../errors';
-import { DEFAULT_READINESS, type ReadinessPolicy } from '../readiness';
+import { DEFAULT_READINESS, readyTimeoutMs, type ReadinessPolicy } from '../readiness';
 import { assertSandboxId } from '../sandbox-id';
 import { Redactor } from '../secrets';
 import { composeEnvironment } from './compose-env';
@@ -58,6 +58,7 @@ import {
 import { loadGitMask, type MaskVolume } from './git-mask';
 import { overrideInputJson, upWithGitMask, writeComposeOverride } from './up-loop';
 import { relayThroughContainers, syncFiles, upWithPortRetry } from './sync-relay';
+import { mapWithLimit } from './concurrency';
 import { awaitReady, ensureInfra, readProcessBaseline, strayProcessReports, type ReadyContext } from './ready';
 import type { ScannedProcess } from './stray-processes';
 import { bootNetworkFromUsage } from './usage';
@@ -79,6 +80,11 @@ const STATS_TIMEOUT_MS = 15_000;
 /** 의존 서비스가 준비될 때까지 기다리는 상한. compose는 healthcheck가 실패로 끝날 때까지 기다리지만, 끝나지 않는 대기는 두지 않는다 */
 const DEPENDENCY_WAIT_MS = 300_000;
 const DEPENDENCY_POLL_MS = 500;
+/**
+ * 서비스 준비 확인을 동시에 돌리는 수의 상한(#1545). 서비스마다 확인은 반복해서 `compose ps`와 HTTP를 부르는 자식을 띄운다.
+ * 서비스가 많은 프로젝트(신뢰하지 않는 선언 파일)가 자식을 서비스 수만큼 한꺼번에 띄우지 못하게 한다. 일반 프로젝트(서비스 몇 개)에는 영향이 없다
+ */
+const READY_CHECK_CONCURRENCY = 4;
 
 /** Docker VM 디스크가 가득 찼을 때 원인과 다음 행동을 알려 주는 문구 */
 export const DOCKER_OUT_OF_SPACE = native.dockerOutOfSpace();
@@ -388,24 +394,27 @@ class LocalDockerSandbox implements Sandbox {
               : event,
           )
       : undefined;
-    const endpoints = await Promise.all(
-      startingManaged.map(([name]) =>
-        this.#awaitReady(name, { ...options, signal, onStatus }).catch((error: unknown) => {
-          failedFirst ??= name;
-          giveUp.abort(error);
-          throw error;
-        }),
-      ),
+    const endpoints = await mapWithLimit(startingManaged, READY_CHECK_CONCURRENCY, ([name]) =>
+      this.#awaitReady(name, { ...options, signal, onStatus }).catch((error: unknown) => {
+        failedFirst ??= name;
+        giveUp.abort(error);
+        throw error;
+      }),
     );
+    // 모두 준비됐어도 그 사이에 취소됐으면 성공으로 돌아오지 않는다(#1545). 준비 확인 마지막 호출과 취소 사이의 틈이다
+    options.signal?.throwIfAborted();
 
     // 준비된 서비스마다 그때 떠 있던 프로세스를 기준선으로 남긴다(#765). 검증 게이트는 그 뒤에 생긴 것만 모르는 프로세스로 본다
-    await Promise.all(startingManaged.map(([name]) => this.#recordProcessBaseline(name)));
+    // 기준선 읽기(서비스마다 `compose exec`)도 준비 확인과 같은 동시 수 상한을 둔다(#1545). 선언 파일의 서비스 수만큼 자식을 한꺼번에 띄우지 않는다
+    await mapWithLimit(startingManaged, READY_CHECK_CONCURRENCY, ([name]) => this.#recordProcessBaseline(name, options.signal));
+    options.signal?.throwIfAborted();
 
     // 서비스가 모두 준비된 직후 한 번 stats를 읽어 기동 중 받은 바이트를 알린다
     await this.#reportBootNetwork(options);
 
     // 설치 단계만 끝나고 에이전트가 아직 도구를 쓰지 않은 시점의 볼륨을 다음 기동용으로 남긴다
     await Promise.all(plans.filter((_, index) => !seeded[index]).map((plan) => captureSnapshot(this.#snapshotContext(), plan, options)));
+    options.signal?.throwIfAborted();
     return endpoints;
   }
 
@@ -465,7 +474,9 @@ class LocalDockerSandbox implements Sandbox {
     // 소스를 마운트하는 개발 이미지는 이미지가 그대로여도 컨테이너를 새로 만들어야 변경이 반영된다
     await this.#composeOrThrow(serviceRecreateArgs(name), options.signal);
     const endpoint = await this.#awaitReady(name, options);
-    await this.#recordProcessBaseline(name);
+    options.signal?.throwIfAborted();
+    await this.#recordProcessBaseline(name, options.signal);
+    options.signal?.throwIfAborted();
     return endpoint;
   }
 
@@ -481,8 +492,8 @@ class LocalDockerSandbox implements Sandbox {
   }
 
   /** 준비된 서비스의 프로세스 목록을 기준선으로 남긴다(#765). 읽지 못하면 기준선을 지워, 다음 검사가 그 서비스를 다시 띄우게 한다 */
-  async #recordProcessBaseline(name: string): Promise<void> {
-    const processes = await readProcessBaseline(this.#readyContext(), name);
+  async #recordProcessBaseline(name: string, signal: AbortSignal | undefined): Promise<void> {
+    const processes = await readProcessBaseline(this.#readyContext(), name, signal);
     if (processes) this.#processBaseline.set(name, processes);
     else this.#processBaseline.delete(name);
   }
@@ -677,7 +688,7 @@ class LocalDockerSandbox implements Sandbox {
     return {
       ...DEFAULT_READINESS,
       ...this.#readiness,
-      ...(timeoutSeconds ? { timeoutMs: timeoutSeconds * 1_000 } : {}),
+      ...(timeoutSeconds ? { timeoutMs: readyTimeoutMs(timeoutSeconds) } : {}),
     };
   }
 

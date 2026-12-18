@@ -204,7 +204,8 @@ describe('verifyContainers', () => {
 
   it('통과한 결과에는 컨테이너 id와 서비스 이름이 있다', async () => {
     const { now } = await run(scenarios[0]!, 'created');
-    expect(now).toEqual({ ok: true, containers: [{ id: 'c1', service: 'api' }] });
+    // `running`은 확인할 때 이미 떠 있었는가(시작 되돌리기가 그것은 멈추지 않는다)
+    expect(now).toEqual({ ok: true, containers: [{ id: 'c1', service: 'api', running: false }] });
   });
 
   it('오류의 구분: 정책 위반은 platform이 아니고 가림 빠짐은 platform이다', async () => {

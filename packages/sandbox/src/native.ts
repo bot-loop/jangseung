@@ -1470,6 +1470,8 @@ export interface NativeVerifyInput {
 export interface NativeVerifiedContainer {
   id: string;
   service?: string | null;
+  /** 확인할 때 이미 떠 있었는가. 시작 되돌리기가 이것은 멈추지 않는다 */
+  running?: boolean | null;
 }
 
 /** `kind`가 `verified`면 `containers`가 확인한 컨테이너다. 그 밖의 값은 실패다 */

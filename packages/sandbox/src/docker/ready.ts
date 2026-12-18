@@ -152,8 +152,9 @@ function scanInput(ctx: ScanContext): NativeScanInput {
  * 준비된 서비스의 프로세스 목록(기준선)을 읽는다(#765). 읽지 못하면 `undefined`다: 부르는 쪽이 그 서비스의 기준선을 지워, 다음 검사가 그 서비스를 다시 띄우게 한다.
  * 기준선 저장소는 상태라 부르는 쪽(`LocalDockerSandbox`)이 쥔다
  */
-export async function readProcessBaseline(ctx: ScanContext, name: string): Promise<ScannedProcess[] | undefined> {
-  const result = await native.scanServiceProcesses(scanInput(ctx), name, null);
+export async function readProcessBaseline(ctx: ScanContext, name: string, signal?: AbortSignal): Promise<ScannedProcess[] | undefined> {
+  // 취소 신호와 시간 상한(Rust가 건다, #1545)을 받는다. 멈춘 컨테이너의 `exec`가 켜기를 붙잡지 않는다
+  const result = await native.scanServiceProcesses(scanInput(ctx), name, signal ?? null);
   if (result.kind !== 'processes') return undefined;
   return JSON.parse(result.processesJson) as ScannedProcess[];
 }

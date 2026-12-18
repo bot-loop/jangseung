@@ -1,3 +1,4 @@
+import { READY_TIMEOUT_MAX_SECONDS } from '@jangseung/spec';
 import { SandboxError } from './errors';
 import { native } from './native';
 import type { ProbeResult } from './types';
@@ -16,6 +17,15 @@ export const DEFAULT_READINESS: ReadinessPolicy = {
   timeoutMs: 180_000,
   intervalMs: 1_000,
 };
+
+/**
+ * `ready.timeoutSeconds`를 밀리초로. 스키마가 이미 3600초를 넘는 값을 거절하지만, 스키마를 거치지 않고 들어온 값도 같은 최댓값을 넘지 못한다(#1545).
+ * 읽지 못한 값(NaN)은 최댓값이다 — 끝없는 확인이 되지 않게 상한으로 둔다
+ */
+export function readyTimeoutMs(timeoutSeconds: number): number {
+  if (Number.isNaN(timeoutSeconds)) return READY_TIMEOUT_MAX_SECONDS * 1_000;
+  return Math.min(timeoutSeconds, READY_TIMEOUT_MAX_SECONDS) * 1_000;
+}
 
 export type ReadinessDecision = { kind: 'ready' } | { kind: 'waiting' } | { kind: 'failed'; reason: string };
 

@@ -3132,6 +3132,8 @@ pub struct VerifyInputJs {
 pub struct VerifiedContainerJs {
     pub id: String,
     pub service: Option<String>,
+    /// 확인할 때 이미 떠 있었는가. 시작 되돌리기가 이것은 멈추지 않는다(없으면 떠 있지 않았던 것)
+    pub running: Option<bool>,
 }
 
 /// `kind`가 `verified`면 `containers`가 확인한 컨테이너다. 그 밖의 값은 실패이고 `containers`는 비어 있다
@@ -3170,7 +3172,7 @@ pub fn verify_containers(env: Env, input: VerifyInputJs) -> Result<AsyncBlock<Ve
         Ok(match cv::verify_containers(&verify_input).await {
             cv::VerifyOutcome::Verified(containers) => VerifyResultJs {
                 kind: "verified".to_owned(),
-                containers: containers.into_iter().map(|c| VerifiedContainerJs { id: c.id, service: c.service }).collect(),
+                containers: containers.into_iter().map(|c| VerifiedContainerJs { id: c.id, service: c.service, running: Some(c.running) }).collect(),
                 stderr: None,
                 detail: None,
                 platform: false,
@@ -3220,7 +3222,7 @@ pub fn start_verified_containers(env: Env, input: StartInputJs, signal: Option<A
     let start_input = cv::StartInput {
         docker_bin: input.docker_bin,
         env: env_pairs(input.env_vars),
-        verified: input.verified.into_iter().map(|c| cv::VerifiedContainer { id: c.id, service: c.service }).collect(),
+        verified: input.verified.into_iter().map(|c| cv::VerifiedContainer { id: c.id, service: c.service, running: c.running.unwrap_or(false) }).collect(),
         services: input.services,
         depends_on,
         poll_ms: u64::from(input.poll_ms),
