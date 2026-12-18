@@ -639,8 +639,9 @@ async fn 켜기가_취소를_듣지_않고_멈춰_있어도_멈추기는_상한_
     let _serial = SERIAL.lock().await;
     let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
     let engine = start_with(&world, Opts { limits: Some(short_limits()), ..Opts::default() }).await;
-    // 준비 확인의 `compose ps`는 취소를 듣지 않는다(#1545): 멈춰 있다
-    let session = make_session(&world, &engine, &config_answer(false), with(success_answers(), &[("state.app.hang", "x")])).await;
+    // 준비 뒤 프로세스 기준선 읽기(`compose exec`)가 멈춰 있다. 엔진의 기준선 읽기는 취소를 넘기지 않는다(시간 상한 30초만 있다).
+    // (준비 확인의 `compose ps`는 #1545부터 취소를 들어 이 시험의 멈춘 켜기로 쓸 수 없다)
+    let session = make_session(&world, &engine, &config_answer(false), with(success_answers(), &[("exec.app.hang", "x")])).await;
     let tap = EventTap::open(&engine, &session.id).await;
     let app = engine.app.clone();
     let id = session.id.clone();
@@ -699,7 +700,7 @@ async fn 켜기가_끝나기_전에_서버가_종료되면_멈춘_세션의_샌�
     let _serial = SERIAL.lock().await;
     let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
     let engine = start_with(&world, Opts { limits: Some(short_limits()), ..Opts::default() }).await;
-    let session = make_session(&world, &engine, &config_answer(false), with(success_answers(), &[("state.app.hang", "x")])).await;
+    let session = make_session(&world, &engine, &config_answer(false), with(success_answers(), &[("exec.app.hang", "x")])).await;
     let app = engine.app.clone();
     let id = session.id.clone();
     let caller = tokio::spawn(async move { app.ensure_booted(&id).await });
@@ -1185,8 +1186,8 @@ async fn 지운_뒤에는_늦은_저장이_세션_폴더를_되살리지_못한�
     let _serial = SERIAL.lock().await;
     let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
     let engine = start_with(&world, Opts { limits: Some(short_limits()), ..Opts::default() }).await;
-    // 준비 확인이 멈춰 있는 켜기를 멈추고 지운다. 그 켜기가 나중에 끝나도 지운 폴더를 되살리지 않는다
-    let session = make_session(&world, &engine, &config_answer(false), with(success_answers(), &[("state.app.hang", "x")])).await;
+    // 기준선 읽기가 멈춰 있는 켜기를 멈추고 지운다. 그 켜기가 나중에 끝나도 지운 폴더를 되살리지 않는다
+    let session = make_session(&world, &engine, &config_answer(false), with(success_answers(), &[("exec.app.hang", "x")])).await;
     let app = engine.app.clone();
     let id = session.id.clone();
     let caller = tokio::spawn(async move { app.ensure_booted(&id).await });

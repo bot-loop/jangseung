@@ -823,7 +823,7 @@ pub(crate) mod tests {
             let (fake, project) = prepared();
             let up_input = input(&fake, &project, Vec::new(), Vec::new(), args);
             let split = compose_helpers::split_up_args(&up_input.args);
-            let verified = vec![VerifiedContainer { id: "c1".into(), service: Some("api".into()) }];
+            let verified = vec![VerifiedContainer { id: "c1".into(), service: Some("api".into()), running: false }];
             let result = start_services(&up_input, &split, verified, &cancel).await;
             assert_eq!(result, Err(UpOutcome::Aborted), "{args:?}");
             assert!(fake.calls().is_empty(), "{args:?}: {:?}", fake.calls());

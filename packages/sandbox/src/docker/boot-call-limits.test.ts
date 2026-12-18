@@ -39,7 +39,12 @@ interface FakeOptions {
 }
 
 /** `compose port`의 시작(S)·끝(E)을 `port-events`에 한 줄씩 남긴다 */
-async function fakeDocker({ portSeconds = 0, execSeconds = 0 }: FakeOptions = {}): Promise<{ dockerBin: string; events: () => Promise<string[]>; execs: () => Promise<number> }> {
+async function fakeDocker({ portSeconds = 0, execSeconds = 0 }: FakeOptions = {}): Promise<{
+  dockerBin: string;
+  events: () => Promise<string[]>;
+  execs: () => Promise<number>;
+  execEvents: () => Promise<string[]>;
+}> {
   const dir = await mkdtemp(path.join(tmpdir(), 'boot-limits-'));
   dirs.push(dir);
   const events = path.join(dir, 'port-events');
@@ -58,7 +63,7 @@ for a in "$@"; do
   case "$a" in
     config) printf '{"services":{}}\\n'; exit 0 ;;
     port) echo S >> "${events}"; sleep ${portSeconds}; echo E >> "${events}"; printf '0.0.0.0:41234\\n'; exit 0 ;;
-    exec) echo X >> "${execLog}"; sleep ${execSeconds}; exit 0 ;;
+    exec) echo S >> "${execLog}"; sleep ${execSeconds}; echo E >> "${execLog}"; exit 0 ;;
   esac
 done
 exit 0
@@ -68,7 +73,8 @@ exit 0
   return {
     dockerBin: bin,
     events: async () => (await readFile(events, 'utf8')).split('\n').filter(Boolean),
-    execs: async () => (await readFile(execLog, 'utf8')).split('\n').filter(Boolean).length,
+    execs: async () => (await readFile(execLog, 'utf8')).split('\n').filter((line) => line === 'S').length,
+    execEvents: async () => (await readFile(execLog, 'utf8')).split('\n').filter(Boolean),
   };
 }
 
@@ -147,21 +153,31 @@ describe('서비스 준비 확인의 동시 수', () => {
     expect(seen.filter((event) => event === 'S')).toHaveLength(9);
     expect(peak(seen)).toBe(4);
   }, 20_000);
+
+  it('준비 뒤 프로세스 기준선 읽기(exec)도 동시에 4개까지만 돈다', async () => {
+    const { dockerBin, execEvents } = await fakeDocker({ execSeconds: 0.3 });
+    const sandbox = await new LocalDockerProvider({ dockerBin }).create(projectOf(9));
+    await expect(sandbox.start()).resolves.toHaveLength(9);
+    const seen = await execEvents();
+    expect(seen.filter((event) => event === 'S')).toHaveLength(9);
+    expect(peak(seen)).toBe(4);
+  }, 20_000);
 });
 
 describe('ready.timeoutSeconds의 실행 시점 상한', () => {
-  it('600초를 넘는 값은 600초로 자른다', () => {
+  it('3600초를 넘는 값은 3600초로 자른다', () => {
     expect(readyTimeoutMs(1)).toBe(1_000);
-    expect(readyTimeoutMs(600)).toBe(600_000);
-    expect(readyTimeoutMs(601)).toBe(600_000);
-    expect(readyTimeoutMs(1_000_000)).toBe(600_000);
-    expect(readyTimeoutMs(Number.POSITIVE_INFINITY)).toBe(600_000);
-    expect(readyTimeoutMs(Number.NaN)).toBe(600_000);
+    expect(readyTimeoutMs(900)).toBe(900_000);
+    expect(readyTimeoutMs(3_600)).toBe(3_600_000);
+    expect(readyTimeoutMs(3_601)).toBe(3_600_000);
+    expect(readyTimeoutMs(1_000_000)).toBe(3_600_000);
+    expect(readyTimeoutMs(Number.POSITIVE_INFINITY)).toBe(3_600_000);
+    expect(readyTimeoutMs(Number.NaN)).toBe(3_600_000);
   });
 });
 
 describe('provider가 준비 확인에 넘기는 제한 시간', () => {
-  it('ready.timeoutSeconds가 600을 넘어도 Rust에는 600초(600000ms)까지만 넘긴다', async () => {
+  it('ready.timeoutSeconds가 3600을 넘어도 Rust에는 3600초(3600000ms)까지만 넘긴다', async () => {
     const { dockerBin } = await fakeDocker();
     const project = projectOf(1);
     (project.managed[0]![1] as { ready?: unknown }).ready = { path: '/', expectStatus: 200, timeoutSeconds: 1_000_000 };
@@ -176,6 +192,6 @@ describe('provider가 준비 확인에 넘기는 제한 시간', () => {
     } finally {
       spy.mockRestore();
     }
-    expect(seen).toEqual([600_000]);
+    expect(seen).toEqual([3_600_000]);
   });
 });

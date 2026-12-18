@@ -425,8 +425,17 @@ fn ready_policy(check: &ReadyCheck) -> ReadinessPolicy {
 }
 
 pub async fn await_ready_once(input: &ReadyInput, cancel: &Cancel, on_probe: OnProbe<'_>) -> AwaitOutcome {
+    // 이미 취소됐으면 포트도 읽지 않는다(#1545). 준비 확인이 없는 서비스도 취소된 뒤에 "준비됨"으로 돌아오지 않는다
+    if input.aborted || cancel.is_cancelled() {
+        return AwaitOutcome::Aborted { at_top: true };
+    }
     // 엔드포인트: edge가 공개한 호스트 포트. 서비스는 internal 네트워크에 있어 포트를 공개할 수 없다. 도구(`http_request`)도 같은 함수로 읽는다
-    let port = match read_edge_port_with(&input.compose, &input.override_path, &input.edge_service, &input.edge_port, Some(cancel)).await {
+    let read = read_edge_port_with(&input.compose, &input.override_path, &input.edge_service, &input.edge_port, Some(cancel)).await;
+    // 읽다 취소돼 끊긴 것은 포트를 읽지 못한 실패가 아니라 취소다
+    if cancel.is_cancelled() {
+        return AwaitOutcome::Aborted { at_top: true };
+    }
+    let port = match read {
         EdgePort::Port(port) => port,
         EdgePort::Docker { exit_code, stderr } => return AwaitOutcome::EndpointDocker { exit_code, stderr },
         EdgePort::Unparsed(message) => return AwaitOutcome::EndpointUnparsed(message),
@@ -547,7 +556,8 @@ pub async fn stray_processes(input: Arc<ScanInput>, services: Vec<String>, basel
                 let rest: Vec<String> = ["ps", "--all", "--format", "json", &service].iter().map(|part| (*part).to_owned()).collect();
                 let listed = docker_bounded(&input.compose, &compose_command(&input.compose, &input.override_path, &rest), Some(&cancel)).await;
                 // 시간 안에 읽지 못했거나(상한) 취소돼 읽다 만 것은 "멈춘 서비스"가 아니다. 멈춘 서비스로 보면 모르는 프로세스가 통과한다(#1545)
-                if listed.exit_code == TIMEOUT_EXIT_CODE || cancel.is_cancelled() {
+                // 비0으로 끝난 것(데몬 오류 등)도 같다: 빈 출력은 "멈춘 서비스"가 아니라 읽지 못한 것이다
+                if listed.exit_code != 0 || cancel.is_cancelled() {
                     return Err(format!("컨테이너 상태를 읽지 못했습니다 ({service}): {}", js::trim(&listed.stderr)));
                 }
                 if parse_container_state(&listed.stdout)? != "running" {
@@ -1242,6 +1252,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 이미_취소됐으면_포트도_읽지_않고_준비_확인이_없는_서비스도_준비됨으로_돌아오지_않는다() {
+        let fake = Fake::new();
+        fake.set("other", &port_output(41234));
+        let input = ready_input(&fake, None);
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let (_, on_probe) = collector();
+        let outcome = within(await_ready_once(&input, &cancel, &on_probe)).await;
+        assert!(matches!(outcome, AwaitOutcome::Aborted { .. }), "{outcome:?}");
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        // 부를 때 이미 취소된 신호(`aborted`)도 같다: 취소 값은 아직 켜지지 않았어도 준비됨으로 돌아오지 않는다
+        let fake = Fake::new();
+        fake.set("other", &port_output(41234));
+        let mut input = ready_input(&fake, None);
+        input.aborted = true;
+        let outcome = within(await_ready_once(&input, &Cancel::default(), &on_probe)).await;
+        assert!(matches!(outcome, AwaitOutcome::Aborted { .. }), "{outcome:?}");
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
+
+    #[tokio::test]
+    async fn 포트를_읽는_중_취소되면_포트_읽기_실패가_아니라_취소다() {
+        let fake = Fake::new();
+        fake.set("other", &port_output(41234)).sleeps("other", "3");
+        let input = ready_input(&fake, None);
+        let cancel = Arc::new(Cancel::default());
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            trigger.cancel();
+        });
+        let (_, on_probe) = collector();
+        let outcome = within(await_ready_once(&input, &cancel, &on_probe)).await;
+        assert!(matches!(outcome, AwaitOutcome::Aborted { .. }), "{outcome:?}");
+    }
+
+    #[tokio::test]
     async fn 멈춘_ps는_준비_확인_한_번도_성공으로_만들지_않는다() {
         crate::docker_call::set_limit_for_test(Duration::from_millis(300));
         let (port, _) = server(b"HTTP/1.1 200 OK\r\n\r\n").await;
@@ -1272,17 +1319,18 @@ mod tests {
     fn 준비_판정의_정책은_자른_제한_시간을_쓴다() {
         let mut huge = check("/", 200.0);
         huge.timeout_ms = 10_000_000.0;
-        assert_eq!(ready_policy(&huge).timeout_ms, 600_000.0);
+        assert_eq!(ready_policy(&huge).timeout_ms, 3_600_000.0);
         assert_eq!(ready_policy(&check("/", 200.0)).timeout_ms, 800.0);
     }
 
     #[tokio::test]
-    async fn 준비_제한_시간은_최대_600초로_자른다() {
-        assert_eq!(clamp_ready_timeout_ms(1_000_000.0), 600_000.0);
-        assert_eq!(clamp_ready_timeout_ms(600_000.0), 600_000.0);
+    async fn 준비_제한_시간은_최대_3600초로_자른다() {
+        assert_eq!(clamp_ready_timeout_ms(10_000_000.0), 3_600_000.0);
+        assert_eq!(clamp_ready_timeout_ms(3_600_000.0), 3_600_000.0);
+        assert_eq!(clamp_ready_timeout_ms(900_000.0), 900_000.0);
         assert_eq!(clamp_ready_timeout_ms(180_000.0), 180_000.0);
-        assert_eq!(clamp_ready_timeout_ms(f64::INFINITY), 600_000.0);
-        assert_eq!(clamp_ready_timeout_ms(f64::NAN), 600_000.0, "읽지 못한 값은 상한으로(무한이 아니다)");
+        assert_eq!(clamp_ready_timeout_ms(f64::INFINITY), 3_600_000.0);
+        assert_eq!(clamp_ready_timeout_ms(f64::NAN), 3_600_000.0, "읽지 못한 값은 상한으로(무한이 아니다)");
     }
 
     #[tokio::test]
@@ -1330,5 +1378,14 @@ mod tests {
         let result = within(stray(&fake, &["api"], Vec::new())).await;
         assert!(result.as_ref().is_err_and(|message| message.contains("읽지 못했습니다")), "{result:?}");
         assert!(!fake.calls().iter().any(|call| call.contains(" exec ")), "읽지 못했는데 찾기를 돌렸다");
+    }
+
+    #[tokio::test]
+    async fn 서비스_상태_조회가_비0으로_끝나면_빈_출력을_멈춘_서비스로_읽지_않는다() {
+        let fake = Fake::new();
+        // 데몬 오류로 ps가 비0·빈 출력으로 끝났다. 건너뛰면 그 서비스의 모르는 프로세스가 통과한다
+        fake.set("ps", "").fail("ps", 1, "Cannot connect to the Docker daemon").set("exec", "9 1 evil\n");
+        let result = within(stray(&fake, &["api"], Vec::new())).await;
+        assert!(result.as_ref().is_err_and(|message| message.contains("읽지 못했습니다") && message.contains("Cannot connect")), "{result:?}");
     }
 }

@@ -223,7 +223,7 @@ fn boolean(input: Option<&JsValue>) -> Outcome {
 
 /// `ready.timeoutSeconds`의 최댓값(초). TS 스키마(`packages/spec/src/schema.ts`의 `READY_TIMEOUT_MAX_SECONDS`)와 같은 값이다.
 /// 최댓값이 없으면 준비되지 않는 서비스를 매초 확인하며 사실상 끝나지 않는다(#1545). 실행 시점에도 같은 값으로 자른다(`jangseung-io`의 `readiness_io`)
-pub const READY_TIMEOUT_MAX_SECONDS: f64 = 600.0;
+pub const READY_TIMEOUT_MAX_SECONDS: f64 = 3600.0;
 
 pub fn http_probe(input: Option<&JsValue>) -> Outcome {
     let Ok(mut obj) = object_start(input) else { return Outcome::failed(input.cloned(), invalid_type(input, "object")) };
@@ -649,13 +649,13 @@ mod tests {
     const BASE: &str = r#"{"version":1,"name":"orders","services":{"web":{"source":"managed","template":"nextjs","path":"web","port":3000,"preview":"browser"}}}"#;
 
     #[test]
-    fn 준비_제한_시간은_600초까지만_받는다() {
+    fn 준비_제한_시간은_3600초까지만_받는다() {
         let with = |value: &str| BASE.replace(r#""preview":"browser""#, &format!(r#""preview":"browser","ready":{{"path":"/","timeoutSeconds":{value}}}"#));
         let path = |segs: &[&str]| segs.iter().map(|seg| Seg::Key((*seg).to_owned())).collect::<Vec<_>>();
-        for ok in ["1", "599", "600"] {
+        for ok in ["1", "900", "3600"] {
             assert!(issues(&with(ok)).is_empty(), "{ok}");
         }
-        for (bad, message) in [("601", "Too big: expected number to be <=600"), ("1000000", "Too big: expected number to be <=600")] {
+        for (bad, message) in [("3601", "Too big: expected number to be <=3600"), ("1000000", "Too big: expected number to be <=3600")] {
             assert_eq!(issues(&with(bad)), vec![(path(&["services", "web", "ready", "timeoutSeconds"]), message.to_owned())], "{bad}");
         }
     }

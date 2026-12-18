@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, open, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -595,13 +595,13 @@ services:
 describe('ready.timeoutSeconds 최댓값(#1545)', () => {
   const withTimeout = (value: string) => ORDERS_SPEC.replace('timeoutSeconds: 600', `timeoutSeconds: ${value}`);
 
-  /** 같은 입력을 선언 읽기(parseSpec)와 프로젝트 읽기(loadProject)가 같게 읽는다: 600은 받고, 그 위·0 이하·소수는 같은 글로 거절한다.
+  /** 같은 입력을 선언 읽기(parseSpec)와 프로젝트 읽기(loadProject)가 같게 읽는다: 3600은 받고, 그 위·0 이하·소수는 같은 글로 거절한다.
    *  둘 다 Rust 스키마로 검증한다(zod 정의는 타입용, #1347) */
-  it('600초까지만 받고 선언 읽기와 프로젝트 읽기가 같은 입력을 같게 읽는다', async () => {
-    for (const value of ['600', '1', '599']) {
+  it('3600초까지만 받고 선언 읽기와 프로젝트 읽기가 같은 입력을 같게 읽는다', async () => {
+    for (const value of ['600', '1', '900', '3600']) {
       expect(parseSpec(withTimeout(value)).services.api).toMatchObject({ ready: { timeoutSeconds: Number(value) } });
     }
-    for (const value of ['601', '1000000', '0', '-1', '1.5']) {
+    for (const value of ['3601', '1000000', '0', '-1', '1.5']) {
       const dir = await mkdtemp(path.join(tmpdir(), 'spec-test-'));
       await writeFile(path.join(dir, 'studio.yaml'), withTimeout(value));
       await writeFile(path.join(dir, 'compose.yaml'), 'services:\n  web: { build: ./web }\n  api: { build: ./api }\n');
@@ -614,13 +614,27 @@ describe('ready.timeoutSeconds 최댓값(#1545)', () => {
       expect(rust.issues, value).toEqual(ts.issues);
     }
     const ok = await mkdtemp(path.join(tmpdir(), 'spec-test-'));
-    await writeFile(path.join(ok, 'studio.yaml'), withTimeout('600'));
+    await writeFile(path.join(ok, 'studio.yaml'), withTimeout('3600'));
     await writeFile(path.join(ok, 'compose.yaml'), 'services:\n  web: { build: ./web }\n  api: { build: ./api }\n');
     await expect(loadProject(ok)).resolves.toBeDefined();
   });
 
   it('최댓값을 넘으면 어떤 글로 거절하는지 알려 준다', () => {
-    expect(captureError(() => parseSpec(withTimeout('601'))).issues).toContain('services.api.ready.timeoutSeconds: Too big: expected number to be <=600');
+    expect(captureError(() => parseSpec(withTimeout('3601'))).issues).toContain('services.api.ready.timeoutSeconds: Too big: expected number to be <=3600');
+  });
+
+  /** 상한이 이미 쓰이는 선언을 거절하면 그 프로젝트를 찾지 못한다(처음 600으로 정했다가 orders 예제의 900을 거절해 e2e가 실패했다) */
+  it('저장소의 예제 선언은 모두 그대로 읽힌다', async () => {
+    const examples = path.resolve(import.meta.dirname, '../../../examples');
+    const names = (await readdir(examples, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    const withSpec: string[] = [];
+    for (const name of names) {
+      const source = await readFile(path.join(examples, name, 'studio.yaml'), 'utf8').catch(() => null);
+      if (source === null) continue;
+      withSpec.push(name);
+      expect(() => parseSpec(source), name).not.toThrow();
+    }
+    expect(withSpec).toContain('orders');
   });
 });
 

@@ -405,7 +405,8 @@ class LocalDockerSandbox implements Sandbox {
     options.signal?.throwIfAborted();
 
     // 준비된 서비스마다 그때 떠 있던 프로세스를 기준선으로 남긴다(#765). 검증 게이트는 그 뒤에 생긴 것만 모르는 프로세스로 본다
-    await Promise.all(startingManaged.map(([name]) => this.#recordProcessBaseline(name, options.signal)));
+    // 기준선 읽기(서비스마다 `compose exec`)도 준비 확인과 같은 동시 수 상한을 둔다(#1545). 선언 파일의 서비스 수만큼 자식을 한꺼번에 띄우지 않는다
+    await mapWithLimit(startingManaged, READY_CHECK_CONCURRENCY, ([name]) => this.#recordProcessBaseline(name, options.signal));
     options.signal?.throwIfAborted();
 
     // 서비스가 모두 준비된 직후 한 번 stats를 읽어 기동 중 받은 바이트를 알린다
