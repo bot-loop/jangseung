@@ -19208,3 +19208,19 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
   - 진짜 claude·desk·docker로는 돌려 보지 않았다.
 - **덧붙임(2026-12-18, #1907)**: 다시 켜기(`resumeSession`)의 찾기(`resumeSecretFinder`)도 작업 복사본 `studio.yaml`의 지문을 **선언을 읽기 전에** 잡아 `basisUnchanged`로 달고, 커밋 직전에 다시 본다(`secretSpecStamp`·`stampUnreadable`은 `checkpoint-secrets.ts`로 옮겼다). 읽지 못한 지문은 같아도 믿지 않는다. Rust 엔진의 다시 켜기(복사 모드만 옮겼다)는 문서 지키기가 이미 `commit_docs`의 `spec_basis`·`call_guarded`를 지나 이 확인을 한다. 트러블슈팅 1160.
 - **덧붙임(2026-12-18, #1911)**: 확인을 호출자의 신고에 맡기면 새 호출이 신고를 빠뜨릴 때 틈이 다시 생긴다. 코어(`commit`·`commitPaths`)는 `hasFindSecrets`가 참인데 `hasBeforeCommit`이 없으면 커밋 직전에 `BASIS_CHANGED_REFUSED`로 거절한다(스테이징·제외 폴더는 확인이 거절한 때와 같이 되돌림). 찾기를 쓰지 않는 커밋은 근거가 없어 그대로다. 운영 호출은 모두 신고하고 있었고(Node `basisUnchanged`가 있는 찾기, Rust `call_guarded`·`commit_checkpoint_with(.., true)`), 신고 없이 찾기를 쓰던 것은 시험과 시험 전용 `commit_checkpoint`뿐이라 그것들을 신고하게 고쳤다. 트러블슈팅 1170.
+
+## ADR-359 프로젝트는 플랫폼 edge의 서비스 이름을 쓸 수 없고 정책은 edge의 포트 공개도 루프백에만 허용한다
+
+- 날짜: 2026-12-18 · 상태: 채택 · 이슈 #1918(#1545의 5번). 지원 범위(`docs/status.md`)의 "마지막 실제 확인" 날짜는 고치지 않는다(시험과 `compose config`·`docker create`만 돌렸다)
+- 관련: ADR-024(edge 하나만 외부로), 트러블슈팅 1200
+- **맥락**: override는 플랫폼 edge를 서비스 `b-studio-edge`로 정의하고, 컨테이너 정책은 compose 이름표가 그 이름인 컨테이너를 edge로 보아 포트 공개 검사를 건너뛰고 egress 네트워크를 허용한다. 프로젝트의 compose 파일(또는 `include:`로 들여온 파일)이 같은 이름의 서비스를 정의하면 compose가 두 정의를 합친다. override가 정하지 않은 키(`entrypoint`, `working_dir`, 환경 변수 더하기)와 목록으로 합쳐지는 키(`ports`)에 프로젝트 값이 남는다(compose v2.31 `config`로 확인). 이름은 우리 것이고 내용 일부는 프로젝트 것인 컨테이너가 edge 예외를 받는다.
+- **결정**
+  1. **켜기 전에 거절한다(막는 쪽).** `load_git_mask`가 이미 읽는 `compose config`(`up`과 같은 파일·프로젝트 폴더·환경, 모든 프로필, `include`·`extends`를 푼 결과)의 `services`에 `b-studio-edge`가 있으면 마스크를 계산하기 전에 멈춘다. 세 자리(up 시도마다, Node 바인딩, Rust 엔진의 샌드박스 만들기)가 모두 이 함수를 지나고 기존 `LoadProblem::Mask` 길로 글이 나간다. 비교는 compose가 서비스를 합치는 규칙대로 글자 그대로다(대소문자가 다르면 compose가 합치지 않고 정책도 edge로 보지 않는다).
+  2. **정책도 edge의 공개 주소를 본다.** 확인과 `up` 사이에 파일이 바뀌어도, 만든 컨테이너(시작 전)를 보는 정책에서 edge의 `PortBindings`가 모두 `HostIp: "127.0.0.1"`인지 본다. override는 늘 루프백에만 공개한다. 빈 값·없음(docker는 모든 주소에 연다)·`0.0.0.0`·`::`·모르는 모양은 "edge의 루프백 밖 포트 공개"로 잡는다. 이 판정은 허용(여는 쪽)이라 override가 쓰는 주소 하나만 맞는 것으로 본다.
+- **고르지 않은 것**
+  - override 서비스에 YAML `!override` 태그를 달아 프로젝트 정의를 통째로 지우기: compose v2.31에서는 직접 정의와 `include` 모두 지워졌다. 하지만 override는 JSON으로 쓰므로(`write_override`) 태그를 쓸 수 없다. 형식을 바꾸면 override를 읽는 다른 자리까지 바뀐다.
+  - 로더(`spec_load`)에서 compose.yaml 글의 이름만 보기: 로더는 `include`를 풀지 않아 들여온 파일의 이름을 못 본다.
+- **한계**
+  - 거절은 `compose config`를 읽은 뒤 `up`이 파일을 다시 읽기 전까지의 창이 있다. 그 창에 이름을 더하면 정책이 공개 주소는 잡지만, 합쳐진 `entrypoint`·환경 변수는 정책이 보지 않는다(edge 이미지의 기본값과 견줄 기준이 정책에 없다). 같은 창은 기존 `.git` 마스크 계산에도 있다.
+  - 실제 컨테이너로 edge를 끝까지 띄워 확인하지는 않았다. 공개 모양은 `docker create`(busybox, 시작 안 함)의 inspect로 확인했다(`{"HostIp":"127.0.0.1","HostPort":""}`).
+  - 호출자 이름 `studio`는 정책이 이미 거절하므로 켜기 전 거절에 넣지 않았다.

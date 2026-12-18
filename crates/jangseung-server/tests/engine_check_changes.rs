@@ -64,7 +64,7 @@ impl World {
         std::fs::write(dir.join("compose.yaml"), COMPOSE_YAML).unwrap();
         std::fs::write(dir.join("app/readme.txt"), "데모\n").unwrap();
         std::fs::write(world.bin.join("http.port"), "1").unwrap();
-        std::fs::write(world.bin.join("ans/config.out"), "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}").unwrap();
+        std::fs::write(world.bin.join("ans/config.out"), "{\"name\":\"x\",\"services\":{\"app\":{}}}").unwrap();
         world
     }
 

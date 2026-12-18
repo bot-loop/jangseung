@@ -35,7 +35,7 @@ fn rows() -> String {
 
 fn success_answers() -> Vec<(String, String)> {
     let pairs: [(&str, String); 9] = [
-        ("config.out", "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}".to_owned()),
+        ("config.out", "{\"name\":\"x\",\"services\":{\"app\":{}}}".to_owned()),
         ("list.out", "c1\nc2\n".to_owned()),
         ("inspect.out", INSPECT.to_owned()),
         ("statslist.out", "c1\nc2\n".to_owned()),
@@ -251,7 +251,7 @@ struct Session {
 }
 
 async fn make_session(world: &World, engine: &Engine, answers: Vec<(String, String)>) -> Session {
-    make_session_with_config(world, engine, "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}", answers).await
+    make_session_with_config(world, engine, "{\"name\":\"x\",\"services\":{\"app\":{}}}", answers).await
 }
 
 async fn make_session_with_config(world: &World, engine: &Engine, config: &str, answers: Vec<(String, String)>) -> Session {
@@ -505,7 +505,7 @@ async fn 부가_서비스와_꺼_둔_서비스는_다시_띄우지_않고_docker
     let inspect = format!("{},{}]", INSPECT.trim_end_matches(']'), db);
     let rows_with_db = format!("{}{{\"Service\":\"db\",\"State\":\"running\"}}\n", rows());
     let answers = with(success_answers(), &[("list.out", "c1\nc2\nc3\n"), ("inspect.out", &inspect), ("state.b-studio-edge.out", &rows_with_db), ("state.db.out", &rows_with_db)]);
-    let session = make_session_with_config(&world, &engine, "{\"name\":\"x\",\"services\":{\"app\":{},\"db\":{},\"cache\":{},\"b-studio-edge\":{}}}", answers).await;
+    let session = make_session_with_config(&world, &engine, "{\"name\":\"x\",\"services\":{\"app\":{},\"db\":{},\"cache\":{}}}", answers).await;
     let handlers: Arc<dyn GatewayHandlers> = engine.app.terminal_handlers(&session.id).await.unwrap();
     boot_by_tool(&handlers).await;
     let before = world.calls().len();

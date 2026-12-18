@@ -940,7 +940,7 @@ async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 }
 
 async fn make_session(world: &World, engine: &Engine) -> String {
-    world.answers(&[("config.out", "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}")]);
+    world.answers(&[("config.out", "{\"name\":\"x\",\"services\":{\"app\":{}}}")]);
     let made = send(engine, "POST", "/api/sessions", Some(r#"{"projectId":"demo"}"#)).await;
     assert_eq!(made.status(), 201, "{}", String::from_utf8_lossy(&made.body));
     let id = json_of(&made)["id"].as_str().unwrap().to_owned();
