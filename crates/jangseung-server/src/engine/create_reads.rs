@@ -405,6 +405,40 @@ impl GitMemory {
     }
 }
 
+impl GitMemory {
+    /// 이 엔진이 쓴 저장 파일의 `git`을 읽는다(`to_value`의 역). **우리가 쓰는 꼴만** 받는다: 객체이고 `branch`는 빈 글자가 아닌 글자, `lastCheckpoint`는 40자리 소문자 16진수,
+    /// `originUrl`은 없거나 글자이고, 그 밖의 키가 없다. 그 밖(Node가 쓴 모르는 꼴·손상)은 `None`이다. 여는 쪽(이 값으로 되돌리기·체크포인트를 부른다)이라 모르면 받지 않는다
+    pub fn from_value(value: &JsValue) -> Option<GitMemory> {
+        let JsValue::Obj(object) = value else { return None };
+        if object.entries().iter().any(|(key, _)| !matches!(key.as_str(), "branch" | "lastCheckpoint" | "originUrl")) {
+            return None;
+        }
+        let branch = object.get("branch").and_then(JsValue::as_str).filter(|branch| !branch.is_empty())?;
+        let last_checkpoint = object.get("lastCheckpoint").and_then(JsValue::as_str).filter(|sha| super::checkpoint_state::is_sha(sha))?;
+        let origin_url = match object.get("originUrl") {
+            None => None,
+            Some(JsValue::Str(url)) => Some(url.clone()),
+            Some(_) => return None,
+        };
+        Some(GitMemory { branch: branch.to_owned(), last_checkpoint: last_checkpoint.to_owned(), origin_url })
+    }
+}
+
+/// 프로젝트 폴더가 작업 폴더의 하위 폴더인가(모노레포 하위 폴더 프로젝트, 체크포인트 저장소의 `b-studio.subdir`). 하위 폴더 이름을 돌려주고 없으면 빈 글자다.
+/// 저장소를 읽지 못하면 모른다(보관 세션 이어받기가 프로젝트 폴더를 정하는 데 쓴다)
+pub async fn repository_subdir(place: &RepoPlace) -> Result<String, ReadFailure> {
+    let mut repo = open_repo(place);
+    let info = match repo.repository().await {
+        Ok(info) => info,
+        Err(_) => return unknown("저장소 정보를 읽지 못했습니다"),
+    };
+    match info.get("subdir") {
+        None => Ok(String::new()),
+        Some(Value::String(subdir)) => Ok(subdir.clone()),
+        Some(_) => unknown("저장소의 하위 폴더 값이 글자가 아닙니다"),
+    }
+}
+
 /// `initialGitMemory(checkpoints)`: HEAD와 브랜치를 읽지 못했거나 분리된 HEAD면 없다. 원격 주소를 읽지 못했으면 기억하지 않는다
 pub async fn initial_git_memory(place: &RepoPlace) -> Result<Option<GitMemory>, ReadFailure> {
     let repo = open_repo(place);
@@ -721,5 +755,26 @@ mod tests {
         assert!(token_limit(&env("0")).is_err());
         assert!(token_limit(&env("1.5")).is_err());
         assert!(token_limit(&env("99999999999999999999")).is_err());
+    }
+
+    #[test]
+    fn 저장_파일의_git_기억은_이_엔진이_쓴_꼴만_읽는다() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let read = |text: &str| GitMemory::from_value(&js_json::parse(text).unwrap());
+        let ok = format!(r#"{{"branch":"b-studio/x","lastCheckpoint":"{sha}","originUrl":"https://example.invalid/a.git"}}"#);
+        assert_eq!(read(&ok), Some(GitMemory { branch: "b-studio/x".to_owned(), last_checkpoint: sha.to_owned(), origin_url: Some("https://example.invalid/a.git".to_owned()) }));
+        assert_eq!(read(&format!(r#"{{"branch":"b","lastCheckpoint":"{sha}"}}"#)).map(|memory| memory.origin_url), Some(None));
+        for bad in [
+            r#"{"branch":"","lastCheckpoint":"0123456789abcdef0123456789abcdef01234567"}"#.to_owned(),
+            r#"{"branch":"b","lastCheckpoint":"0123456789ABCDEF0123456789abcdef01234567"}"#.to_owned(),
+            r#"{"branch":"b","lastCheckpoint":"abc"}"#.to_owned(),
+            format!(r#"{{"branch":"b","lastCheckpoint":"{sha}","originUrl":5}}"#),
+            format!(r#"{{"branch":"b","lastCheckpoint":"{sha}","extra":1}}"#),
+            format!(r#"{{"branch":7,"lastCheckpoint":"{sha}"}}"#),
+            "[]".to_owned(),
+            "null".to_owned(),
+        ] {
+            assert_eq!(read(&bad), None, "{bad}");
+        }
     }
 }

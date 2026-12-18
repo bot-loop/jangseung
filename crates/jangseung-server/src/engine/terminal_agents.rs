@@ -191,6 +191,58 @@ impl AgentLedger {
     }
 }
 
+impl Bucket {
+    /// `to_value`의 역(저장 파일에서). 꼴이 맞지 않으면 `None`
+    fn from_value(value: &JsValue) -> Option<Bucket> {
+        let JsValue::Obj(object) = value else { return None };
+        let JsValue::Obj(models) = object.get("usageByModel")? else { return None };
+        let mut usage_by_model = Vec::new();
+        for (model, usage) in models.entries() {
+            let JsValue::Obj(tokens) = usage else { return None };
+            let number = |key: &str| match tokens.get(key) {
+                Some(JsValue::Num(count)) => Some(*count),
+                _ => None,
+            };
+            usage_by_model.push((model.clone(), Tokens { input_tokens: number("inputTokens")?, output_tokens: number("outputTokens")?, cache_read_tokens: number("cacheReadTokens")?, cache_write_tokens: number("cacheWriteTokens")? }));
+        }
+        let number = |key: &str| match object.get(key) {
+            Some(JsValue::Num(count)) => Some(*count),
+            _ => None,
+        };
+        let cli_cost_usd = match object.get("cliCostUsd") {
+            None => None,
+            Some(JsValue::Num(cost)) => Some(*cost),
+            Some(_) => return None,
+        };
+        Some(Bucket { usage_by_model, cli_cost_usd, calls: number("calls")?, last_usage_at: number("lastUsageAt")? })
+    }
+}
+
+impl AgentLedger {
+    /// 저장 파일의 `agentLedger`를 되살린다(`restoreAgentLedger`의 이 엔진 몫). **이 엔진이 쓴 꼴만** 받는다: 읽은 값을 다시 저장 꼴(`to_value`)로 써서 글자까지 같을 때만 `Some`이다.
+    /// Node가 쓴 장부(서브에이전트 신호 `doneAt`·`toolUses`, Codex 자식 `children`·`pendingNames`)나 손상된 값은 이 엔진이 같게 이어 간다고 확신할 수 없어 `None`이다(조용히 버리지 않고 부르는 쪽이 모른다고 답한다)
+    pub fn restore(value: &JsValue) -> Option<AgentLedger> {
+        let JsValue::Obj(object) = value else { return None };
+        let pairs = |key: &str| -> Option<Vec<(String, Bucket)>> {
+            let JsValue::Arr(items) = object.get(key)? else { return None };
+            items
+                .iter()
+                .map(|item| match item {
+                    JsValue::Arr(pair) if pair.len() == 2 => Some((pair[0].as_str()?.to_owned(), Bucket::from_value(&pair[1])?)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let other = match object.get("other") {
+            None => None,
+            Some(bucket) => Some(Bucket::from_value(bucket)?),
+        };
+        let ledger = AgentLedger { main: Bucket::from_value(object.get("main")?)?, claude: pairs("claude")?, conversations: pairs("conversations")?, other };
+        // 우리가 쓴 꼴과 글자까지 같아야 한다: 모르는 키·`children`·`pendingNames`가 비어 있지 않음·`doneAt`이 든 칸·상한을 넘는 칸은 여기서 걸린다
+        (jangseung_guard::js_json::stringify(&ledger.to_value()) == jangseung_guard::js_json::stringify(value)).then_some(ledger)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +303,29 @@ mod tests {
         ledger.note_usage(&call("m", 1.0, 1, Some(0.5), None, None));
         let text = jangseung_guard::js_json::stringify(&ledger.to_value());
         assert_eq!(text, r#"{"version":1,"main":{"usageByModel":{"m":{"inputTokens":1,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0}},"calls":1,"lastUsageAt":1,"cliCostUsd":0.5},"claude":[],"conversations":[],"children":[],"pendingNames":[]}"#);
+    }
+
+    #[test]
+    fn 저장_파일의_장부는_이_엔진이_쓴_꼴만_되살린다() {
+        let mut ledger = AgentLedger::default();
+        ledger.note_usage(&call("m", 1.0, 1, Some(0.5), None, None));
+        ledger.note_usage(&call("m", 2.0, 2, None, Some("서브"), None));
+        ledger.note_usage(&call("m", 3.0, 3, None, None, Some("대화")));
+        let value = ledger.to_value();
+        assert_eq!(AgentLedger::restore(&value), Some(ledger));
+        let text = jangseung_guard::js_json::stringify(&value);
+        let parse = |text: &str| jangseung_guard::js_json::parse(text).unwrap();
+        // Node가 쓴 칸(`doneAt`)·Codex 자식·모르는 키·모르는 꼴은 되살리지 않는다
+        for broken in [
+            text.replace("\"children\":[]", "\"children\":[{\"spawnedAt\":1}]"),
+            text.replace("\"pendingNames\":[]", "\"pendingNames\":[[\"a\"]]"),
+            text.replacen("\"calls\":1", "\"calls\":1,\"doneAt\":9", 1),
+            text.replacen("{\"version\":1", "{\"extra\":1,\"version\":1", 1),
+            text.replace("\"version\":1", "\"version\":2"),
+            text.replacen("\"inputTokens\":1", "\"inputTokens\":\"1\"", 1),
+        ] {
+            assert_eq!(AgentLedger::restore(&parse(&broken)), None, "{broken}");
+        }
+        assert_eq!(AgentLedger::restore(&parse("[]")), None);
     }
 }

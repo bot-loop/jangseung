@@ -537,10 +537,11 @@ async fn 멈추지_않은_세션과_멈추는_중인_세션은_409이고_아무�
 }
 
 #[tokio::test]
-async fn 없는_세션은_404이고_보관_세션은_501이며_모르는_경로와_메서드는_이_라우트가_아니다() {
+async fn 없는_세션은_404이고_이_엔진이_쓰는_꼴이_아닌_보관_세션은_501이며_모르는_경로와_메서드는_이_라우트가_아니다() {
     let _serial = SERIAL.lock().await;
     let world = World::new(STUDIO_YAML, COMPOSE_YAML).await;
-    // 이 프로세스가 만들지 않은(복구로 올린) 보관 세션: 죽은 pid가 주인이고 멈춘 상태
+    // 이 프로세스가 만들지 않은(복구로 올린) 보관 세션: 죽은 pid가 주인이고 멈춘 상태. 손으로 쓴 파일이라 이 엔진이 쓰는 꼴(미리보기 토큰·원본의 바뀐 파일 수)이 아니다.
+    // 이 엔진이 쓴 보관 세션을 이어받는 길은 `engine_resume_archived`가 본다(ADR-371)
     let mut child = std::process::Command::new("true").spawn().unwrap();
     let dead = child.id();
     child.wait().unwrap();
@@ -558,7 +559,7 @@ async fn 없는_세션은_404이고_보관_세션은_501이며_모르는_경로�
 
     let archived = resume(&engine, "aaaaaaaa").await;
     assert_eq!(archived.status(), 501, "{}", text_of(&archived));
-    assert!(error_of(&archived).contains("아직 옮기지 않아"), "{}", error_of(&archived));
+    assert!(error_of(&archived).contains("이 엔진이 쓰는 꼴이 아니어서"), "{}", error_of(&archived));
     assert_eq!(std::fs::read(&stored).unwrap(), before, "보관 세션의 저장 파일이 바뀌었다");
     assert_eq!(snapshot(&engine, "aaaaaaaa").await["status"], "stopped");
     // 501 뒤에도 "이어받는 중"이 남지 않는다(같은 답을 또 받는다)

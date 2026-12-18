@@ -1,13 +1,13 @@
 //! 다시 켜기 라우트(#1855, ADR-347): `POST /api/sessions/:id/resume`. Node(`app/api/sessions/[id]/resume/route.ts`, `lib/server/sessions.ts`의 `resumeSession`·`startBoot`·`boot(resumed)`)를 옮겼다.
 //! 멈춘 세션을 같은 작업 복사본으로 **새 샌드박스**에서 다시 띄운다. 판정은 새로 만들지 않았다: 받을지(없음 404·멈추지 않음 409·이미 이어받는 중 409)는 레지스트리 코어의 `begin_resume`이,
-//! 저장 파일이 가리키는 폴더가 이 세션의 폴더인지는 수명 코어의 `resume_check`가, 끝나지 못한 요청을 닫는 이벤트는 기록 코어의 `close_unfinished`가 정한다.
+//! 저장 파일이 가리키는 폴더가 이 세션의 폴더(보관 세션은 복구가 읽어 온 폴더)인지는 수명 코어의 `resume_check`가, 끝나지 못한 요청을 닫는 이벤트는 기록 코어의 `close_unfinished`가 정한다.
 //! 이 모듈은 권한 → 코어 판정 → 읽기 → 효과를 **잇는다**. 켜기는 `boot_run`의 켜기 작업을 그대로 쓴다(notice 없이, ready 앞에 `resumed`). 켜기 시작은 새 켜기 값을 표에 넣기 전에 상태 코어에서 받는다(`claim_resumed_boot`): 표에 보인 뒤 지금 켜기가 먼저 받아 `resumed` 없이 켜는 틈을 두지 않는다.
 //!
 //! # 순서 (Node와 같다)
 //! 1. 권한(`authorizeSessionTerminalDriver`, 취소 라우트와 같은 `driver_refusal`): 세션을 바꿀 권한 → 인증을 켠 서버에서 세션 터미널을 쓸 수 있으면 만든 사람만(관리자도 안 된다·없는 세션 404).
 //!    로그인(401)·다른 출처(403)·로컬 토큰은 앞단(`auth::decide`)이 먼저 본다.
 //! 2. 코어 판정(`registry.begin_resume`): 없으면 404, 멈추지 않았으면(켜는 중·켜짐·멈추는 중·idle) 409, 이미 이어받는 중이면 409. 통과하면 "이어받는 중"이 되고 끝나면(성공·실패·패닉) 푼다(`Resuming`).
-//! 3. 확인(아무것도 바꾸지 않는다): 백엔드 허용(409) → 저장 파일의 폴더(409) → 작업 복사본이 있는가(409) → 프로젝트 읽기와 시크릿·평가 자산·계약·서비스 선택·켜기 거름(이른 거절만) → 마지막 체크포인트의 시크릿 선언(#1859, 501) → 토큰 한도·제공자 설정.
+//! 3. 확인(아무것도 바꾸지 않는다): (보관 세션은 정리 중이면 409) 백엔드 허용(409) → 저장 파일의 폴더(409) → 작업 복사본이 있는가(409) → 프로젝트 읽기와 시크릿·평가 자산·계약·서비스 선택·켜기 거름(이른 거절만) → 마지막 체크포인트의 시크릿 선언(#1859, 501) → 토큰 한도·제공자 설정.
 //! 4. 효과: 문서를 지키고 남은 변경을 보관본을 남기고 버림(`discardWorkingCopy`) → **버린 뒤의 프로젝트를 다시 읽고 같은 확인을 다시 돎**(새 샌드박스·스냅샷·켜기는 이 값만 쓴다) → 체크포인트 목록·저장소 설명·Git 기억 → 기록(`trimmedHistory` + `closeUnfinished`) →
 //!    새 샌드박스(`provider.create`) → 표의 세션을 새 세션으로 바꿔 끼움(스냅샷 `starting`·기록·샌드박스 id·켜기 값) → 레지스트리 등록 → 알림 → 듣는 쪽에 되감기 열 → 켜기 시작 → 202와 스냅샷.
 //!
@@ -17,11 +17,14 @@
 //! - 다시 켜기는 멈춘 상태를 **푸는** 쪽이다. 그래서 멈출 때 지운 상태는 되살리지 않는다: 확인 선언 변경 허용(`allowCheckChangesNext`)·병합 미리 재생·취소 표시·오류·사용량은 스냅샷에서 지우고,
 //!   담아 둔 위반·사람 기다림 표시·사용량 끊김·알림 글·실행 자리는 새 켜기 값(`LiveBoot::resumed`)이 새로 시작한다. 이어지는 것은 저장 파일에 실린 값뿐이다(CLI 대화·사용량 장부·게이트를 거친 체크포인트).
 //! - 동시에 온 두 요청: 코어의 "이어받는 중"이 둘째를 409로 막는다. 첫째가 끝나면 새 세션이 `starting`이라 다음 요청도 409다. 샌드박스·켜기·터미널은 하나다.
+//! - 보관 세션의 옛 켜기 값(`archived_boot`)은 읽기뿐이다: 폴더 확인(`resume_check`) **뒤에** 만들고, 만들며 git을 읽는 것 말고는 바꾸지 않는다. 저장 꼴 확인은 **여는 쪽을 좁히는 허용 목록**이라 모르는 키·꼴은 받지 않고 501이다.
 //! - 지우기와 겹침: 이 작업은 세션별 잠금(`session_lock`)을 쥔 채 돈다. 지우기는 같은 잠금을 기다린 뒤 `starting`을 보고 409로 거절한다(Node는 이어받는 중에도 지운다: 아래 다른 점 4).
 //! - 늦은 저장: 바꿔 끼운 뒤에는 옛 켜기 값의 저장(`persist_now`)이 쓰지 않는다(표의 세션이 쥔 켜기 값이 아니면 쓰지 않는다). 이미 시작한 옛 쓰기는 켜기를 시작하기 전에 끝나기를 기다린다.
 //!
 //! # Node와 다른 점
-//! 1. **보관 세션(이전 프로세스가 남긴 세션)은 501**이다. Node는 저장 파일에서 프로젝트·샌드박스를 다시 만들어 이어 간다. 이 엔진은 그 길(저장 값에서 켜기 값 만들기)을 옮기지 않았다. 권한·404·이어받는 중 409는 Node와 같다.
+//! 1. **보관 세션(이전 서버가 남긴 세션)도 이어서 작업한다**(ADR-371). Node처럼 저장 파일에서 옛 켜기 값을 만들어(`archived_boot`: 기억한 Git·CLI 대화·사용량 장부·게이트를 거친 체크포인트·미리보기 토큰·원본의 바뀐 파일 수) 같은 길로 잇고,
+//!    바꿔 끼울 때 이 프로세스가 만든 세션이 된다(`Entry::resume_swap`). 다른 점: 이전 샌드박스 정리가 도는 중이면 기다리지 않고 409(`CLEANING_SANDBOX`, Node는 `await entry.cleanup`), 저장 파일이 이 엔진이 쓰는 꼴이 아니면 501
+//!    (이 엔진이 쓰지 않는 맨 위 키·다른 제공자·꼴이 틀린 Git 기억·Node가 쓴 장부·하위 폴더 프로젝트), 체크포인트 작성자는 지금 서버 환경으로 정한다. 권한·404·이어받는 중 409는 Node와 같다.
 //! 2. 프로젝트는 **버린 뒤에 다시 읽어** 그 값으로 만든다. Node는 버리기 전에 읽은 프로젝트로 샌드박스를 만들어 버린(게이트를 거치지 않은) 변경의 설정이 새 샌드박스에 쓰인다(트러블슈팅 943).
 //!    버리기 전의 읽기는 이른 거절용이다. 버린 뒤의 확인에 걸리면 세션은 멈춘 채, 버린 변경은 보관본에 있고 새 샌드박스는 만들지 않는다. 제공자 설정 오류(500)는 버리기 전에 본다.
 //! 3. 이 엔진이 같게 읽는다고 확신할 수 없는 입력은 501이다: studio.yaml을 읽지 못함(Node는 400과 고칠 길), 저장된 서비스 선택이 있음, 시크릿·평가 자산·계약·databases 선언, 내 폴더 방식, claude-code가 아닌 백엔드.
@@ -49,24 +52,30 @@ use jangseung_session::status::{SessionState, SessionStatus};
 use jangseung_session::SessionRecord;
 use serde_json::{json, Value};
 
-use super::boot_run::{LiveBoot, ResumeInfo};
+use super::boot_run::{ArchivedRestore, LiveBoot, PersistBase, ResumeInfo};
 use super::cancel_run::driver_refusal;
 use super::cleanup::iso_now;
 use super::close_revert::{discard_working_copy, EngineRevertEffects, RevertEffects};
 use super::create;
-use super::create_reads::{describe_repository, initial_git_memory, resolve_service_selection, starting_project_views, token_limit, ReadFailure, RepoPlace};
+use super::create_reads::{describe_repository, initial_git_memory, repository_subdir, resolve_service_selection, starting_project_views, token_limit, GitMemory, ReadFailure, RepoPlace};
+use super::checkpoint_state::read_gated_checkpoints;
+use super::terminal_agents::AgentLedger;
+use super::workdir::git_author;
+use jangseung_io::checkpoint_clone::Author;
 use super::create_run::{declares_evaluation_assets, non_empty_list, CatchPanic};
 use super::json_out;
 use super::recover::INTERRUPTED_BY_STOP;
 use super::sandbox_boot::{contract_declaring_services, screen_project, BootRequest};
-use super::sandbox_create::{create_sandbox, destroy_created, CreatedSandbox, SandboxConfig};
+use super::sandbox_create::{create_sandbox, destroy_created, CreatedSandbox, SandboxConfig, PROVIDER_NAME};
 use super::serve::{error_json, json_body, locked, not_implemented, EngineApp, Shared, NOT_FOUND};
 use super::workdir_files::SPEC_FILE;
 use super::session_effects::notice_event;
 use crate::auth::ManagePolicy;
 
-/// 보관 세션(이전 프로세스가 남긴 세션)의 다시 켜기는 옮기지 않았다(위 다른 점 1)
-pub const ARCHIVED_NOT_MOVED: &str = "이전 서버가 남긴 세션의 이어서 작업하기는 이 엔진이 아직 옮기지 않아 아무것도 바꾸지 않았습니다";
+/// 보관 세션의 이전 샌드박스 정리가 아직 끝나지 않았다(Node는 `await entry.cleanup`으로 기다린다. 이 엔진은 기다리지 않고 거절한다, 위 다른 점 1)
+pub const CLEANING_SANDBOX: &str = "이전 샌드박스를 정리하는 중이라 아직 이어서 작업할 수 없습니다. 정리가 끝난 뒤 다시 시도하세요";
+/// 저장 파일이 이 엔진이 쓰는 꼴이 아니다(Node가 쓴 파일·손상). 아무것도 바꾸지 않았다
+const ARCHIVED_UNKNOWN_SHAPE: &str = "저장 파일이 이 엔진이 쓰는 꼴이 아니어서 이어서 작업하지 않았습니다(아무것도 바꾸지 않았습니다)";
 /// 레지스트리 코어의 글(`begin_resume`)과 같다
 pub const NOT_STOPPED: &str = "샌드박스를 중지한 세션만 이어서 작업할 수 있습니다";
 /// 저장 파일의 폴더가 이 세션의 폴더와 다르다(`resume_check`의 글에서 서버 경로를 뺐다)
@@ -124,11 +133,7 @@ pub(super) async fn resume(app: &Arc<EngineApp>, shared: &Shared, id: &str, user
         if let Err(fail) = app.registry().begin_resume(id, archived) {
             return error_json(fail.status, &fail.message);
         }
-        let guard = Resuming { registry: app.registry().clone(), id: id.to_owned() };
-        if archived {
-            return not_implemented(ARCHIVED_NOT_MOVED);
-        }
-        guard
+        Resuming { registry: app.registry().clone(), id: id.to_owned() }
     };
     let (app, shared, id) = (app.clone(), shared.clone(), id.to_owned());
     let task = tokio::spawn(async move {
@@ -152,7 +157,10 @@ pub(super) async fn resume(app: &Arc<EngineApp>, shared: &Shared, id: &str, user
 
 /// 확인을 지난 값(아무것도 바꾸기 전에 모은다)
 struct Checked {
+    /// 옛 켜기 값. 보관 세션이면 저장 파일에서 만든 값이다(`archived_boot`)
     old: Arc<LiveBoot>,
+    /// 이전 서버가 남긴 세션인가(기록을 저장 상태에서 잇고, 바꿔 끼울 때 이 프로세스가 만든 세션이 된다)
+    archived: bool,
     snapshot: JsValue,
     work_dir: String,
     config: SandboxConfig,
@@ -174,21 +182,123 @@ async fn run(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Response {
     apply(app, shared, id, checked).await
 }
 
+/// 이어받을 세션의 출처
+enum Source {
+    /// 이 프로세스가 만들고 멈춘 세션
+    Live(Arc<LiveBoot>),
+    /// 이전 서버가 남긴 세션: 읽어 온 폴더와 저장 상태(`history`를 뺀 것)
+    Archived { home: String, data: JsValue },
+}
+
+/// 이 엔진이 쓰는 저장 파일의 맨 위 키(`persisted_session_bytes_with`). 그 밖의 키가 있으면 다른 곳(Node)이 쓴 파일이라 이 엔진이 같게 이어 간다고 확신할 수 없다
+const OWN_STORED_KEYS: [&str; 13] = [
+    "version",
+    "savedAt",
+    "owner",
+    "snapshot",
+    "demoIndex",
+    "sourceDirtyFiles",
+    "agentLedger",
+    "terminalConversation",
+    "sandbox",
+    "previewToken",
+    "git",
+    "keptAgentChanges",
+    "gatedCheckpoints",
+];
+
+/// 저장 파일의 `terminalConversation`(`restoreTerminalConversation`): CLI가 claude·codex이고 대화 id가 이어 붙일 수 있는 꼴일 때만 받는다. 아니면 없다(Node처럼 조용히 버린다: 대화를 이어 붙이지 않는 쪽이 안전하다)
+fn restore_conversation(value: Option<&JsValue>) -> Option<(String, String)> {
+    let value = value?;
+    let cli = value.prop("cli").and_then(JsValue::as_str).filter(|cli| matches!(*cli, "claude" | "codex"))?;
+    let conversation = value.prop("id").and_then(JsValue::as_str).filter(|id| jangseung_session::terminal::gateway::is_resumable_conversation(id))?;
+    Some((cli.to_owned(), conversation.to_owned()))
+}
+
+/// 보관 세션의 옛 켜기 값을 저장 파일에서 만든다(`resumeSession`의 `data = entry.data` 갈래, ADR-371). **여는 쪽**이다(이 값으로 작업 복사본을 되돌리고 새 샌드박스를 만든다): 모르면 501이다.
+/// 읽는 것: 맨 위 키가 이 엔진이 쓰는 키뿐인가·샌드박스 제공자·미리보기 토큰·원본의 바뀐 파일 수·기억한 Git(`git`)·사용량 장부(`agentLedger`)·CLI 대화(`terminalConversation`)·게이트를 거친 체크포인트(`gatedCheckpoints`).
+/// 프로젝트 폴더는 작업 복사본 그대로여야 한다(하위 폴더 프로젝트는 모른다). 아무것도 만들거나 바꾸지 않는다(git 읽기뿐)
+async fn archived_boot(app: &Arc<EngineApp>, data: &JsValue, home: &str) -> Result<Arc<LiveBoot>, Response> {
+    let unknown = |reason: &str| not_implemented(&format!("{reason}(아무것도 바꾸지 않았습니다)"));
+    let JsValue::Obj(fields) = data else { return Err(not_implemented(ARCHIVED_UNKNOWN_SHAPE)) };
+    if let Some((key, _)) = fields.entries().iter().find(|(key, _)| !OWN_STORED_KEYS.contains(&key.as_str())) {
+        eprintln!("[b-studio] 보관 세션의 저장 파일에 이 엔진이 쓰지 않는 값이 있어 이어서 작업하지 않았습니다: {key}");
+        return Err(not_implemented(ARCHIVED_UNKNOWN_SHAPE));
+    }
+    let sandbox = data.prop("sandbox");
+    let (Some(sandbox_id), Some(provider)) = (sandbox.and_then(|sandbox| sandbox.prop("id")).and_then(JsValue::as_str), sandbox.and_then(|sandbox| sandbox.prop("provider")).and_then(JsValue::as_str)) else {
+        return Err(not_implemented(ARCHIVED_UNKNOWN_SHAPE));
+    };
+    if provider != PROVIDER_NAME {
+        return Err(unknown("저장 파일의 샌드박스 제공자가 지금 제공자가 아니어서 이어서 작업하지 않았습니다"));
+    }
+    let Some(preview_token) = data.prop("previewToken").and_then(JsValue::as_str).map(str::to_owned) else { return Err(not_implemented(ARCHIVED_UNKNOWN_SHAPE)) };
+    let source_dirty_files = match data.prop("sourceDirtyFiles") {
+        Some(JsValue::Num(count)) if count.is_finite() && *count >= 0.0 && count.fract() == 0.0 && *count < 1e9 => *count as usize,
+        _ => return Err(not_implemented(ARCHIVED_UNKNOWN_SHAPE)),
+    };
+    // 검증 안 된 에이전트 변경 기억은 내 폴더 방식에만 있다(그 방식은 위에서 501이다). 있으면 우리가 쓰는 꼴이 아니다
+    if data.prop("keptAgentChanges").is_some() {
+        return Err(unknown("저장 파일에 내 폴더 방식의 변경 기억이 있어 이어서 작업하지 않았습니다"));
+    }
+    let git = match data.prop("git") {
+        None => None,
+        Some(value) => match GitMemory::from_value(value) {
+            Some(memory) => Some(memory),
+            None => return Err(unknown("저장 파일의 Git 기억이 이 엔진이 쓰는 꼴이 아니어서 이어서 작업하지 않았습니다")),
+        },
+    };
+    let agent_ledger = match data.prop("agentLedger") {
+        None => None,
+        Some(value) => match AgentLedger::restore(value) {
+            Some(ledger) => Some(ledger),
+            None => return Err(unknown("저장 파일의 사용량 장부가 이 엔진이 쓰는 꼴이 아니어서 이어서 작업하지 않았습니다")),
+        },
+    };
+    let restored = ArchivedRestore { terminal_conversation: restore_conversation(data.prop("terminalConversation")), agent_ledger, gated_checkpoints: read_gated_checkpoints(data.prop("gatedCheckpoints")) };
+    // 프로젝트 폴더: 작업 폴더 그대로여야 한다. 하위 폴더 프로젝트(모노레포)는 모른다
+    let place = RepoPlace { root: home.to_owned(), git_bin: app.git_bin().to_owned(), git_dir: None };
+    match repository_subdir(&place).await.map_err(from_read)?.as_str() {
+        "" => {}
+        _ => return Err(unknown("하위 폴더 프로젝트(모노레포)의 보관 세션은 이 엔진이 이어서 작업하지 않습니다")),
+    }
+    // 체크포인트 작성자: Node처럼 지금 서버 환경으로 정한다(`gitAuthor()`). 만들 때와 다르면 우리 커밋을 알아보지 못해 통과 기록을 믿지 않는 쪽(막는 쪽)으로 틀린다
+    let process_env = app.process_env();
+    let value = |key: &str| jangseung_guard::env_name::lookup_env_pairs(&process_env, key).map(str::to_owned);
+    let author = git_author(value("JANGSEUNG_GIT_AUTHOR_NAME").as_deref(), value("JANGSEUNG_GIT_AUTHOR_EMAIL").as_deref()).unwrap_or_else(Author::default_author);
+    let Some(state) = SessionState::new(SessionStatus::Idle).map(Arc::new) else { return Err(not_implemented("옛 세션의 상태를 만들지 못했습니다")) };
+    let project = object(vec![("root", Some(JsValue::str(home)))]);
+    let created = CreatedSandbox::archived_placeholder(sandbox_id, home);
+    let persist = PersistBase { preview_token, git, source_dirty_files, state_dir: home.to_owned(), local_work_dir: None, author };
+    Ok(Arc::new(LiveBoot::archived(created, project, state, persist, restored)))
+}
+
 /// 3) 아무것도 바꾸지 않는 확인
 async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checked, Response> {
     let env = app.env().clone();
-    let (old, snapshot) = {
+    let (source, snapshot) = {
         let engine = locked(shared);
         let Some(entry) = engine.get(id) else { return Err(error_json(404, NOT_FOUND)) };
-        if !entry.is_created_here() {
-            return Err(not_implemented(ARCHIVED_NOT_MOVED));
-        }
-        let Some(old) = entry.live_boot() else { return Err(not_implemented(LIVE_NOT_READY)) };
-        (old, entry.snapshot().clone())
+        let source = if entry.is_created_here() {
+            let Some(old) = entry.live_boot() else { return Err(not_implemented(LIVE_NOT_READY)) };
+            Source::Live(old)
+        } else {
+            // 이전 서버가 남긴 세션(ADR-371). 이전 샌드박스를 정리하는 중이면 정리의 늦은 저장이 새 저장 파일을 덮을 수 있어 거절한다
+            if text_of(entry.snapshot(), "error") == Some(super::recover::CLEANING_UP) {
+                return Err(error_json(409, CLEANING_SANDBOX));
+            }
+            let (Some(home), Some(data)) = (entry.home().and_then(|home| home.to_str()).map(str::to_owned), entry.data().cloned()) else {
+                return Err(not_implemented(ARCHIVED_UNKNOWN_SHAPE));
+            };
+            Source::Archived { home, data }
+        };
+        (source, entry.snapshot().clone())
     };
-    // 코어 판정을 지났으므로 멈춘 세션이다. 잠금을 기다리는 사이 바뀌었으면(그럴 길은 없다) 같은 글로 닫는다
-    if old.state().status() != SessionStatus::Stopped || old.state().stopping() {
-        return Err(error_json(409, NOT_STOPPED));
+    // 코어 판정을 지났으므로 멈춘 세션이다. 잠금을 기다리는 사이 바뀌었으면(그럴 길은 없다) 같은 글로 닫는다. 보관 세션의 스냅샷은 늘 `stopped`다(`archived_snapshot`)
+    match &source {
+        Source::Live(old) if old.state().status() != SessionStatus::Stopped || old.state().stopping() => return Err(error_json(409, NOT_STOPPED)),
+        Source::Archived { .. } if text_of(&snapshot, "status") != Some("stopped") => return Err(error_json(409, NOT_STOPPED)),
+        _ => {}
     }
     // `assertResumableBackend`: 이 엔진은 claude-code 세션만 만든다. 그 밖은 모른다
     let backend = text_of(&snapshot, "backend").or_else(|| text_of(&snapshot, "mode"));
@@ -203,7 +313,11 @@ async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checke
     if workspace.as_deref() == Some("local") {
         return Err(not_implemented("내 폴더 방식 세션의 이어서 작업하기는 이 엔진이 옮기지 않았습니다(아무것도 바꾸지 않았습니다)"));
     }
-    if let Err(fail) = resume_check(old.state_dir(), workspace.as_deref(), &work_dir, state_dir.as_deref()) {
+    let home = match &source {
+        Source::Live(old) => old.state_dir().to_owned(),
+        Source::Archived { home, .. } => home.clone(),
+    };
+    if let Err(fail) = resume_check(&home, workspace.as_deref(), &work_dir, state_dir.as_deref()) {
         eprintln!("[b-studio] 세션 {id}를 이어서 작업하지 않았습니다: {}", fail.message);
         return Err(error_json(fail.status, HOME_MISMATCH));
     }
@@ -215,6 +329,11 @@ async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checke
         eprintln!("[b-studio] 세션 {id}의 작업 복사본이 없어 이어서 작업하지 않았습니다: {work_dir}");
         return Err(error_json(409, NO_WORK_COPY));
     }
+    // 보관 세션의 옛 켜기 값: 폴더가 이 세션의 폴더임을 확인한 **뒤에** 저장 파일에서 만든다(확인 전에는 저장 파일이 가리키는 폴더에서 git을 읽지 않는다)
+    let (old, archived) = match source {
+        Source::Live(old) => (old, false),
+        Source::Archived { home, data } => (archived_boot(app, &data, &home).await?, true),
+    };
     // 이른 거절: 작업 복사본의 프로젝트를 읽어 본다(아무것도 바꾸기 전에 상태 코드를 정한다). 이 값으로 샌드박스를 만들지는 않는다:
     // 남은 변경을 버린 뒤 다시 읽어 그 값으로 만든다(`apply`). 여기서 읽은 것은 게이트를 거치지 않은 변경이 든 값일 수 있다(트러블슈팅 943)
     let Some(project_id) = text_of(&snapshot, "projectId").map(str::to_owned) else {
@@ -231,13 +350,40 @@ async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checke
             return Err(not_implemented(CHECKPOINT_SECRETS));
         }
     }
+    // 보관 세션: 저장 파일에는 만들 때 시크릿 값을 받았는지의 표시가 없다(옛 켜기 값의 자리는 `has_secrets: false`, `archived_placeholder`).
+    // 만들 때 받는 값은 그때 studio.yaml의 선언에서 오므로, 세션 기록 맨 끝의 "세션 시작" 체크포인트가 선언하지 않았음을 확인해야 그 자리 값이 맞다.
+    // 확인하지 않으면 시크릿을 쥐고 만든 뒤 선언을 지운 세션(Node가 만든 세션)의 남은 변경이 빈 시크릿 찾기로 보관본에 커밋된다(커밋 보안 검토, #1944).
+    // **막는 쪽**: 기록에 세션 시작이 없거나 읽지 못하거나 선언이 있으면 아무것도 바꾸기 전에 닫는다
+    if archived {
+        let fx = EngineRevertEffects::new(old.clone(), shared.clone(), id);
+        let proven = match session_start_sha(&snapshot) {
+            Some(sha) => checkpoint_declares_no_secrets(&fx, &sha).await,
+            None => Err("세션 기록에 세션 시작 체크포인트가 없습니다".to_owned()),
+        };
+        if let Err(reason) = proven {
+            eprintln!("[b-studio] 세션 {id}를 이어서 작업하지 않았습니다: {reason}");
+            return Err(not_implemented(ARCHIVED_START_SECRETS));
+        }
+    }
     let token_limit = token_limit(&env).map_err(from_read)?;
     let config = app.sandbox_config().map_err(|reason| not_implemented(&format!("샌드박스 설정을 Node와 같게 읽지 못해 이어서 작업하지 않았습니다: {reason}")))?;
     // `providerFromEnv()`가 던지는 설정(500). Node는 버린 뒤에 만나지만 이 엔진은 버리기 전에 본다
     if let Some(message) = config.provider_error() {
         return Err(error_json(500, message));
     }
-    Ok(Checked { old, snapshot, work_dir, config, project_id, token_limit })
+    Ok(Checked { old, archived, snapshot, work_dir, config, project_id, token_limit })
+}
+
+/// 보관 세션의 세션 시작 체크포인트가 시크릿을 선언했거나 그것을 확인하지 못했다(만들 때 시크릿 값을 받았는지 모른다). 서버 경로를 싣지 않는다
+pub const ARCHIVED_START_SECRETS: &str = "이전 서버가 남긴 세션이 만들 때 시크릿 값을 받지 않았음을 세션 시작 체크포인트로 확인하지 못해, 이 엔진은 이어서 작업하지 않았습니다(아무것도 바꾸지 않았습니다)";
+
+/// 세션 기록(`snapshot.checkpoints`, 새것이 앞)의 맨 끝이 "세션 시작" 체크포인트이고 sha가 40자리 소문자 16진수일 때 그 sha. 아니면 없다(모른다)
+fn session_start_sha(snapshot: &JsValue) -> Option<String> {
+    let Some(JsValue::Arr(items)) = snapshot.prop("checkpoints") else { return None };
+    let start = items.last()?;
+    let message = start.prop("message").and_then(JsValue::as_str)?;
+    let sha = start.prop("sha").and_then(JsValue::as_str)?;
+    (message.starts_with("세션 시작") && super::checkpoint_state::is_sha(sha)).then(|| sha.to_owned())
 }
 
 /// 마지막 체크포인트가 시크릿을 선언했거나 그 선언을 읽지 못했다(#1859). 서버 경로를 싣지 않는다
@@ -344,7 +490,7 @@ async fn destroy_new(config: &SandboxConfig, created: &CreatedSandbox, id: &str)
 
 /// 4) 효과
 async fn apply(app: &Arc<EngineApp>, shared: &Shared, id: &str, checked: Checked) -> Response {
-    let Checked { old, snapshot, work_dir, config, project_id, token_limit } = checked;
+    let Checked { old, archived, snapshot, work_dir, config, project_id, token_limit } = checked;
     let env = app.env().clone();
     let git_bin = app.git_bin().to_owned();
     let fx = EngineRevertEffects::new(old.clone(), shared.clone(), id);
@@ -436,7 +582,9 @@ async fn apply(app: &Arc<EngineApp>, shared: &Shared, id: &str, checked: Checked
 
     // 기록: 저장할 만큼(`trimmedHistory`)만 이어 받고 끝나지 못한 요청을 "중지해 끝내지 못했다"로 닫는다. 문서 체크포인트를 남겼으면 덧붙인다
     let mut record = SessionRecord::new(true);
+    // 보관 세션은 복구가 올린 기록 전체를 잇는다(Node `entry.record.history()`: 복구가 이미 끝나지 못한 요청을 닫았고 저장 때 이미 잘렸다)
     let history: Vec<String> = match locked(shared).get(id) {
+        Some(entry) if archived => entry.record().history().into_iter().map(str::to_owned).collect(),
         Some(entry) => entry.record().trimmed_history().into_iter().map(str::to_owned).collect(),
         None => return error_json(404, NOT_FOUND),
     };
@@ -480,7 +628,12 @@ async fn apply(app: &Arc<EngineApp>, shared: &Shared, id: &str, checked: Checked
     // 바꿔 끼우기: 확인한 옛 켜기 값을 표가 아직 쥐고 있을 때만. 표 잠금 안에서 등록·알림·되감기까지 한다(사이에 다른 이벤트가 끼지 않는다)
     let swapped = (|| {
         let mut engine = locked(shared);
-        let still = engine.get(id).and_then(|entry| entry.live_boot()).is_some_and(|boot| Arc::ptr_eq(&boot, &old));
+        // 확인한 그 세션이 그대로인가: 만든 세션은 옛 켜기 값을 아직 쥐고 있어야 하고, 보관 세션은 아직 보관 세션이어야 한다
+        let still = match engine.get(id) {
+            Some(entry) if archived => !entry.is_created_here(),
+            Some(entry) => entry.live_boot().is_some_and(|boot| Arc::ptr_eq(&boot, &old)),
+            None => false,
+        };
         if !(still && engine.entry_mut(id).is_some_and(|entry| entry.resume_swap(next, record, created.id.clone(), boot.clone(), iso_now()))) {
             return None;
         }
