@@ -6,7 +6,7 @@
 //! **단계마다 이 엔진에 대상이 있는가**(없는 단계는 빈 단계다. 근거는 코드에서 찾은 것이고 아래 `NO_TARGET`의 주석에 적었다):
 //! - 실제로 한다: `clear_violation`(담아 둔 위반 비우기)·`clear_terminal_attention`(Notification 훅이 세운 사람 기다림 표시 지우기, #1816)·`settle_terminal_run`(열린 터미널 실행 닫기, H6e-3, ADR-330)·`abort_log_follower`·`clear_usage_timer`(ready 뒤 감시를 끊고 끝나기를 기다린다, ADR-272)·`close_file_watcher`(파일 감시를 끊고 끝나기를 기다린다, 묶던 알림은 버린다, ADR-346), `dispose_terminal`(열린 터미널을 닫고 표에서 지움(`TerminalCore::dispose_checked`) + 세션 터미널 방식의 백엔드 하나가 남긴 컨테이너·관문 설정을 지움, 열린 적이 없어도 늘 부른다), `close_gateway`(그 세션의 관문 서버 닫기, ADR-279), `destroy_sandbox`(compose down → 이미지 → 작업 폴더 → 복사본),
 //!   `mark_services_stopped`, `apply_status`(상태 거울과 `status` 이벤트, 점유 거울), `clear_sandbox_link`, `flush_persist`.
-//! - 빈 단계(이 엔진이 그 대상을 만들지 않는다): 정체 감시·미리보기 프록시.
+//! - 빈 단계: 정체 감시(다음 회차에 스스로 끝난다)·미리보기 프록시(이 엔진이 만들지 않는다).
 //!
 //! 이 Future가 버려지면: 멈추기는 따로 띄운 작업이라 요청이 끊겨도 끝까지 돈다(`begin_stop`이 `Started`를 돌려준 뒤에는 `await` 없이 작업을 띄운다: 멈추는 중으로 남지 않는다).
 //! 패닉하면: 단계마다 패닉을 잡아 그 단계의 실패로 센다. 던지는 단계면 멈추기가 그 오류로 끝나고(코어가 "멈추는 중"을 풀어 다시 멈출 수 있다) 삼키는 단계면 이어 간다.
@@ -69,8 +69,8 @@ pub(super) enum StopResult {
     NotLive,
 }
 
-/// 이 엔진에 대상이 없어 빈 단계로 두는 단계들. 각 단계가 가리키는 대상을 이 엔진이 만들지 않는다는 근거:
-/// - `stop_stall_watch`: 정체 감시는 이 엔진에 없다(`RunHost::start_stall_watch`가 빈 구현).
+/// 빈 단계로 두는 단계들. 대상을 이 엔진이 만들지 않거나 대상이 스스로 끝난다는 근거:
+/// - `stop_stall_watch`: 정체 감시(T7a, #1933)는 회차마다 세션이 멈췄거나 다른 켜기로 바뀌었는지(`still_current`) 보고 다음 회차에 스스로 끝난다. 멈출 손잡이를 따로 두지 않았다.
 /// - (`close_file_watcher`는 빈 단계가 아니다: ADR-346이 파일 감시를 옮겨 실제 정리로 바꿨다. `abort_log_follower`·`clear_usage_timer`는 ADR-272가 바꿨다(`watch_run`))
 /// - (`close_gateway`는 빈 단계가 아니다: ADR-279가 `SessionGateways::close`를 이었다. 관문을 띄우는 길은 아직 없어 지금은 닫을 것이 없지만, 닫는 쪽은 먼저 잇는다)
 /// - `close_preview_proxies`: 미리보기 프록시는 요청이 열고, 이 엔진은 미리보기 관문을 열지 않는다(`create_run`이 그 설정을 거른다).

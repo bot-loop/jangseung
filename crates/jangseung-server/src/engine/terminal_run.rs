@@ -36,6 +36,8 @@ use jangseung_session::claim::Ticket;
 use jangseung_session::status::SessionState;
 use jangseung_session::terminal::classify::is_read_only_prompt;
 use jangseung_session::terminal::prompt::takes_check_changes;
+use jangseung_session::terminal::usage::{decide_stall, stall_interval_ms, StallFacts, StallStep};
+use jangseung_session::terminal_text::terminal_stall_message;
 use tokio::sync::OnceCell;
 
 use super::boot_run::LiveBoot;
@@ -43,7 +45,7 @@ use super::cleanup::iso_now;
 use super::create::TerminalMode;
 use super::create_run::CatchPanic;
 use super::serve::{locked, EngineApp, Shared, State};
-use super::terminal_core::BoxFut;
+use super::terminal_core::{BoxFut, TerminalCore};
 use super::terminal_hooks::terminal_cli_kind;
 use super::terminal_telemetry::{RunLedger, RunUsage};
 use super::terminal_verification::{Verification, VerificationError};
@@ -444,7 +446,7 @@ pub trait RunHost: Send + Sync {
     fn emit(&self, event: &JsValue);
     /// `mirrorBusy`: 점유를 `snapshot.running`에 거울로 옮긴다
     fn mirror_busy(&self);
-    /// `startTerminalStallWatch(session, stallMs)`. 정체 감시는 이 조각이 옮기지 않았다(E6)
+    /// `startTerminalStallWatch(session, stallMs)`: 세션마다 감시 하나를 띄운다. 이미 돌면 그대로 둔다(T7a #1933). 한 회차는 [`stall_tick`]이다
     fn start_stall_watch(&self, stall_ms: u64);
     /// 취소 신호에 닫기를 붙인다(Node: `run.cancel.signal.addEventListener('abort', …)`). 닫기는 H6
     fn watch_cancel(&self, run: &Arc<ActiveRun>);
@@ -561,6 +563,67 @@ pub fn note_terminal_activity(host: &dyn RunHost, run: &ActiveRun) {
     state.last_activity_ms = host.now_ms();
     state.stall_notified = false;
     state.cli_at_input = false;
+}
+
+// ───────────────────────── 정체 감시(T7a, #1933) ─────────────────────────
+
+/// `checkTerminalStall` 한 회차. 알릴지·재촉할지는 코어(`decide_stall`)가 정한다(ADR-213, ADR-239). 알리기만 하고 멈추거나 되돌리지 않는다.
+/// `attention`: 스냅샷의 사람을 기다림 표시가 입력 대기(`idle_prompt`)가 아닌 것으로 걸려 있다(권한·질문). `warn`은 터미널 경고 줄을 낸다.
+/// 감시를 이어 가면 참, 열린 실행이 없어 감시를 멈추면 거짓이다.
+///
+/// 재촉(`JANGSEUNG_TERMINAL_STALL_NUDGE=1`)은 Node가 화면에서 입력창이 비어 있다고 읽은 때만 보낸다(`sendStallNudge`). 이 엔진은 화면을 읽지 못하므로(T7c)
+/// Node가 입력창을 모를 때와 같게 한다: 시도를 세고(같은 실패를 되풀이하지 않게) 알리기만 한다. CLI에 글을 쓰는 여는 쪽이라 모르면 보내지 않는다
+pub fn stall_tick(host: &dyn RunHost, stall_ms: u64, attention: bool, warn: &dyn Fn(&str)) -> bool {
+    let run = open_terminal_run(host);
+    let facts = match &run {
+        None => StallFacts { open_run: false, notified: false, idle_ms: 0, stall_ms, nudge_max: 0, nudges_sent: 0, human_turn: false, cli_at_input: false },
+        Some(run) => {
+            let state = run.terminal();
+            let idle_ms = i128::from(host.now_ms()) - i128::from(state.last_activity_ms);
+            StallFacts {
+                open_run: true,
+                notified: state.stall_notified,
+                idle_ms: i64::try_from(idle_ms).unwrap_or(if idle_ms < 0 { i64::MIN } else { i64::MAX }),
+                stall_ms,
+                nudge_max: state.stall_nudge_max,
+                nudges_sent: state.stall_nudges_sent,
+                // 사람 차례(권한·질문)는 비춘 값으로도 한 번 더 막는다. 입력 대기는 재촉이 겨냥하는 상태라 막지 않는다
+                human_turn: state.human_prompt_at.is_some() || attention,
+                cli_at_input: state.cli_at_input,
+            }
+        }
+    };
+    let step = decide_stall(&facts);
+    let Some(run) = run else { return step != StallStep::Stop };
+    match step {
+        StallStep::Stop => false,
+        StallStep::Nothing => true,
+        StallStep::Nudge => {
+            run.terminal().stall_nudges_sent += 1;
+            notify_stall(host, &run, stall_ms, warn);
+            true
+        }
+        StallStep::Notify => {
+            notify_stall(host, &run, stall_ms, warn);
+            true
+        }
+    }
+}
+
+/// 스냅샷의 사람을 기다림 표시가 입력 대기가 아닌 것으로 걸려 있는가(`terminalAttention !== undefined && kind !== 'idle_prompt'`). 종류를 모르는 표시도 사람 차례로 본다
+pub fn stall_attention_of(snapshot: &JsValue) -> bool {
+    snapshot.prop("terminalAttention").is_some_and(|attention| attention.prop("kind").and_then(JsValue::as_str) != Some("idle_prompt"))
+}
+
+/// `notifyStall`: 정체를 알리기만 한다(활동 기록과 터미널 경고 줄). 실행이 그 사이 닫혔거나 바뀌었으면 알리지 않는다
+fn notify_stall(host: &dyn RunHost, run: &Arc<ActiveRun>, stall_ms: u64, warn: &dyn Fn(&str)) {
+    if !open_terminal_run(host).is_some_and(|open| Arc::ptr_eq(&open, run)) {
+        return;
+    }
+    run.terminal().stall_notified = true;
+    let message = terminal_stall_message(stall_ms as f64);
+    host.emit(&agent_warning(&run.id, &message));
+    warn(&message);
 }
 
 /// `beginTerminalRun`. 단계 순서는 Node와 같다(`docs/decisions.md`의 ADR-281 표).
@@ -725,19 +788,50 @@ pub fn terminal_run_backend(cli_kind: &str) -> &'static str {
     }
 }
 
-/// 세션 표와 `LiveBoot`에 묶인 호스트. 효과 중 정체 감시·취소 닫기는 뒤 조각이 채운다(지금은 아무것도 하지 않는다)
+/// 세션 표와 `LiveBoot`에 묶인 호스트. 효과 중 취소 닫기는 뒤 조각이 채운다(지금은 아무것도 하지 않는다)
+#[derive(Clone)]
 pub struct EngineRunHost {
     shared: Shared,
     id: String,
     boot: Arc<LiveBoot>,
     env: Env,
     mode: TerminalMode,
+    /// 정체 알림을 터미널 경고 줄로 낸다(`warnSessionTerminal`)
+    terminals: TerminalCore,
 }
 
 impl EngineRunHost {
     /// 세션 표와 켜기 값에 묶는다(처리기가 훅마다 만든다)
-    pub(super) fn bind(shared: Shared, id: &str, boot: Arc<LiveBoot>, env: Env, mode: TerminalMode) -> Self {
-        EngineRunHost { shared, id: id.to_owned(), boot, env, mode }
+    pub(super) fn bind(shared: Shared, id: &str, boot: Arc<LiveBoot>, env: Env, mode: TerminalMode, terminals: TerminalCore) -> Self {
+        EngineRunHost { shared, id: id.to_owned(), boot, env, mode, terminals }
+    }
+
+    fn stall_attention(&self) -> bool {
+        self.with_snapshot(stall_attention_of).unwrap_or(false)
+    }
+
+    /// 정체 감시 작업. 세션이 멈추거나 다른 켜기로 바뀌면(`still_current`) 끝난다. 열린 실행이 없어 멈출 때는 표시를 내린 뒤 다시 본다:
+    /// 판정과 표시 내리기 사이에 새 실행이 열려 `start_stall_watch`가 "이미 돈다"로 돌아갔으면, 이 작업이 표시를 다시 잡고 이어 간다
+    async fn run_stall_watch(self, stall_ms: u64) {
+        let period = std::time::Duration::from_millis(stall_interval_ms(stall_ms));
+        let flag = self.boot.stall_watch();
+        loop {
+            tokio::time::sleep(period).await;
+            if !self.still_current() {
+                flag.store(false, Ordering::SeqCst);
+                return;
+            }
+            let terminals = self.terminals.clone();
+            let id = self.id.clone();
+            let warn = move |message: &str| terminals.warn(&id, message);
+            if stall_tick(&self, stall_ms, self.stall_attention(), &warn) {
+                continue;
+            }
+            flag.store(false, Ordering::SeqCst);
+            if open_terminal_run(&self).is_none() || flag.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
     }
 
     pub(super) fn boot(&self) -> &Arc<LiveBoot> {
@@ -857,7 +951,17 @@ impl RunHost for EngineRunHost {
         }
     }
 
-    fn start_stall_watch(&self, _stall_ms: u64) {}
+    fn start_stall_watch(&self, stall_ms: u64) {
+        if self.boot.stall_watch().swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.boot.stall_watch().store(false, Ordering::SeqCst);
+            eprintln!("[b-studio] 정체 감시를 띄울 런타임이 없어 이 세션의 정체를 알리지 않습니다 {}", self.id);
+            return;
+        };
+        runtime.spawn(self.clone().run_stall_watch(stall_ms));
+    }
 
     fn watch_cancel(&self, _run: &Arc<ActiveRun>) {}
 }
@@ -875,6 +979,6 @@ impl EngineApp {
             entry.live_boot().ok_or_else(|| "이 프로세스가 만든 세션이 아닙니다".to_owned())?
         };
         let mode = super::create::resolve_terminal(self.env()).mode.unwrap_or(TerminalMode::Host);
-        Ok(EngineRunHost { shared, id: id.to_owned(), boot, env: self.env().clone(), mode })
+        Ok(EngineRunHost { shared, id: id.to_owned(), boot, env: self.env().clone(), mode, terminals: self.terminals().clone() })
     }
 }

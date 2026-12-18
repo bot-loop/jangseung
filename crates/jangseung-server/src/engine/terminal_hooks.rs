@@ -339,7 +339,7 @@ impl GatewayHandlers for TerminalHooks {
         Box::pin(pulsed(async move {
             // `terminalSession`: 이 서버에서 터미널을 쓸 수 있고, 세션이 있고, 멈추지 않았다. 아니면 막는다
             let live = self.session()?;
-            let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
+            let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             note_prompt_arrived(&*host);
             self.terminals.note_cli(&self.id, true);
             let effects: Arc<dyn PromptEffects> = Arc::new(EnginePromptEffects::new(live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
@@ -362,7 +362,7 @@ impl GatewayHandlers for TerminalHooks {
             if live.mode != TerminalMode::Host {
                 return Err("컨테이너 방식 터미널의 쓰기 직전 판정은 이 엔진이 옮기지 않았습니다".to_owned());
             }
-            let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
+            let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             let effects: Arc<dyn PreToolEffects> = Arc::new(EnginePreToolEffects::new(self.app.clone(), live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             let host: Arc<dyn PreToolHost> = host;
@@ -397,7 +397,7 @@ impl GatewayHandlers for TerminalHooks {
     fn telemetry<'a>(&'a self, body: &'a HookInput) -> BoxFut<'a, Result<(), String>> {
         Box::pin(pulsed(async move {
             let live = self.session()?;
-            let host: Arc<dyn TelemetryHost> = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
+            let host: Arc<dyn TelemetryHost> = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             let effects: Arc<dyn TelemetryEffects> = Arc::new(EngineTelemetryEffects::new(self.terminals.clone(), &self.id, self.env.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             match tokio::spawn(terminal_telemetry(host, effects, usage, body.clone())).await {
@@ -426,7 +426,7 @@ impl GatewayHandlers for TerminalHooks {
             if live.mode != TerminalMode::Host {
                 return Ok(ToolOutcome { ok: false, content: format!("[jangseung] {name}: 컨테이너 방식 터미널의 도구는 이 엔진이 옮기지 않았습니다") });
             }
-            let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
+            let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             let effects: Arc<dyn PreToolEffects> = Arc::new(EnginePreToolEffects::new(self.app.clone(), live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             let host: Arc<dyn PreToolHost> = host;
@@ -453,7 +453,7 @@ impl GatewayHandlers for TerminalHooks {
             let reason = input.prop("reason").and_then(JsValue::as_str);
             // `noteTerminalBusy(id)`: 훅이 왔다는 것은 CLI가 움직인다는 뜻이다. 세션을 읽지 못하면 아무 일도 하지 않는다(Node의 `store.sessions.get`)
             if let Ok(live) = self.session() {
-                note_prompt_busy(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
+                note_prompt_busy(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             }
             // 실험 CLI의 갈래: Node는 CLI 표시나 시계만 만지고 열린 실행을 닫지 않는다. 이 엔진은 그 일을 옮기지 않았으므로 통과로 처리하지 않는다.
             // (Node는 이 판정에서 `terminalSession`을 부르므로 세션 오류가 먼저다)
@@ -499,7 +499,7 @@ impl GatewayHandlers for TerminalHooks {
             refresh_secrets(&live.boot, &self.shared, &self.id).await;
             // 화면의 "지금 하는 일"을 지우고 마지막 답을 남긴다(#920). 검증 여부와 상관없다
             live.boot.activity().note_turn_ended(input, at_ms(), live.boot.has_secrets());
-            let host = EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode);
+            let host = EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone());
             note_prompt_arrived(&host);
             let text = input.prop("last_assistant_message").and_then(JsValue::as_str).map(|text| text.trim().to_owned()).unwrap_or_default();
             if let Some(run) = open_terminal_run(&host) {
@@ -520,7 +520,7 @@ impl GatewayHandlers for TerminalHooks {
     fn stop_failure<'a>(&'a self, input: &'a HookInput) -> BoxFut<'a, Result<(), String>> {
         Box::pin(pulsed(async move {
             let live = self.session()?;
-            note_prompt_arrived(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
+            note_prompt_arrived(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             // 화면의 "지금 하는 일"을 지운다. 마지막 답에는 오류 글이 남는다
             live.boot.activity().note_turn_ended(input, at_ms(), live.boot.has_secrets());
             let violation = self.app.terminal_violation_host(&self.id).await?;
@@ -546,7 +546,7 @@ impl GatewayHandlers for TerminalHooks {
     fn activity<'a>(&'a self, input: &'a HookInput) -> BoxFut<'a, Result<(), String>> {
         Box::pin(pulsed(async move {
             if let Ok(live) = self.session() {
-                note_prompt_busy(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
+                note_prompt_busy(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             }
             let live = self.session()?;
             // 앞 도구가 studio.yaml에 시크릿을 선언했으면 그 사실을 알린다(#1879). 이 엔진은 값을 쥐지 않아 가릴 수는 없다
@@ -573,10 +573,10 @@ impl GatewayHandlers for TerminalHooks {
         Box::pin(pulsed(async move {
             // `noteTerminalBusy(id)`: 훅이 왔다는 것은 CLI가 움직인다는 뜻이다. 세션을 읽지 못하면 아무 일도 하지 않는다(Node의 `store.sessions.get`)
             if let Ok(live) = self.session() {
-                note_prompt_busy(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode));
+                note_prompt_busy(&EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             }
             let live = self.session()?;
-            let host = EngineRunHost::bind(self.shared.clone(), &self.id, live.boot, self.env.clone(), live.mode);
+            let host = EngineRunHost::bind(self.shared.clone(), &self.id, live.boot, self.env.clone(), live.mode, self.terminals.clone());
             let kind = if input.prop("hook_event_name").and_then(JsValue::as_str) == Some("PermissionRequest") { "" } else { input.prop("notification_type").and_then(JsValue::as_str).unwrap_or("") };
             if kind.is_empty() {
                 return Ok(());
