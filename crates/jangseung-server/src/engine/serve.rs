@@ -179,6 +179,8 @@ enum Route<'a> {
     Cancel(&'a str, &'a str),
     /// `POST /api/sessions/:id/resume`(멈춘 세션 다시 켜기, ADR-347)
     Resume(&'a str),
+    /// `GET /api/sessions/:id/changes`(지금 변경, ADR-367)
+    Changes(&'a str),
     /// `GET /api/agents`(에이전트 목록, ADR-341)
     Agents,
     /// `GET /api/agents/stream`(에이전트 목록 통로, ADR-341)
@@ -214,6 +216,7 @@ fn classify<'a>(method: &Method, path: &'a str) -> Route<'a> {
         (&Method::POST, Some((id, "check-changes"))) if plain_id(id) => Route::CheckChanges(id),
         (&Method::POST, Some((id, "resume"))) if plain_id(id) => Route::Resume(id),
         (&Method::GET, Some((id, "terminal"))) if plain_id(id) => Route::TerminalRead(id),
+        (&Method::GET, Some((id, "changes"))) if plain_id(id) => Route::Changes(id),
         (&Method::POST, Some((id, "terminal"))) if plain_id(id) => Route::TerminalWrite(id),
         (&Method::POST, Some((id, tail))) if plain_id(id) => match cancel_run_id(tail) {
             Some(run_id) => Route::Cancel(id, run_id),
@@ -687,7 +690,7 @@ impl EngineApp {
         // 읽기 라우트는 GET뿐이고 본문이 있을 수 있는 요청은 받지 않는다(Node는 GET 본문을 읽지 않아 연결을 다르게 다룬다).
         // 바꾸는 라우트는 본문을 상한까지 읽는다(Node도 본문을 쓰지 않는 DELETE·POST에서 읽는다)
         let route = match classify(method, uri.path()) {
-            Route::Health | Route::List | Route::Snapshot(_) | Route::Events(_) | Route::TerminalRead(_) | Route::TerminalStream | Route::Agents | Route::AgentsStream if has_body(headers) => Route::Other,
+            Route::Health | Route::List | Route::Snapshot(_) | Route::Events(_) | Route::TerminalRead(_) | Route::TerminalStream | Route::Agents | Route::AgentsStream | Route::Changes(_) if has_body(headers) => Route::Other,
             route => route,
         };
         match route {
@@ -736,6 +739,22 @@ impl EngineApp {
                     Route::Resume(id) => super::resume_run::resume(self, shared, id, user, &policy).await,
                     _ => unreachable!(),
                 }
+            }
+            Route::Changes(id) => {
+                let user = match Self::open_for(&access) {
+                    Ok(user) => user,
+                    Err(response) => return response,
+                };
+                let state = self.state().await;
+                let shared = match &*state {
+                    State::Ready(shared) => shared,
+                    State::Refused(reason) => return not_implemented(reason),
+                };
+                // 설정을 읽지 못하면 누가 볼 수 있는지 모른다: 닫는다
+                let Some(policy) = auth::manage_policy(&self.env) else {
+                    return not_implemented("인증 설정을 읽지 못해 이 요청의 권한을 판정할 수 없어 답하지 않습니다");
+                };
+                super::changes_run::handle(shared, id, user, &policy).await
             }
             Route::Agents | Route::AgentsStream => {
                 if let Err(response) = Self::open_for(&access) {
@@ -940,6 +959,13 @@ mod tests {
         assert_eq!(classify(&get, "/api/health"), Route::Health);
         assert_eq!(classify(&get, "/api/sessions/s-1_a.b~c"), Route::Snapshot("s-1_a.b~c"));
         assert_eq!(classify(&get, "/api/sessions/abc/events"), Route::Events("abc"));
+        assert_eq!(classify(&get, "/api/sessions/abc/changes"), Route::Changes("abc"));
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            assert_eq!(classify(&method, "/api/sessions/abc/changes"), Route::Other, "{method}");
+        }
+        for other in ["/api/sessions/a%2Fb/changes", "/api/sessions/../changes", "/api/sessions/abc/changes/", "/api/sessions/abc/changes/x", "/api/sessions//changes"] {
+            assert_eq!(classify(&get, other), Route::Other, "{other}");
+        }
         assert_eq!(classify(&Method::POST, "/api/sessions/abc/boot"), Route::Boot("abc"));
         assert_eq!(classify(&get, "/api/sessions/abc/boot"), Route::Other);
         assert_eq!(classify(&Method::POST, "/api/sessions/abc/check-changes"), Route::CheckChanges("abc"));

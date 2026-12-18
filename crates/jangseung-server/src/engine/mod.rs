@@ -51,6 +51,7 @@ pub mod backend_rules;
 pub mod boot_run;
 pub mod cancel_run;
 pub mod change_size_run;
+pub mod changes_run;
 pub mod checkpoint_commit;
 pub mod checkpoint_save;
 pub mod checkpoint_hooks;

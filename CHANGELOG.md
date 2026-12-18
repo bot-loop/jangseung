@@ -5,6 +5,7 @@
 ## 아직 릴리스하지 않음
 
 ### 바뀜
+- 시험용 Rust 엔진(`--engine rust`)이 지금 변경(`GET /api/sessions/:id/changes`, desk의 "지금 변경" 화면과 `jangseung status`가 읽음)을 Node와 같은 글자로 답합니다(#1938, ADR-367, 트러블슈팅 1225, 진짜 claude·desk로는 돌려 보지 않음). 파일은 300개·diff 글자는 합쳐 600000자까지, 새 파일은 앞 96KiB만 읽습니다. 보호 경로(`.env`·`node_modules` 등)는 내용을 읽기 전에 빼고, 새 파일은 링크를 따라가지 않으며, 패치는 가린 뒤 200000자로 자릅니다. 시크릿 값을 쥐었거나 지금 `studio.yaml`에 시크릿 선언이 있거나 확인하지 못한 세션, 원격 저장소가 있는 세션(기준 브랜치와의 차이를 옮기지 않음)은 내용을 내지 않고 501로 닫고, 읽기 오류도 빈 목록이 아니라 501입니다.
 - 시험용 Rust 엔진이 신뢰 창을 지난 세션도 지웁니다. 지울 때 claude 설정 파일에서 그 세션 폴더의 신뢰 기록을 Node와 같은 범위로 거두고, 남는 기록이 없을 때만 지웁니다(ADR-366, #1936).
 - Rust 엔진의 에이전트 목록이 단가 환경 변수가 없으면 CLI가 보고한 비용의 합을 Node와 같게 싣습니다. 진짜 Claude Code 세션이 한 번 돈 뒤 목록이 늘 501이라 `jangseung ls`·`status`·`wait`·`read`와 desk가 멈추던 것을 고쳤습니다(#1935, 트러블슈팅 1223).
 - 시험용 Rust 엔진(`--engine rust`)이 터미널 실행의 정체를 Node와 같게 알립니다(`JANGSEUNG_TERMINAL_STALL_SECONDS`, 기본 120초). 재촉 글(`JANGSEUNG_TERMINAL_STALL_NUDGE=1`)은 화면을 읽지 못해 보내지 않고 알리기만 합니다(#1933).
