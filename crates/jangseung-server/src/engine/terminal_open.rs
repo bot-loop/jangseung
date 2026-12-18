@@ -24,9 +24,12 @@ use std::sync::{Arc, PoisonError};
 use super::cleanup::CleanupConfig;
 use super::create_run::CatchPanic;
 use super::create::{self, TerminalMode};
+use super::boot_run::LiveBoot;
 use super::serve::EngineApp;
 use super::terminal_host::{HostBackendConfig, HostTerminalBackend};
+use super::close_revert::{EngineRevertEffects, RevertEffects};
 use super::terminal_core::{BoxFut, SizeRequest, TerminalBackend, TerminalTarget};
+use super::terminal_scrollback::{scrollback_file, SaveGate, ScrollbackSetup};
 use super::terminal_gateway::{start_with_handlers, GatewayHandlers};
 use super::terminal_hooks::TerminalHooks;
 use super::terminal_watch::NodeGuard;
@@ -357,6 +360,7 @@ impl EngineApp {
                 })
             }),
             tap: None,
+            scrollback: Some(scrollback_setup(&boot, host.shared(), id)),
             // 코어가 열기 표시를 쥔 채 부른다(실패·패닉): 되돌림과 새 열기가 겹치지 않는다
             on_open_failed: Some({
                 let (weak, id, sandbox_id, backend) = (Arc::downgrade(self), id.to_owned(), sandbox_id.clone(), backend.clone());
@@ -381,6 +385,18 @@ impl EngineApp {
         });
         work.await.unwrap_or_else(|_| Err(OpenFailure { status: 500, message: "터미널을 여는 작업이 끝나지 못했습니다".to_owned() }))
     }
+}
+
+/// 화면 꼬리의 저장 설정(ADR-368). 파일은 세션 상태 폴더 아래다. **시크릿을 쥔 세션은 쓰지 않는다**: 이 엔진은 세션의 시크릿 값을 쥐지 않아 화면에서 그 값을 가릴 수 없다.
+/// 저장할 때마다 시크릿 선언이 없음을 다시 확인하고(세션 중 선언도 잡는다, #1879) 확인하지 못했으면(마지막 체크포인트를 모름·읽지 못함 포함) 쓰지 않는다. 지킴이 스레드에서 부른다
+fn scrollback_setup(boot: &Arc<LiveBoot>, shared: &super::serve::Shared, id: &str) -> ScrollbackSetup {
+    let effects = Arc::new(EngineRevertEffects::new(boot.clone(), shared.clone(), id));
+    let runtime = tokio::runtime::Handle::current();
+    let can_save: SaveGate = Arc::new(move || {
+        let Ok(sha) = RevertEffects::last_checkpoint_sha(effects.as_ref()) else { return false };
+        !sha.is_empty() && runtime.block_on(effects.secrets_undeclared_now(&sha)).is_ok()
+    });
+    ScrollbackSetup::new(scrollback_file(Path::new(boot.state_dir())), can_save)
 }
 
 /// 열기가 실패한 뒤 만들던 것을 되돌린다: 관문 서버, 관문 폴더의 파일(토큰 포함), 기억한 관문. **코어가 열기 표시를 쥔 채 부른다**(`on_open_failed`):
