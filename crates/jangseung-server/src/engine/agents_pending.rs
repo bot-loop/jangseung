@@ -264,7 +264,8 @@ async fn read_one(shared: &Shared, id: &str) -> Option<u64> {
         if boot.is_cancelled() {
             return None;
         }
-        boot.repo()
+        // 내 폴더 방식에서 사용자 폴더 자리가 바뀌었으면 모름이다(링크 너머를 세지 않는다)
+        boot.checked_repo().ok()?
     };
     let changes = jangseung_io::checkpoint_changes::pending_changes(&mut repo).await.ok()?;
     Some(changes.iter().filter(|change| !is_denied_path(&change.file)).count() as u64)

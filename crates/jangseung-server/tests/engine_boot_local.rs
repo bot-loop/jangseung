@@ -782,10 +782,10 @@ async fn 알림이_패닉해도_파일_변경_알림과_세션은_그대로이�
     assert_eq!(stopped.status(), 200, "{}", text(&stopped));
 }
 
-// ───────────────────────── 아직 닫은 것 ─────────────────────────
+// ───────────────────────── 터미널 열기(ADR-360부터 연다. 성공 길은 engine_terminal_local_open.rs) ─────────────────────────
 
 #[tokio::test]
-async fn 켠_내_폴더_세션의_터미널_열기는_여전히_아무것도_바꾸지_않고_501이다() {
+async fn 켠_내_폴더_세션의_터미널_열기는_내_폴더라서_거절하지_않고_준비에서_멈춰도_아무것도_바꾸지_않는다() {
     let _serial = SERIAL.lock().await;
     let world = World::new().await;
     let engine = start(&world).await;
@@ -794,8 +794,9 @@ async fn 켠_내_폴더_세션의_터미널_열기는_여전히_아무것도_바
     let before = tree_of(&world.user_dir());
     let calls = world.calls().len();
     let open = send(&engine, "POST", &format!("/api/sessions/{id}/terminal"), Some(r#"{"action":"open","cols":80,"rows":24}"#)).await;
+    // 이 세계에는 훅을 돌릴 node가 없어 준비(`host_backend`)에서 501이다. 내 폴더 방식이라서 거절하지는 않는다
     assert_eq!(open.status(), 501, "{}", text(&open));
-    assert!(text(&open).contains("내 폴더"), "{}", text(&open));
+    assert!(!text(&open).contains("내 폴더"), "{}", text(&open));
     assert_eq!(tree_of(&world.user_dir()), before);
     // 터미널 열기 거절은 docker를 부르지 않는다(켠 뒤 감시의 배경 호출은 사용량 읽기뿐이다)
     let extra: Vec<Vec<String>> = world.calls()[calls..].iter().filter(|call| !call.iter().any(|arg| arg == "stats" || arg == "inspect" || arg == "ps")).cloned().collect();

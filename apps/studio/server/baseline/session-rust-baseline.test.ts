@@ -25,14 +25,7 @@ const EXCLUDED: Record<string, Exclusion> = {
   // 사진이 갈리는 것(`kind: 'diff'`)은 지금 없다. 파일 감시(`files_changed`·`fileRevision`) 차이로 빠져 있던 18개는 파일 감시를 옮겨(ADR-346) 모두 돌린다
 
   // ── 엔진에 아직 없어 돌 수 없는 것 ──
-  // 내 폴더 방식 만들기는 옮겼다(ADR-351, `create-success-local` 사진). 이 시나리오는 그 세션에서 터미널을 열고 실행해야 한다.
-  // 직접 수정 저장·에이전트 변경 기억·플랫폼 실패 되돌리기(ADR-353)와 켜기·폴더 변경 알림(relayChanges)은 옮겼지만,
-  // 작업 폴더를 세션 폴더로 보는 자리(CLI 작업 폴더, 같은 폴더 확인, 요구사항 읽기, 발행 기록 읽기)가 남아 터미널 열기가 501이다
-  'terminal-local-workspace-platform-failure': {
-    kind: 'missing',
-    reason: '내 폴더 방식(workspace: local) 세션의 터미널 열기가 501이다(작업 폴더를 세션 폴더로 보는 자리를 옮기지 않았다)',
-    piece: '내 폴더 방식 터미널 실행',
-  },
+  // 내 폴더 방식 터미널 실행(`terminal-local-workspace-platform-failure`)은 열기와 작업 트리 자리를 옮겨(ADR-360) 돌린다
   'fleet-terminal-two-candidates': { kind: 'missing', reason: 'Fleet 만들기가 없어 501이다(agentScenarios)', piece: 'Fleet' },
   'task-plan-terminal-two-lanes': { kind: 'missing', reason: '작업 분해 만들기가 없어 501이다(agentScenarios)', piece: '작업 분해' },
 };

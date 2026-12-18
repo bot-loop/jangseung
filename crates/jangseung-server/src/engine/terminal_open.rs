@@ -273,6 +273,8 @@ impl EngineApp {
         let host_mode = host_mode_of(self.env());
         let scope = OpenScope { host_mode, backend: Some(facts.backend), workspace_local: Some(facts.workspace_local), scope_bound: Some(facts.scope_bound) };
         open_scope(&scope).map_err(|reason| OpenRefusal::new(501, reason))?;
+        // 내 폴더 방식: CLI를 띄울 사용자 폴더 자리가 만들 때의 폴더인가. 아니면(링크·파일·없음) 관문도 PTY도 만들지 않는다(막는 쪽, 409: 열 수 없는 세션 상태). 글에 서버 경로를 싣지 않는다
+        host.boot().local_folder_unchanged().map_err(|reason| OpenRefusal::new(409, reason))?;
         let backend = self.host_backend().map_err(|reason| OpenRefusal::new(501, reason))?;
         let handlers = self.terminal_handlers_watched(id, backend.watches()).await.map_err(|_| OpenRefusal::new(409, "세션 표를 읽지 못해 열지 않습니다"))?;
         Ok(PreparedOpen { backend, handlers, host })
@@ -317,7 +319,8 @@ impl EngineApp {
         };
         let target = TerminalTarget {
             sandbox_id: sandbox_id.clone(),
-            root: boot.state_dir().to_owned(),
+            // CLI의 작업 폴더는 작업 트리다: 내 폴더 방식은 사용자 폴더(Node `sessionTerminalTarget`의 `session.snapshot.workDir`), 작업 복사본 방식은 작업 복사본
+            root: boot.work_tree().to_owned(),
             cli: Some("claude".to_owned()),
             model,
             alive: Some({

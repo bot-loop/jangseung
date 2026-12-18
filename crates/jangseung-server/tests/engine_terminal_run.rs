@@ -622,8 +622,9 @@ async fn 점유_확인과_붙이기_사이에_멈추기가_비워도_붙은_실�
 async fn 실험_경로는_아무것도_잡기_전에_err로_닫는다() {
     let base = EligibilityFacts { host_mode: true, backend: "claude-code".to_owned(), workspace_local: false, scope_bound: false };
     assert_eq!(check_eligibility(&base), Ok(()));
+    // 내 폴더 방식은 연다(ADR-360): 사용자 폴더 자리 확인은 여는 쪽(`terminal_open`)이 한다
+    assert_eq!(check_eligibility(&EligibilityFacts { workspace_local: true, ..base.clone() }), Ok(()));
     let cases: Vec<(&str, EligibilityFacts)> = vec![
-        ("내 폴더", EligibilityFacts { workspace_local: true, ..base.clone() }),
         ("codex", EligibilityFacts { backend: "codex".to_owned(), ..base.clone() }),
         ("commandcode", EligibilityFacts { backend: "commandcode".to_owned(), ..base.clone() }),
         ("opencode", EligibilityFacts { backend: "opencode".to_owned(), ..base.clone() }),

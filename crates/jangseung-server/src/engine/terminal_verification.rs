@@ -486,8 +486,9 @@ impl VerificationDeps for EngineVerificationDeps {
         let root = project_root(project);
         Box::pin(async move {
             let root = root?;
-            let state_dir = self.boot.state_dir();
-            check_same_folder(&root, state_dir).await?;
+            // 내 폴더 방식은 폴더 자리부터 본다(링크로 바뀌면 루트와 작업 트리가 같은 너머로 풀려 같은 폴더 확인을 지난다). 만든 읽기도 부를 때마다 `repo_opener`가 다시 본다
+            self.boot.local_folder_unchanged()?;
+            check_same_folder(&root, self.boot.work_tree()).await?;
             let open = self.boot.repo_opener();
             Ok((changes_outside_tools_reader(open.clone()), staged_fingerprint_reader(open)))
         })

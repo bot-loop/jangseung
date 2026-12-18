@@ -558,7 +558,7 @@ impl FrontHost for EngineFrontHost {
 
     fn pending_fingerprint(&self) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move {
-            let mut repo = self.boot.repo();
+            let mut repo = self.boot.checked_repo()?;
             pending_fingerprint(&mut repo).await.map_err(|fail| format!("작업 복사본의 지문을 읽지 못했습니다: {}", fail_text(&fail)))
         })
     }
@@ -569,7 +569,7 @@ impl FrontHost for EngineFrontHost {
 
     fn pending_excluded_files(&self) -> BoxFut<'_, Result<Vec<String>, String>> {
         Box::pin(async move {
-            let mut repo = self.boot.repo();
+            let mut repo = self.boot.checked_repo()?;
             pending_excluded_files(&mut repo).await.map_err(|fail| fail_text(&fail))
         })
     }

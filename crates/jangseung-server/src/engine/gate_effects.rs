@@ -118,13 +118,15 @@ impl EngineGateEffects {
         self.reader.repo()
     }
 
-    /// 프로젝트 루트. 작업 복사본과 실제로 같은 폴더일 때만 돌려준다(읽지 못해도 `Err`)
+    /// 프로젝트 루트. 작업 트리(작업 복사본, 내 폴더 방식은 사용자 폴더)와 실제로 같은 폴더일 때만 돌려준다(읽지 못해도 `Err`).
+    /// 내 폴더 방식은 사용자 폴더 자리가 만들 때의 폴더인지도 먼저 본다: 자리가 링크로 바뀌면 루트와 작업 트리가 같은 링크 너머로 풀려 같은 폴더 확인만으로는 통과한다(#1883)
     async fn checked_root(&self) -> Result<String, String> {
         let root = match &self.project_root {
             Some(root) => root.clone(),
             None => self.boot.project().prop("root").and_then(JsValue::as_str).map(str::to_owned).ok_or_else(|| "프로젝트 값에서 root를 읽지 못했습니다".to_owned())?,
         };
-        check_same_folder(&root, self.boot.state_dir()).await?;
+        self.boot.local_folder_unchanged()?;
+        check_same_folder(&root, self.boot.work_tree()).await?;
         Ok(root)
     }
 

@@ -2,8 +2,8 @@
 //! `saveLocalEdits`·`commitLocalEdits`·`keepAgentChanges`와 멈추기의 `keptAgentChanges` 한 줄을 옮겼다. 판정(`split_local_edits`·`merge_kept`·`UNKNOWN_ENTRY`)은 Node와 같은 코어(`jangseung_session::git_realign`)다.
 //! 저장소 효과는 되돌리기와 같은 효과(`close_revert::EngineRevertEffects`: 저장소 자리 `gitDir`·폴더 자리 확인)로 부른다.
 //!
-//! **터미널 열기는 아직 501이다**(`terminal_run::check_eligibility`): 켜기와 폴더 변경 알림은 옮겼지만(ADR-355) 작업 폴더를 세션 폴더로 보는 자리가 남았다(트러블슈팅 1051).
-//! 그래서 이 함수들은 실행 열기·닫기·멈추기에 이어 두었지만 바깥 요청으로는 닿지 않는다. 시험이 진짜 세션에 직접 부른다(`tests/engine_terminal_local.rs`).
+//! 실행 열기·닫기·멈추기에 이어 두었고, 내 폴더 세션의 터미널 열기가 열려(ADR-360) 바깥 요청으로 닿는다. 시험은 진짜 세션에 직접 부르거나(`tests/engine_terminal_local.rs`)
+//! 열기·요청 시작을 거친다(`tests/engine_terminal_local_open.rs`).
 //!
 //! # 부르는 자리마다 막는 쪽인가 여는 쪽인가
 //! - `save_local_edits`의 직접 수정 커밋: **여는 쪽**(게이트 없이 체크포인트를 남긴다). 그래서 ① 내 폴더 방식만 ② 사용자 폴더 자리가 만들 때의 폴더일 때만(`local_folder_unchanged`)
