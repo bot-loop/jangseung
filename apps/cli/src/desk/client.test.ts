@@ -307,6 +307,71 @@ describe('스튜디오 손님', () => {
     expect(JSON.parse(seen[8]!.body)).toEqual({ requirements: [], assumptions: [], manualSteps: [] });
   });
 
+  it('서버가 준 글의 터미널 제어 순서(클립보드 쓰기·화면 지우기)를 받는 자리에서 지운다. 터미널 바이트(data)는 그대로 둔다', async () => {
+    // AI가 만든 글(마지막 답·활동·오류 사유)에 든 OSC 52가 desk 화면으로 나가면 보는 사람의 클립보드를 바꾼다
+    const EVIL = '\x1b]52;c;SEFDS0VE\x07\x1b[2J\x9b2J';
+    const has = (value: unknown) => /\x1b|\x9b|\x07/.test(JSON.stringify(value));
+    const item = { id: 's1', kind: 'session', title: `제목${EVIL}`, projectName: `p${EVIL}`, state: 'error', lastActivityAt: '2026-10-26T00:00:00Z', lastMessage: `답${EVIL}\n둘째 줄`, agents: [{ id: 'a', activity: `활동${EVIL}` }] };
+    const bytes = Buffer.from(`\x1b[31m빨강${EVIL}`).toString('base64');
+    handler = (req, res) => {
+      if (req.url === '/api/agents') return res.end(JSON.stringify({ items: [item], totals: {} }));
+      if (req.url === '/api/sessions/s1/terminal') {
+        res.statusCode = 409;
+        return res.end(JSON.stringify({ error: `거절${EVIL}` }));
+      }
+      res.setHeader('content-type', 'text/event-stream');
+      if (req.url === '/api/agents/stream') return void res.write(`data: ${JSON.stringify({ type: 'full', items: [item], totals: {} })}\n\n`);
+      if (req.url?.startsWith('/api/terminals/stream')) {
+        res.write(`data: ${JSON.stringify({ id: 's1', message: { kind: 'data', data: bytes } })}\n\n`);
+        return void res.write(`data: ${JSON.stringify({ id: 's1', message: { kind: 'warning', message: `경고${EVIL}` } })}\n\n`);
+      }
+      if (req.url === '/api/sessions/s1/events') return void res.write(`data: ${JSON.stringify({ type: 'log', line: `로그${EVIL}` })}\n\n`);
+    };
+    const client = new StudioClient({ origin, token: 't' });
+    const listed = (await client.agents()).items[0]!;
+    expect(has(listed)).toBe(false);
+    expect(listed).toMatchObject({ title: '제목', projectName: 'p', lastMessage: '답\n둘째 줄' });
+    await expect(client.open('s1', 80, 24)).rejects.toThrow(/^거절$/);
+
+    const streamed: unknown[] = [];
+    const agents = new AbortController();
+    await client.agentsStream((overview) => {
+      streamed.push(overview.items);
+      agents.abort();
+    }, agents.signal);
+    expect(streamed).toHaveLength(1);
+    expect(has(streamed)).toBe(false);
+
+    const terminal: Array<{ kind: string; data?: string; message?: string }> = [];
+    const term = new AbortController();
+    await client.stream(['s1'], (_id, message) => {
+      terminal.push(message as never);
+      if (terminal.length === 2) term.abort();
+    }, term.signal);
+    expect(terminal[0]).toEqual({ kind: 'data', data: bytes });
+    expect(terminal[1]).toEqual({ kind: 'warning', message: '경고' });
+
+    const events: unknown[] = [];
+    const ev = new AbortController();
+    await client.sessionEvents('s1', (event) => {
+      events.push(event);
+      ev.abort();
+    }, ev.signal);
+    expect(events).toEqual([{ type: 'log', line: '로그' }]);
+  });
+
+  it('통로(목록·터미널·세션 이벤트)를 열지 못했을 때의 서버 오류 글도 제어 순서를 지운다', async () => {
+    handler = (_req, res) => {
+      res.statusCode = 500;
+      res.end(JSON.stringify({ error: '실패\x1b]52;c;SEFDS0VE\x07\x1b[2J' }));
+    };
+    const client = new StudioClient({ origin, token: 't' });
+    const signal = new AbortController().signal;
+    await expect(client.agentsStream(() => {}, signal)).rejects.toThrow(/^실패$/);
+    await expect(client.stream(['s1'], () => {}, signal)).rejects.toThrow(/^실패$/);
+    await expect(client.sessionEvents('s1', () => {}, signal)).rejects.toThrow(/^실패$/);
+  });
+
   it('묶음 통로를 열어 세션별 메시지를 넘기고, 끊으면 끝난다', async () => {
     handler = (_req, res) => {
       res.setHeader('content-type', 'text/event-stream');
