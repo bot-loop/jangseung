@@ -28,6 +28,15 @@ pub enum FileRead {
     Irregular(String),
 }
 
+/// 파일의 앞부분을 읽은 결과(`read_project_prefix`): 없음, 앞부분 바이트와 열린 파일 자체의 크기, 읽지 않은 이유
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrefixRead {
+    Missing,
+    /// `bytes`는 `min(size, limit)`바이트까지 읽은 앞부분(읽는 동안 파일이 줄었으면 더 짧다), `size`는 연 파일의 `fstat` 크기
+    Bytes { bytes: Vec<u8>, size: u64 },
+    Irregular(String),
+}
+
 /// 열지 못한 이유. `code()`가 napi를 건너 TS로 가는 글이다
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
@@ -539,6 +548,37 @@ mod imp {
         }
     }
 
+    /// 프로젝트 루트 기준 경로의 일반 파일 **앞부분**을 읽는다(`read_project_file`과 같은 열기: 경로의 어느 조각도 링크를 따라가지 않는다). 크기는 연 파일의 `fstat`로
+    /// **읽기 전에** 보고 `min(크기, limit)`바이트만 읽는다(상한이 큰 파일을 통째로 올리지 않는다). 일반 파일이 아니면 읽지 않는다
+    pub fn read_project_prefix(root: &Path, relative: &str, limit: usize) -> PrefixRead {
+        let file = match open_project_for_read(root, relative) {
+            Ok(file) => file,
+            Err(FileRead::Missing) => return PrefixRead::Missing,
+            Err(FileRead::Irregular(reason)) => return PrefixRead::Irregular(reason),
+            Err(FileRead::Bytes { .. }) => return PrefixRead::Irregular("열 수 없습니다(UNKNOWN)".to_owned()),
+        };
+        let Ok(meta) = file.metadata() else {
+            return PrefixRead::Irregular("읽을 수 없습니다".to_owned());
+        };
+        if !meta.is_file() {
+            return PrefixRead::Irregular("일반 파일이 아닙니다".to_owned());
+        }
+        let size = meta.len();
+        let want = size.min(limit as u64) as usize;
+        let mut bytes = vec![0u8; want];
+        let mut offset = 0usize;
+        while offset < want {
+            match FileExt::read_at(&file, &mut bytes[offset..], offset as u64) {
+                Ok(0) => break,
+                Ok(read) => offset += read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return PrefixRead::Irregular("읽을 수 없습니다".to_owned()),
+            }
+        }
+        bytes.truncate(offset);
+        PrefixRead::Bytes { bytes, size }
+    }
+
     /// `read_project_file`과 같이 열되 내용을 메모리에 올리지 않고 조각으로 읽어 sha256을 낸다(H1, #1608)
     pub fn hash_project_file(root: &Path, relative: &str) -> FileHash {
         match open_project_for_read(root, relative) {
@@ -933,6 +973,10 @@ mod imp {
         FileRead::Irregular("이 플랫폼은 지원하지 않습니다".to_owned())
     }
 
+    pub fn read_project_prefix(_root: &Path, _relative: &str, _limit: usize) -> PrefixRead {
+        PrefixRead::Irregular("이 플랫폼은 지원하지 않습니다".to_owned())
+    }
+
     pub fn hash_project_file(_root: &Path, _relative: &str) -> FileHash {
         FileHash::Irregular("이 플랫폼은 지원하지 않습니다".to_owned())
     }
@@ -991,7 +1035,7 @@ mod imp {
 }
 
 pub use imp::{
-    fingerprint, hash_project_file, lstat, lstat_project_file, read_dir, read_dir_limited, read_file, read_project_file, read_regular_file, readlink_project_file, remove_file, remove_project_file, resolve, symlink_project_file,
+    fingerprint, hash_project_file, lstat, lstat_project_file, read_dir, read_dir_limited, read_file, read_project_file, read_project_prefix, read_regular_file, readlink_project_file, remove_file, remove_project_file, resolve, symlink_project_file,
     write_file, write_project_file,
 };
 
@@ -1430,5 +1474,48 @@ mod hash_tests {
             return;
         }
         assert!(matches!(read_dir_limited(root, ".", 100), Err(Failure::Other(message)) if message.contains("UTF-8")));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod prefix_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn bytes_of(read: PrefixRead) -> (Vec<u8>, u64) {
+        match read {
+            PrefixRead::Bytes { bytes, size } => (bytes, size),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 앞부분만_읽고_크기는_연_파일의_것이다() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("big.txt"), "0123456789").unwrap();
+        assert_eq!(bytes_of(read_project_prefix(dir.path(), "big.txt", 4)), (b"0123".to_vec(), 10));
+        assert_eq!(bytes_of(read_project_prefix(dir.path(), "big.txt", 10)), (b"0123456789".to_vec(), 10));
+        assert_eq!(bytes_of(read_project_prefix(dir.path(), "big.txt", 100)), (b"0123456789".to_vec(), 10));
+        assert_eq!(bytes_of(read_project_prefix(dir.path(), "big.txt", 0)), (Vec::new(), 10));
+    }
+
+    #[test]
+    fn 링크와_밖으로_나가는_경로와_일반_파일이_아닌_것은_읽지_않는다() {
+        let outer = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(outer.path()).unwrap();
+        std::fs::write(outer.path().join("outside.txt"), "OUTSIDE").unwrap();
+        std::fs::create_dir_all(dir.path().join("real")).unwrap();
+        std::fs::write(dir.path().join("real/in.txt"), "inside").unwrap();
+        symlink("real/in.txt", dir.path().join("link-file")).unwrap();
+        symlink("../outside.txt", dir.path().join("link-out")).unwrap();
+        symlink("real", dir.path().join("link-dir")).unwrap();
+        assert!(matches!(read_project_prefix(dir.path(), "link-file", 100), PrefixRead::Irregular(_)), "마지막 조각이 링크");
+        assert!(matches!(read_project_prefix(dir.path(), "link-out", 100), PrefixRead::Irregular(_)));
+        assert!(matches!(read_project_prefix(dir.path(), "link-dir/in.txt", 100), PrefixRead::Irregular(_)), "중간 폴더가 링크");
+        assert!(matches!(read_project_prefix(dir.path(), "../outside.txt", 100), PrefixRead::Irregular(_)));
+        assert!(matches!(read_project_prefix(dir.path(), "/etc/hosts", 100), PrefixRead::Irregular(_)));
+        assert!(matches!(read_project_prefix(dir.path(), "real", 100), PrefixRead::Irregular(_)), "폴더");
+        assert!(matches!(read_project_prefix(dir.path(), "nope.txt", 100), PrefixRead::Missing));
+        assert_eq!(bytes_of(read_project_prefix(dir.path(), "real/in.txt", 100)).0, b"inside");
     }
 }
