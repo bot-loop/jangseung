@@ -17,6 +17,7 @@
 //! - `create_reads`·`backend_ready`: 세션 만들기의 읽기만 하는 단계(모델 기본값·서비스 선택·저장소 설명·git 기억·스냅샷·저장 본문)와 `claude auth status` 확인. `create_run`이 부른다(ADR-261·263)
 //! - `sandbox_boot`: 만든 샌드박스를 켜는 모듈(build → up → 준비 확인 → 프로세스 기준선 → stats). 어디에도 잇지 않았다(ADR-264)
 //! - `stop_run`: 이 프로세스가 만든 살아 있는 세션 멈추기(`DELETE /api/sessions/:id`, 지우기 앞의 failed 멈추기). 수명 코어의 단계 순서대로(ADR-266)
+//! - `terminal_screen`·`terminal_scrollback`: 터미널 화면 해석기(xterm 헤드리스의 일반 화면 글을 옮김)와 화면 꼬리의 가림·저장·재생·지킴이. 코어가 열 때 읽고 닫을 때 쓴다(T7b, ADR-368)
 //! - `terminal_core`: 세션 터미널 상태기계(재생 버퍼·구독자·열기의 동시성·세대·정리). 백엔드는 trait이라 어디에도 잇지 않았다(ADR-273)
 //! - `watch_run`: 켠 세션의 ready 뒤 감시(서비스 로그 따라가기·5초 사용량·샌드박스 연결 상태). 멈추기·지우기·종료가 끊는다(ADR-272)
 //! - `terminal_gateway`: 세션마다 훅 서버·도구 서버를 띄우고 닫는 모듈과 훅 라우트·처리기 trait. 처리기가 없거나 실패하면 막는다. 어디에도 잇지 않았다(ADR-275)
@@ -101,6 +102,8 @@ pub mod agents_pending;
 pub mod agents_route;
 pub mod agents_pulse;
 pub mod terminal_activity;
+pub mod terminal_screen;
+pub mod terminal_scrollback;
 pub mod terminal_agents;
 pub mod terminal_hooks;
 pub mod terminal_host;

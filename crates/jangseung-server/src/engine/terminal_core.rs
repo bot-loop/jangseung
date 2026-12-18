@@ -26,6 +26,7 @@ use base64::Engine as _;
 use tokio::sync::{mpsc, watch};
 
 use super::create_run::CatchPanic;
+use super::terminal_scrollback::{load_scrollback_replay, settle_stops, ScrollbackKeeper, ScrollbackSetup, ScrollbackTap, TapPair};
 
 /// 다시 연결한 화면에 되돌려 줄 최근 출력의 상한(Node `REPLAY_BYTES`)
 pub const REPLAY_BYTES: usize = 512 * 1024;
@@ -213,6 +214,8 @@ pub struct TerminalTarget {
     pub on_violation: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     /// 출력 바이트 갈고리(T7)
     pub tap: Option<Arc<dyn OutputTap>>,
+    /// 화면 꼬리의 저장·재생(T7b). 있으면 열 때 지난 화면을 읽어 재생 맨 앞에 두고 지킴이를 갈고리로 단다
+    pub scrollback: Option<ScrollbackSetup>,
     /// 열기가 실패하면(패닉 포함) 열기 표시를 풀기 **전에** 부른다: 부르는 쪽이 만든 것(관문·폴더)을 되돌린다. 표시를 쥔 채라 그 사이의 새 열기는 기다린다
     pub on_open_failed: Option<Arc<dyn Fn() -> BoxFut<'static, ()> + Send + Sync>>,
 }
@@ -928,6 +931,8 @@ impl TerminalCore {
                     break;
                 }
             }
+            // 닫는 터미널의 화면 꼬리 마지막 저장이 끝난 뒤에 돌려준다(그 뒤에 세션 폴더가 지워질 수 있다)
+            settle_stops().await;
             let _ = backend.remove(&sandbox_id).await;
         });
         Box::pin(async move { handle.await.map_err(|_| "세션 터미널을 닫던 작업이 중간에 멈췄습니다".to_owned()) })
@@ -1126,6 +1131,17 @@ impl OpenWork {
             return Err(Failure::plain(backend.unreachable_message()));
         }
 
+        // 지난 화면(디스크에 남긴 꼬리)을 읽는다. 읽지 못하면 빈 재생으로 시작한다 — 열기를 막지 않는다.
+        // 앞 터미널을 닫으며 하는 마지막 저장이 끝난 뒤에 읽는다(닫고 바로 다시 열어도 그 화면이 이어진다)
+        let previous = match target.scrollback.as_ref() {
+            Some(setup) => {
+                settle_stops().await;
+                let file = setup.file.clone();
+                tokio::task::spawn_blocking(move || load_scrollback_replay(&file)).await.ok().flatten()
+            }
+            None => None,
+        };
+
         // 세대를 정하고 들어오는 출력을 받을 자리를 만든 뒤 PTY를 만든다(만드는 동안 온 출력·종료를 잃지 않는다)
         let gen = core.inner.next_gen.fetch_add(1, Ordering::SeqCst);
         {
@@ -1151,6 +1167,16 @@ impl OpenWork {
         };
         let options = OpenOptions { id: TERMINAL_ID.to_string(), size: wanted, initial_prompt: prompt.clone(), resume_conversation: resume.clone(), on_data, on_exit };
         let handle = backend.open(&place, options).await.map_err(Failure::plain)?;
+        // 화면 꼬리 지킴이: 지난 화면을 먼저 먹여 이번 기록이 그 뒤에 이어지게 한다. 설치가 실패해 버려지면 `Drop`이 멈춘다(바뀐 것이 없어 쓰지 않는다)
+        let scrollback_tap: Option<Arc<dyn OutputTap>> = target
+            .scrollback
+            .as_ref()
+            .and_then(|setup| ScrollbackKeeper::start(setup, wanted, previous.as_ref().map(|previous| previous.seed.as_str())))
+            .map(|keeper| Arc::new(ScrollbackTap::new(keeper)) as Arc<dyn OutputTap>);
+        let tap: Option<Arc<dyn OutputTap>> = match (target.tap.clone(), scrollback_tap) {
+            (Some(first), Some(second)) => Some(Arc::new(TapPair(first, second))),
+            (first, second) => first.or(second),
+        };
 
         // 설치. 서버가 끝나는 중이면 방금 만든 PTY를 바로 닫는다
         let mut effects = Effects::default();
@@ -1168,14 +1194,19 @@ impl OpenWork {
                 let (backend, place, handle) = (backend.clone(), place.clone(), handle.clone());
                 Arc::new(move || backend.foreground(&place, &handle))
             };
-            state.live = Some(Live { gen, handle: handle.clone(), tap: target.tap.clone(), tap_queue: tap_queue.clone(), watch_stop: None, foreground });
+            state.live = Some(Live { gen, handle: handle.clone(), tap: tap.clone(), tap_queue: tap_queue.clone(), watch_stop: None, foreground });
             state.opened = true;
             state.start_pending_since = if prompt.is_some() && !state.cli { Some((core.inner.clock)()) } else { None };
             state.size = wanted;
             state.chunks.clear();
             state.bytes = 0;
+            // 지난 화면을 재생 맨 앞에 둔다. 이미 붙어 있는 화면에도 보낸다(화면은 열기보다 먼저 구독한다)
+            if let Some(previous) = previous {
+                state.remember(previous.replay.clone());
+                state.emit(&TerminalMessage::Data(previous.replay));
+            }
             early_exit = incoming.as_ref().and_then(|incoming| incoming.early_exit);
-            let has_tap = target.tap.is_some();
+            let has_tap = tap.is_some();
             for chunk in incoming.into_iter().flat_map(|incoming| incoming.chunks) {
                 if has_tap {
                     tap_queue.push(chunk.clone());
@@ -1183,7 +1214,7 @@ impl OpenWork {
                 state.remember(chunk.clone());
                 state.emit(&TerminalMessage::Data(chunk));
             }
-            if let Some(tap) = target.tap.clone() {
+            if let Some(tap) = tap.clone() {
                 // 이 뒤에 온 출력은 같은 줄의 뒤에 선다(설치 때 쌓인 출력이 먼저 넘어간다)
                 effects.push(move || tap_queue.drain(&tap));
             }

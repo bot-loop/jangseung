@@ -401,6 +401,12 @@ fn scrub(raw: &str) -> Option<String> {
     Some(result)
 }
 
+/// 터미널 화면의 글을 디스크에 남기기 전에 가린다(ADR-368, Node `redactTerminalScreen`). 활동 기록과 같은 가림이다. 가리지 못하면(끝 표시만 남은 개인 키 조각) `None`이다: 부른 쪽은 그 글을 쓰지 않는다.
+/// 세션이 아는 비밀 값은 이 엔진이 쥐지 않아 가리지 못한다 — 쥔 세션이면 부른 쪽이 아예 쓰지 않는다. 자르기는 이 뒤에 한다
+pub(super) fn redact_terminal_screen(raw: &str) -> Option<String> {
+    scrub(raw)
+}
+
 /// 도구 대상 한 줄을 가린 다음 자른다. 가림을 못 하면 대상을 비운다(`logTarget`). `withhold`는 세션이 비밀 값을 쥐어 이 엔진이 가릴 수 없다는 뜻이다
 fn log_target(tool: &str, input: Option<&JsValue>, cwd: Option<&str>, withhold: bool) -> Option<String> {
     if withhold {

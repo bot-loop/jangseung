@@ -45,6 +45,8 @@ serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 unicode-normalization = "0.1.26"
 # 에이전트 목록의 "지금 하는 일" 한 줄을 Node(`terminal-activity.ts`의 가림)와 같은 모양 규칙으로 가린다(ADR-341). 샌드박스 벡터 시험(ADR-260)도 쓴다. 다른 크레이트와 같은 버전(Cargo.lock)
 regex = "1"
+# 터미널 화면 해석(ADR-368): 이스케이프 시퀀스를 나누는 데만 쓴다(화면 모델은 xterm 헤드리스를 옮겨 직접 만들었다). 라이선스 Apache-2.0 OR MIT
+vte = "=0.15.0"
 
 [dev-dependencies]
 # 턴 시간 상한 시험이 가짜 시계(`start_paused`)로 돈다(H6e-1). 시험에서만 켠다
