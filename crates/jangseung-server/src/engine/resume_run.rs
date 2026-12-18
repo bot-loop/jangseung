@@ -350,6 +350,21 @@ async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checke
             return Err(not_implemented(CHECKPOINT_SECRETS));
         }
     }
+    // 보관 세션: 저장 파일에는 만들 때 시크릿 값을 받았는지의 표시가 없다(옛 켜기 값의 자리는 `has_secrets: false`, `archived_placeholder`).
+    // 만들 때 받는 값은 그때 studio.yaml의 선언에서 오므로, 세션 기록 맨 끝의 "세션 시작" 체크포인트가 선언하지 않았음을 확인해야 그 자리 값이 맞다.
+    // 확인하지 않으면 시크릿을 쥐고 만든 뒤 선언을 지운 세션(Node가 만든 세션)의 남은 변경이 빈 시크릿 찾기로 보관본에 커밋된다(커밋 보안 검토, #1944).
+    // **막는 쪽**: 기록에 세션 시작이 없거나 읽지 못하거나 선언이 있으면 아무것도 바꾸기 전에 닫는다
+    if archived {
+        let fx = EngineRevertEffects::new(old.clone(), shared.clone(), id);
+        let proven = match session_start_sha(&snapshot) {
+            Some(sha) => checkpoint_declares_no_secrets(&fx, &sha).await,
+            None => Err("세션 기록에 세션 시작 체크포인트가 없습니다".to_owned()),
+        };
+        if let Err(reason) = proven {
+            eprintln!("[b-studio] 세션 {id}를 이어서 작업하지 않았습니다: {reason}");
+            return Err(not_implemented(ARCHIVED_START_SECRETS));
+        }
+    }
     let token_limit = token_limit(&env).map_err(from_read)?;
     let config = app.sandbox_config().map_err(|reason| not_implemented(&format!("샌드박스 설정을 Node와 같게 읽지 못해 이어서 작업하지 않았습니다: {reason}")))?;
     // `providerFromEnv()`가 던지는 설정(500). Node는 버린 뒤에 만나지만 이 엔진은 버리기 전에 본다
@@ -357,6 +372,18 @@ async fn check(app: &Arc<EngineApp>, shared: &Shared, id: &str) -> Result<Checke
         return Err(error_json(500, message));
     }
     Ok(Checked { old, archived, snapshot, work_dir, config, project_id, token_limit })
+}
+
+/// 보관 세션의 세션 시작 체크포인트가 시크릿을 선언했거나 그것을 확인하지 못했다(만들 때 시크릿 값을 받았는지 모른다). 서버 경로를 싣지 않는다
+pub const ARCHIVED_START_SECRETS: &str = "이전 서버가 남긴 세션이 만들 때 시크릿 값을 받지 않았음을 세션 시작 체크포인트로 확인하지 못해, 이 엔진은 이어서 작업하지 않았습니다(아무것도 바꾸지 않았습니다)";
+
+/// 세션 기록(`snapshot.checkpoints`, 새것이 앞)의 맨 끝이 "세션 시작" 체크포인트이고 sha가 40자리 소문자 16진수일 때 그 sha. 아니면 없다(모른다)
+fn session_start_sha(snapshot: &JsValue) -> Option<String> {
+    let Some(JsValue::Arr(items)) = snapshot.prop("checkpoints") else { return None };
+    let start = items.last()?;
+    let message = start.prop("message").and_then(JsValue::as_str)?;
+    let sha = start.prop("sha").and_then(JsValue::as_str)?;
+    (message.starts_with("세션 시작") && super::checkpoint_state::is_sha(sha)).then(|| sha.to_owned())
 }
 
 /// 마지막 체크포인트가 시크릿을 선언했거나 그 선언을 읽지 못했다(#1859). 서버 경로를 싣지 않는다

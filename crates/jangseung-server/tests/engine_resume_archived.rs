@@ -684,3 +684,69 @@ async fn 체크포인트가_선언한_시크릿은_작업_복사본에서만_지
     assert!(std::fs::read_to_string(work_dir.join("docs/notes.md")).unwrap().contains("pk_test_fake_1944_abcdef"));
     assert!(world.calls().is_empty(), "{:?}", world.calls());
 }
+
+/// 작업 복사본에 HEAD를 움직이지 않고 커밋 객체 하나를 만든다(studio.yaml 하나). 만든 sha를 돌려준다
+fn detached_commit(dir: &Path, spec: &str) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let run = |args: &[&str], input: Option<&str>| -> String {
+        let mut child = Command::new("git").arg("-C").arg(dir).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        if let Some(input) = input {
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        } else {
+            drop(child.stdin.take());
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let blob = run(&["hash-object", "-w", "--stdin"], Some(spec));
+    let tree = run(&["mktree"], Some(&format!("100644 blob {blob}\tstudio.yaml\n")));
+    run(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", &tree, "-m", "start"], None)
+}
+
+/// 보관 세션은 저장 파일에 "만들 때 시크릿 값을 받았다"는 표시가 없다. 세션 시작 체크포인트가 시크릿을 선언했으면(만들 때 값을 받았을 수 있다)
+/// 작업 복사본과 마지막 체크포인트에서 선언을 지웠어도 이어받지 않는다. 기록에 세션 시작이 없어도 모르는 것이라 닫는다(커밋 보안 검토, #1944)
+#[tokio::test]
+async fn 세션_시작_체크포인트가_시크릿을_선언했거나_기록에_없으면_보관_세션은_아무것도_바꾸지_않고_501이다() {
+    let _serial = SERIAL.lock().await;
+    for name in ["세션 시작이 시크릿을 선언", "기록에 세션 시작이 없음"] {
+        let world = World::new().await;
+        let first = start(&world).await;
+        let session = stopped_session(&world, &first, false).await;
+        let id = session.id.clone();
+        let work_dir = world.work_dir(&id);
+        let head = git(&work_dir, &["rev-parse", "HEAD"]);
+        // 남은 변경: 시크릿 값처럼 보이는 글. 빈 시크릿 찾기로 보관본에 커밋되면 안 된다
+        std::fs::write(work_dir.join("app/leftover.txt"), "결제 키: pk_test_fake_start_1944\n").unwrap();
+        if name == "세션 시작이 시크릿을 선언" {
+            let declared = detached_commit(&work_dir, &format!("{STUDIO_YAML}secrets:\n  PAYMENT_KEY: {{ services: [app] }}\n"));
+            edit_snapshot(&world, &id, |s| {
+                let items = s["checkpoints"].as_array_mut().unwrap();
+                let last = items.last_mut().unwrap();
+                assert!(last["message"].as_str().unwrap().starts_with("세션 시작"), "전제: 기록의 맨 끝이 세션 시작이다: {last}");
+                last["sha"] = json!(declared);
+            });
+        } else {
+            edit_snapshot(&world, &id, |s| {
+                let items = s["checkpoints"].as_array_mut().unwrap();
+                items.last_mut().unwrap()["message"] = json!("다른 체크포인트");
+            });
+        }
+        drop(first);
+        let engine = start(&world).await;
+        let stored_before = std::fs::read(world.stored_path(&id)).unwrap();
+        for attempt in 0..2 {
+            let response = resume(&engine, &id).await;
+            assert_eq!(response.status(), 501, "{name} (시도 {attempt}): {}", text_of(&response));
+            assert!(error_of(&response).contains("세션 시작 체크포인트로 확인하지 못해"), "{name}: {}", text_of(&response));
+            assert!(!text_of(&response).contains(world.root.to_str().unwrap()), "{name}: 거절 글에 서버 경로가 실렸다");
+        }
+        assert_eq!(std::fs::read(world.stored_path(&id)).unwrap(), stored_before, "{name}: 저장 파일이 바뀌었다");
+        assert_eq!(git(&work_dir, &["rev-parse", "HEAD"]), head, "{name}");
+        assert!(!git(&work_dir, &["log", "--all", "--reflog", "-p"]).contains("pk_test_fake_start_1944"), "{name}: 남은 변경이 커밋됐다");
+        assert!(std::fs::read_to_string(work_dir.join("app/leftover.txt")).unwrap().contains("pk_test_fake_start_1944"), "{name}: 남은 변경이 버려졌다");
+        assert!(world.calls().is_empty(), "{name}: {:?}", world.calls());
+        assert_eq!(snapshot(&engine, &id).await["status"], "stopped", "{name}");
+    }
+}
