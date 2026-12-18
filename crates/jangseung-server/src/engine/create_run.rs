@@ -114,13 +114,10 @@ pub(super) fn declares_evaluation_assets(project: &JsValue) -> Result<bool, ()> 
 /// Node에서는 `newSessionModel`이 라우트에서(백엔드를 정한 뒤) 돌지만 오류를 삼켜 거절하는 일이 없어서, 이 엔진이 모르는 경우(501)는 다른 거절 갈래가 모두 지난 뒤에 둔다
 pub(super) async fn plan(app: &EngineApp, project_id: &str, mode: &'static str, requested_model: Option<&str>, source: FoundProject, routed: Option<Routed>, kind: Kind) -> Check<Plan> {
     let env = app.env();
-    // 내 폴더 방식의 사용자 폴더(Node의 `source.root`). 글자가 아니거나 절대 경로가 아니면(Node는 작업 폴더 기준으로 읽는다) 아무것도 만들기 전에 닫는다. 첫 요청과 함께 만들기는 오지 않는다
+    // 내 폴더 방식의 사용자 폴더(Node의 `source.root`). 글자가 아니거나 절대 경로가 아니면(Node는 작업 폴더 기준으로 읽는다) 아무것도 만들기 전에 닫는다
     let local_root = match kind {
         Kind::Copy => None,
         Kind::Local => {
-            if routed.is_some() {
-                return Err(refuse("첫 요청과 함께 만드는 내 폴더 방식은 옮기지 않았습니다"));
-            }
             match source.project.prop("root") {
                 Some(JsValue::Str(root)) if std::path::Path::new(root).is_absolute() && !root.contains('\0') => Some(root.clone()),
                 _ => return Err(refuse("내 폴더 방식의 사용자 폴더(project.root)를 절대 경로로 읽지 못했습니다")),
