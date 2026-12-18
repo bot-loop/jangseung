@@ -142,8 +142,9 @@ export const readScenarios: ReadScenario[] = [
     covers: '세션 스냅샷 하나: 읽어 온 세션은 멈춘 모습으로(모르는 필드는 그대로), 없는 id와 건너뛴 세션과 주인이 살아 있는 세션은 404',
     fixtures: async (world) => {
       await writeFixtures(world, MANY);
-      // 주인이 이 서버가 아닌 살아 있는 프로세스(이 시험)인 세션은 다른 서버가 쓰는 것이라 건드리지 않는다
-      await writeFixture(world, { dir: 'owned', id: 'owned', savedAt: '2026-11-05T10:00:00.000Z', status: 'ready', pid: process.pid }, 0);
+      // 주인이 이 서버가 아닌 살아 있는 프로세스(이 시험)인 세션은 다른 서버가 쓰는 것이라 건드리지 않는다.
+      // 주인은 시작한 뒤에 저장하므로 저장 시각이 이 시험 프로세스의 시작보다 뒤다(옛 시각이면 다시 쓰인 pid로 본다, #1921). 404라 사진에 나오지 않는다
+      await writeFixture(world, { dir: 'owned', id: 'owned', savedAt: '2999-01-01T00:00:00.000Z', status: 'ready', pid: process.pid }, 0);
     },
     run: async (reader) => {
       await reader.get('끝난 세션', '/api/sessions/alpha');

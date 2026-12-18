@@ -48,7 +48,7 @@ fn 진짜_ts와_같은_목록_스냅샷_되감기를_낸다() {
         let dir = tempfile::tempdir().unwrap();
         write_files(dir.path(), case["files"].as_object().unwrap());
         let alive: Vec<f64> = case["alivePids"].as_array().unwrap().iter().map(|pid| pid.as_f64().unwrap()).collect();
-        let owner_alive = move |pid: f64| alive.contains(&pid);
+        let owner_alive = move |pid: f64, _: Option<&str>| alive.contains(&pid);
         let mut engine = Engine::new();
         let report = engine.recover_dir(dir.path(), &RecoverEnv { self_pid: case["selfPid"].as_f64().unwrap_or(self_pid), owner_alive: &owner_alive });
         let fail = |what: String| format!("[{name}] {what}");

@@ -468,7 +468,8 @@ async fn 정리는_세션마다_따로_돌고_다른_세션의_실패가_번지�
     let a = stored("a", "ready", dead_pid(), Path::new("/w/a"), SANDBOX);
     let b = stored("b", "running", dead_pid(), Path::new("/w/b"), r#"{"id":"studio-p2-def456","provider":"local-docker"}"#);
     // 주인이 살아 있는 세션은 건드리지 않는다
-    let c = stored("c", "ready", alive_owner, Path::new("/w/c"), r#"{"id":"studio-p3-fff000","provider":"local-docker"}"#);
+    // 살아 있는 주인은 시작한 뒤에 저장한다: 저장 시각이 부모의 시작보다 뒤다(옛 시각이면 다시 쓰인 pid로 본다, #1921)
+    let c = stored("c", "ready", alive_owner, Path::new("/w/c"), r#"{"id":"studio-p3-fff000","provider":"local-docker"}"#).replace(OLD_SAVED_AT, "2999-01-01T00:00:00.000Z");
     for (dir, text) in [("p1-a", &a), ("p2-b", &b), ("p3-c", &c)] {
         put(&world.sessions, dir, text);
     }

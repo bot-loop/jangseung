@@ -485,7 +485,7 @@ mod tests {
         let text = r#"{"version":1,"savedAt":"2026-01-01","owner":{"pid":1},"snapshot":{"id":"aaaa0001","workDir":"/w","status":"stopped","services":[],"checkpoints":[]},"history":[],"sandbox":{"id":"studio-orders-abcdef","provider":"local-docker"}}"#;
         std::fs::write(&file, text).unwrap();
         let mut engine = Engine::new();
-        let alive = |_: f64| false;
+        let alive = |_: f64, _: Option<&str>| false;
         engine.recover_dir(dir.path(), &crate::engine::RecoverEnv { self_pid: 7.0, owner_alive: &alive });
         let shared = Arc::new(Mutex::new(engine));
         let lock = shared.lock().unwrap().get("aaaa0001").unwrap().session_lock();

@@ -52,7 +52,11 @@ export interface RecoveryPlan {
   sandboxIdOk: boolean;
 }
 
-/** 복구할 때 세션 하나를 어떻게 할지. 주인 프로세스가 살아 있는지는 이 프로세스가 보고 Rust에 넘긴다 */
-export function planRecovery(status: string, ownerPid: number, sandboxId: string): RecoveryPlan {
-  return native.recoverSessionPlan(String(status), ownerPid, process.pid, isProcessAlive(ownerPid), sandboxId);
+/**
+ * 복구할 때 세션 하나를 어떻게 할지. 주인 프로세스가 살아 있는지는 이 프로세스가 보고 Rust에 넘긴다.
+ * `savedAt`(저장 파일의 저장 시각)을 주면, 주인 pid를 쓰는 프로세스가 그보다 뒤에 시작했을 때 다시 쓰인 pid로 보아 주인으로 세지 않는다(#1921, Rust 엔진과 같은 코어)
+ */
+export function planRecovery(status: string, ownerPid: number, sandboxId: string, savedAt: string | undefined): RecoveryPlan {
+  const ownerHolds = native.ownerMayHold(ownerPid, isProcessAlive(ownerPid), savedAt ?? null);
+  return native.recoverSessionPlan(String(status), ownerPid, process.pid, ownerHolds, sandboxId);
 }
