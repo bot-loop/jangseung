@@ -225,19 +225,7 @@
   "events": {
     "files": [
       {
-        "revision": 1,
-        "type": "files_changed"
-      },
-      {
-        "revision": 2,
-        "type": "files_changed"
-      },
-      {
-        "revision": 3,
-        "type": "files_changed"
-      },
-      {
-        "revision": 4,
+        "revision": "<fileRevision>",
         "type": "files_changed"
       }
     ],
@@ -1512,7 +1500,7 @@
         ],
         "experimental": true,
         "externals": [],
-        "fileRevision": 4,
+        "fileRevision": "<fileRevision>",
         "id": "<sid>",
         "mode": "claude-code",
         "owner": "local",
