@@ -72,6 +72,7 @@ pub mod gate_load;
 pub mod gate_sandbox;
 pub mod json_out;
 pub mod local_edits;
+pub mod local_folder_pin;
 pub mod local_relay;
 pub mod local_token;
 pub mod merge_preview_run;
