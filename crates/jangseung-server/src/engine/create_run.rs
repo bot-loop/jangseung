@@ -23,7 +23,7 @@
 //!
 //! 막는 쪽/여는 쪽: 이 모듈은 대부분 **여는 쪽**(만들기를 허용한다)이다. 모르는 입력은 만들지 않는다(501). 지우는 코드(되돌리기)는 모두 부르는 모듈이 확인한다
 //! (`remove_session_home`·`destroy_created`·`forget_folder_trust`: 이 호출이 만든 것만, 링크는 링크만).
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::response::Response;
@@ -443,7 +443,27 @@ impl Run {
         let git_bin = self.app.git_bin().to_owned();
         let request = self.workdir_request(&id, &git_bin, claim)?;
         let prepared = prepare_in_made_home(&request).await.map_err(|failure| self.from_workdir(failure))?;
+        // 내 폴더 방식: 만들 때 잰 사용자 폴더의 실제 경로를 세션 폴더의 저장소 안에 남긴다(#1903). 이어서 작업할 때 다시 재지 않고 이 값을 쓴다.
+        // 못 쟀으면 쓰지 않는다(Node와 같다: 읽는 쪽이 기준 없음으로 거절한다). 쓰지 못하면 만들기를 닫는다(세션 폴더는 만들기 되돌리기가 지운다)
+        let local = prepared.state_dir.clone().map(|state_dir| (state_dir, prepared.work_dir.clone()));
+        // 실패해도 되돌리기가 세션 폴더를 찾도록 먼저 쥔다
         self.slots().prepared = Some(prepared);
+        if let Some((state_dir, work_dir)) = local {
+            if let Some(real) = super::local_folder_pin::measure_real_folder(Path::new(&work_dir)) {
+                let written = {
+                    let state_dir = PathBuf::from(state_dir);
+                    tokio::task::spawn_blocking(move || super::local_folder_pin::write_pinned_folder(&state_dir, &real)).await
+                };
+                match written {
+                    Ok(Ok(())) => {}
+                    Ok(Err(reason)) => {
+                        eprintln!("[b-studio] 세션 {id}의 내 폴더 기억 파일을 쓰지 못했습니다: {reason}");
+                        return Err(self.fail(Fail::Failed { status: 500, message: "내 폴더의 실제 경로를 세션 폴더에 남기지 못해 세션을 만들지 않았습니다".to_owned() }));
+                    }
+                    Err(error) => return Err(self.unknown_fail(format!("내 폴더 기억 파일을 쓰는 작업이 중단됐습니다: {error}"))),
+                }
+            }
+        }
         Ok(())
     }
 

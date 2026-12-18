@@ -118,6 +118,15 @@ pub struct PersistBase {
     pub author: jangseung_io::checkpoint_clone::Author,
 }
 
+impl PersistBase {
+    /// 내 폴더 방식이면 "만들 때의 사용자 폴더 실제 경로": 세션 폴더의 기억 파일(`local_folder_pin`)에서 읽는다. 다시 재지 않는다(꺼진 사이 자리가 링크로 바뀌었을 수 있다, #1903).
+    /// 읽지 못하면 `None`이고 사용자 폴더를 건드리는 일은 모두 거절한다. 작업 복사본 방식은 `None`(쓰지 않는다)
+    pub fn pinned_local_real(&self) -> Option<std::path::PathBuf> {
+        let work_dir = self.local_work_dir.as_deref()?;
+        super::local_folder_pin::read_pinned_folder(std::path::Path::new(&self.state_dir), std::path::Path::new(work_dir))
+    }
+}
+
 struct Slot {
     /// 지금(또는 마지막) 켜기의 끝을 알리는 신호
     current: Option<watch::Receiver<bool>>,
@@ -225,8 +234,8 @@ enum Plan {
 impl LiveBoot {
     pub fn new(created: CreatedSandbox, project: JsValue, selection: ServiceSelection, state: Arc<SessionState>, mut persist: PersistBase) -> Self {
         let git = Mutex::new(persist.git.take());
-        // 만들기가 끝난 직후의 사용자 폴더 자리. 그 뒤 폴더 자리가 링크·파일·없는 경로로 바뀌면 사용자 폴더를 건드리는 일을 거절한다
-        let local_work_real = persist.local_work_dir.as_deref().and_then(|dir| std::fs::canonicalize(dir).ok());
+        // 만들 때 잰 사용자 폴더의 실제 경로(세션 폴더의 기억 파일에서 읽는다, 다시 재지 않는다). 그 뒤 폴더 자리가 링크·파일·없는 경로로 바뀌면 사용자 폴더를 건드리는 일을 거절한다
+        let local_work_real = persist.pinned_local_real();
         let relay_managed = super::local_relay::managed_paths(&project);
         LiveBoot {
             sandbox_id: created.id.clone(),

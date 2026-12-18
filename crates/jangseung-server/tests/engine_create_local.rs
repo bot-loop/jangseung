@@ -551,3 +551,106 @@ async fn 바뀐_파일_수는_사용자_폴더를_세션의_체크포인트_저�
     }
     assert_eq!(count, 2, "사용자 폴더의 바뀐 파일을 세지 못했다");
 }
+
+// ───────────────────────── 만들 때 잰 실제 경로의 기억(#1903, ADR-353 덧붙임) ─────────────────────────
+// Node(`apps/studio/lib/server/local-folder-pin.ts`)와 같은 파일·같은 형식이다. 읽기는 막는 쪽이라 모르면 `None`(되돌리기·커밋 거절)이다.
+
+use jangseung_server::engine::boot_run::PersistBase;
+
+const PIN_FILE: &str = ".git/jangseung-local-folder-real";
+
+/// 세션의 저장 값에서 다시 읽는 자리(서버를 껐다 켠 뒤)가 쓰는 `PersistBase`. 사용자 폴더와 세션 폴더만 있으면 된다
+fn reloaded(world: &World, id: &str) -> PersistBase {
+    PersistBase {
+        preview_token: String::new(),
+        git: None,
+        source_dirty_files: 0,
+        state_dir: world.sessions.join(format!("demo-{id}")).to_string_lossy().into_owned(),
+        local_work_dir: Some(world.project_dir().to_string_lossy().into_owned()),
+        author: jangseung_io::checkpoint_clone::Author::default_author(),
+    }
+}
+
+fn pin_file(world: &World, id: &str) -> PathBuf {
+    world.sessions.join(format!("demo-{id}")).join(PIN_FILE)
+}
+
+#[tokio::test]
+async fn 만들_때_잰_실제_경로를_세션_저장소_안_파일에_0600으로_줄바꿈_없이_남긴다() {
+    let _serial = SERIAL.lock().await;
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let engine = start(&world, &[]).await;
+    let response = create(&engine, LOCAL).await;
+    assert_eq!(response.status(), 201, "{}", text(&response));
+    let id = session_id(&json(&response));
+    let file = pin_file(&world, &id);
+    let bytes = std::fs::read(&file).expect("기억 파일");
+    assert_eq!(bytes, std::fs::canonicalize(world.project_dir()).unwrap().to_string_lossy().as_bytes(), "줄바꿈 없이 실제 경로 그대로");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    // 임시 파일이 남지 않고, 사용자 폴더에는 아무것도 쓰지 않는다
+    let leftovers: Vec<String> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).filter(|name| name.ends_with(".tmp")).collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    assert!(!world.project_dir().join(".git").exists());
+}
+
+#[tokio::test]
+async fn 서버를_껐다_켠_뒤_자리가_링크로_바뀌었으면_다시_재지_않고_만들_때의_자리를_쓴다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &[]).await;
+    let id = session_id(&json(&create(&engine, LOCAL).await));
+    let real = std::fs::canonicalize(world.project_dir()).unwrap();
+    let other = world.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    // 서버가 꺼진 사이 사용자 폴더 자리가 다른 폴더를 가리키는 링크로 바뀐다
+    std::fs::rename(world.project_dir(), world.root.join("moved-demo")).unwrap();
+    std::os::unix::fs::symlink(&other, world.project_dir()).unwrap();
+
+    let pinned = reloaded(&world, &id).pinned_local_real();
+
+    assert_eq!(pinned, Some(real), "만들 때의 자리여야 한다(링크 너머 {} 가 아니다)", std::fs::canonicalize(&other).unwrap().display());
+    assert_ne!(pinned, std::fs::canonicalize(world.project_dir()).ok(), "지금 자리와 다르므로 `local_folder_unchanged`가 거절한다");
+}
+
+#[tokio::test]
+async fn 기억_파일이_없는_옛_세션은_지금_자리가_진짜_폴더일_때만_그_실제_경로를_쓴다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &[]).await;
+    let id = session_id(&json(&create(&engine, LOCAL).await));
+    std::fs::remove_file(pin_file(&world, &id)).unwrap();
+    let real = std::fs::canonicalize(world.project_dir()).unwrap();
+    assert_eq!(reloaded(&world, &id).pinned_local_real(), Some(real), "진짜 폴더");
+    let other = world.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let moved = world.root.join("moved-demo");
+    std::fs::rename(world.project_dir(), &moved).unwrap();
+    std::os::unix::fs::symlink(&other, world.project_dir()).unwrap();
+    assert_eq!(reloaded(&world, &id).pinned_local_real(), None, "링크");
+    std::fs::remove_file(world.project_dir()).unwrap();
+    assert_eq!(reloaded(&world, &id).pinned_local_real(), None, "없음");
+    std::fs::write(world.project_dir(), "폴더가 아니다\n").unwrap();
+    assert_eq!(reloaded(&world, &id).pinned_local_real(), None, "파일");
+}
+
+#[tokio::test]
+async fn 기억_파일의_내용이_빈_값_상대_경로_줄바꿈_널이면_기준_없음이고_읽기_오류도_기준_없음이다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &[]).await;
+    let id = session_id(&json(&create(&engine, LOCAL).await));
+    let file = pin_file(&world, &id);
+    for bad in ["", "relative/path", "./app", "/abs/path\n", "/abs/pa\nth", "/abs/pa\0th", "\n"] {
+        std::fs::write(&file, bad).unwrap();
+        assert_eq!(reloaded(&world, &id).pinned_local_real(), None, "{bad:?}: 지금 자리로 되돌아가면 안 된다");
+    }
+    // 읽기 오류(ENOENT가 아님): 파일 자리에 폴더가 있다. 옛 세션처럼 지금 자리로 되돌아가면 안 된다
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(reloaded(&world, &id).pinned_local_real(), None, "읽기 오류");
+    // 올바른 값(Node가 쓴 것과 같은 모양)은 그대로 쓴다. 지금 자리와 달라도 그 값이다
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, "/some/where/else").unwrap();
+    assert_eq!(reloaded(&world, &id).pinned_local_real(), Some(PathBuf::from("/some/where/else")));
+}
