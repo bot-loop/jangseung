@@ -4,7 +4,8 @@
 //! **모르면 목록 전체가 `Err`(501)다.** 이 엔진이 같은 값을 확신할 수 없는 칸이 하나라도 있으면 그 칸만 비우지 않고 요청 전체를 닫는다(빈칸은 "없다"는 사실처럼 읽힌다).
 //! 닫는 자리(`Err`의 까닭이 곧 응답 글이다):
 //! - 작업 분해 계획·플릿 기록이 있다(기록 폴더에 `.json`이 하나라도 있거나, 폴더를 읽지 못하거나, 폴더가 상대 경로다). 이 엔진은 계획·플릿을 읽지 않는다. 없으면 Node가 "없다"로 내는 것과 같다.
-//! - 단가를 정한 환경(`JANGSEUNG_PRICE_*`·`JANGSEUNG_TOKEN_PRICES_JSON`)에서 비용을 셀 기록(실행·에이전트 장부)이 있다, 또는 기록에 CLI가 보고한 비용(`run_usage.costUsd`)이 있다(비용 합 `costUsd`).
+//! - 단가를 정한 환경(`JANGSEUNG_PRICE_*`·`JANGSEUNG_TOKEN_PRICES_JSON`)에서 비용을 셀 기록(실행·에이전트 장부)이 있다(비용 합 `costUsd`). 단가가 없으면 CLI가 보고한 비용을 Node와 같게 더한다(`session_cli_cost_usd`, #1935).
+//! - CLI가 보고한 비용의 기록이 Node가 그대로 더하지 못하는 모양이다(숫자가 아닌 `costUsd`, 객체가 아닌 `usage`, 글자가 아닌 `runId`).
 //! - 저장 파일에서 되살린 에이전트 장부(`agentLedger`)가 있는 보관 세션(`restoreAgentLedger`를 옮기지 않았다).
 //! - 토큰 한도(세션 한도·사람 한도)가 걸려 있다(`tokenLimitView`를 옮기지 않았다).
 //! - 확인 필요(`needs_review`)로 읽히는 끝난 실행(요청과 확인의 어긋남 `mismatches`, `mismatchLine`을 옮기지 않았다).
@@ -76,8 +77,8 @@ struct Source {
     gate_repeat: Option<(u32, String)>,
     /// 기록에 실행·사용량이 있어 비용을 셀 수 있다
     has_runs: bool,
-    /// 기록에 CLI가 보고한 비용이 있다
-    has_cli_cost: bool,
+    /// 단가가 없을 때의 비용 합(CLI가 보고한 비용, `session_cli_cost_usd`)
+    cli_cost: Option<f64>,
 }
 
 fn now_ms() -> i64 {
@@ -127,6 +128,48 @@ fn no_records(env: &Env, var: &str, rel: &str, what: &str) -> Res<()> {
     }
 }
 
+/// 단가가 없을 때 Node가 세션 항목에 싣는 비용(`sessionCostUsd(sessionHistory(id), tokenPricing(env))`, `token-report.ts`의 `buildTokenReports`·`resolveCost`).
+/// 실행(`run_started`)마다 그 `runId`로 온 `run_usage.costUsd`를 기록 순서대로 더하고(실행이 닫힌 뒤 늦게 온 것도 `runId`로 찾는다, 같은 `runId`가 다시 시작하면 뒤 실행이다),
+/// 비용을 아는 실행들을 **최신 실행부터** 더한다(Node가 보고서를 최신 실행부터 돌려주고 그 순서로 더한다. 부동소수 합은 순서에 따라 값이 다르다).
+/// 비용을 보고한 실행이 없으면 `None`(Node의 `undefined`)이다. 모르는 `runId`의 사용량, `costUsd`가 없는 사용량은 더하지 않는다.
+/// Node가 그대로 더하지 못하는 모양(숫자가 아닌 `costUsd`, 객체가 아닌 `usage`, 글자가 아닌 `runId`)은 `Err`다: Node는 던져서 비용을 비우거나 숫자가 아닌 값을 더한다
+pub fn session_cli_cost_usd(history: &[&str]) -> Res<Option<f64>> {
+    let mut runs: Vec<Option<f64>> = Vec::new();
+    let mut by_id: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for text in history {
+        // 두 종류 말고는 비용에 닿지 않는다(이 글이 없는 이벤트는 그 종류일 수 없다)
+        if !text.contains("\"run_started\"") && !text.contains("\"run_usage\"") {
+            continue;
+        }
+        let event = parse_event(text)?;
+        let run_id = || event.prop("runId").and_then(JsValue::as_str).ok_or_else(|| "실행 기록의 runId가 글자가 아닙니다".to_owned());
+        match ty(&event) {
+            Some("run_started") => {
+                let id = run_id()?.to_owned();
+                runs.push(None);
+                by_id.insert(id, runs.len() - 1);
+            }
+            Some("run_usage") => {
+                let Some(&index) = by_id.get(run_id()?) else { continue };
+                if !matches!(event.prop("usage"), Some(JsValue::Obj(_))) {
+                    return Err("사용량 기록의 usage가 객체가 아니라 비용을 Node와 같게 셀 수 없습니다".to_owned());
+                }
+                match event.prop("costUsd") {
+                    None => {}
+                    Some(JsValue::Num(cost)) => runs[index] = Some(runs[index].unwrap_or(0.0) + cost),
+                    Some(_) => return Err("CLI가 보고한 비용(costUsd)이 숫자가 아니라 Node와 같게 셀 수 없습니다".to_owned()),
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut total: Option<f64> = None;
+    for cost in runs.iter().rev().flatten() {
+        total = Some(total.unwrap_or(0.0) + cost);
+    }
+    Ok(total)
+}
+
 fn parse_event(text: &str) -> Res<JsValue> {
     let decoded = event_to_file(text)?;
     jangseung_guard::js_json::parse(&decoded).map_err(|_| "기록의 이벤트를 읽지 못했습니다".to_owned())
@@ -168,17 +211,10 @@ fn collect_locked(table: &super::table::Engine, ports: &Ports<'_>, gap: &dyn Fn(
         let recent = entry.record().tail(OVERVIEW_TAIL).into_iter().map(parse_event).collect::<Res<Vec<_>>>()?;
         let last_request = super::read::last_request(entry).map_err(|error| format!("마지막 요청을 읽지 못했습니다: {error:?}"))?;
         let updated_at = entry.updated_at().cloned().ok_or_else(|| "updatedAt이 없습니다".to_owned())?;
-        // 비용을 셀 수 있는 기록인가: 실행이 있거나 CLI가 비용을 보고했다(전체 기록을 훑는다)
-        let mut has_runs = false;
-        let mut has_cli_cost = false;
-        for text in entry.record().history() {
-            if text.contains("\"run_started\"") || text.contains("\"run_usage\"") {
-                has_runs = true;
-            }
-            if text.contains("\"run_usage\"") && text.contains("\"costUsd\"") {
-                has_cli_cost = true;
-            }
-        }
+        // 비용을 셀 수 있는 기록인가: 실행이나 사용량이 있다(전체 기록을 훑는다). 단가가 없을 때의 값은 CLI가 보고한 비용의 합이다
+        let history = entry.record().history();
+        let has_runs = history.iter().any(|text| text.contains("\"run_started\"") || text.contains("\"run_usage\""));
+        let cli_cost = session_cli_cost_usd(&history)?;
         // 저장 파일에서 되살릴 장부는 옮기지 않았다
         if entry.data().and_then(|data| data.prop("agentLedger")).is_some() {
             return Err("저장 파일에서 되살린 에이전트 장부가 있는 보관 세션이라 Node와 같은 에이전트 내역을 만들 수 없습니다".to_owned());
@@ -204,7 +240,7 @@ fn collect_locked(table: &super::table::Engine, ports: &Ports<'_>, gap: &dyn Fn(
             change_size: None,
             gate_repeat: None,
             has_runs,
-            has_cli_cost,
+            cli_cost,
         };
         if let Some(boot) = &boot {
             if source.snapshot.prop("status").and_then(JsValue::as_str) == Some("starting") {
@@ -738,9 +774,9 @@ fn evaluate(source: &Source, ports: &Ports<'_>, now: i64) -> Res<Row> {
         ("working", Some(since)) => Some((now - parse_iso_ms(since).ok_or("요청 시작 시각을 읽지 못했습니다")?).max(0)),
         _ => None,
     };
-    // 비용을 셀 수 있는 기록은 단가를 정한 환경에서 Node와 같은 값을 만들 수 없다
-    if source.has_cli_cost || (pricing_configured(ports.env) && (source.has_runs || source.agent_rows_idle.is_some())) {
-        return Err("비용(costUsd)을 Node와 같게 셀 수 없습니다: 단가를 정한 환경의 실행 기록이거나 CLI가 보고한 비용이 있습니다".to_owned());
+    // 비용을 셀 수 있는 기록은 단가를 정한 환경에서 Node와 같은 값을 만들 수 없다(단가 계산을 옮기지 않았다). 단가가 없으면 CLI가 보고한 비용의 합이다
+    if pricing_configured(ports.env) && (source.has_runs || source.agent_rows_idle.is_some()) {
+        return Err("비용(costUsd)을 Node와 같게 셀 수 없습니다: 단가를 정한 환경의 실행 기록이 있습니다".to_owned());
     }
     // 토큰 한도: 세션 한도·사람 한도를 옮기지 않았다
     if snapshot.prop("tokenLimit").is_some() {
@@ -773,6 +809,8 @@ fn evaluate(source: &Source, ports: &Ports<'_>, now: i64) -> Res<Row> {
         None => None,
     });
     set_opt(&mut pairs, "gate", Some(gate_status(snapshot, &source.recent)?));
+    // 단가를 정한 환경은 위에서 닫았다(실행이 없으면 Node도 비용이 없다)
+    set_opt(&mut pairs, "costUsd", source.cli_cost.map(JsValue::Num));
     // 메인 행의 상태는 이 항목의 실행 상태다. 장부는 실행 상태를 모른다
     let ledger = if state == "working" { source.agent_rows_working.clone() } else { source.agent_rows_idle.clone() };
     let instances = live.map_or(&[][..], |live| &live.subagents[..]);

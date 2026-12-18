@@ -363,6 +363,54 @@ async fn 모르는_것이_있으면_목록_전체가_501이다() {
 }
 
 #[tokio::test]
+async fn 단가가_없으면_cli가_보고한_비용의_합을_게이트_다음_칸에_싣고_단가가_있으면_닫는다() {
+    let _serial = SERIAL.lock().await;
+    let history = serde_json::json!([
+        {"type": "run_started", "runId": "r1", "request": "첫 요청", "by": "local", "via": "terminal", "at": "2026-11-01T00:00:00.000Z", "backend": "claude-code"},
+        {"type": "run_usage", "runId": "r1", "model": "m", "usage": {"inputTokens": 1, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0}, "costUsd": 0.1},
+        {"type": "run_started", "runId": "r2", "request": "둘째 요청", "by": "local", "via": "terminal", "at": "2026-11-01T00:01:00.000Z", "backend": "claude-code"},
+        {"type": "run_usage", "runId": "r2", "model": "m", "usage": {"inputTokens": 1, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0}, "costUsd": 0.2},
+        {"type": "run_started", "runId": "r3", "request": "셋째 요청", "by": "local", "via": "terminal", "at": "2026-11-01T00:02:00.000Z", "backend": "claude-code"},
+        {"type": "run_usage", "runId": "r3", "model": "m", "usage": {"inputTokens": 1, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0}, "costUsd": 0.3}
+    ]);
+    let write = |world: &World| {
+        world.session("p1-aaaa", "stopped", dead_pid(), "");
+        let file = world.dir("p1-aaaa").join(".git/b-studio/session.json");
+        let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        saved["history"] = history.clone();
+        std::fs::write(&file, saved.to_string()).unwrap();
+    };
+    let world = World::new();
+    write(&world);
+    let engine = start(&world).await;
+    let r = get(&engine, "/api/agents").await;
+    assert_eq!(r.status(), 200, "{}", String::from_utf8_lossy(&r.body));
+    let body = String::from_utf8_lossy(&r.body).into_owned();
+    // 최신 실행부터 더한 값(Node의 sessionCostUsd): (0.3 + 0.2) + 0.1 = 0.6. 오래된 것부터면 0.6000000000000001이다
+    assert!(body.contains(r#""costUsd":0.6,"#) || body.contains(r#""costUsd":0.6}"#), "{body}");
+    assert!(body.find(r#""gate":"#).unwrap() < body.find(r#""costUsd":"#).unwrap(), "비용은 게이트 다음 칸이다: {body}");
+    assert_eq!(items(&r)[0]["costUsd"], 0.6);
+    // 단가를 정한 환경은 계산을 옮기지 않아 닫는다
+    let world = World::new();
+    write(&world);
+    let engine = start_with(&world, &[("JANGSEUNG_PRICE_INPUT_PER_M", "1")], None).await;
+    let r = send(&engine, "GET", "/api/agents", &[], None).await;
+    assert_eq!(r.status(), 501, "{}", String::from_utf8_lossy(&r.body));
+    // 비용이 숫자가 아니면 닫는다
+    let world = World::new();
+    world.session("p1-aaaa", "stopped", dead_pid(), "");
+    let file = world.dir("p1-aaaa").join(".git/b-studio/session.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    saved["history"] = serde_json::json!([
+        {"type": "run_started", "runId": "r1", "request": "요청"},
+        {"type": "run_usage", "runId": "r1", "model": "m", "usage": {"inputTokens": 1, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0}, "costUsd": "0.1"}
+    ]);
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let engine = start(&world).await;
+    assert_eq!(send(&engine, "GET", "/api/agents", &[], None).await.status(), 501);
+}
+
+#[tokio::test]
 async fn 엔진은_사용자를_확인하지_못한_요청에는_세션을_답하지_않는다() {
     let _serial = SERIAL.lock().await;
     let world = World::new();

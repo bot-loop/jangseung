@@ -1,0 +1,151 @@
+{
+  "cases": [
+    {
+      "name": "기록이 비었다",
+      "history": [],
+      "costUsd": null
+    },
+    {
+      "name": "실행이 없다",
+      "history": [
+        "{\"type\":\"status\",\"status\":\"ready\"}"
+      ],
+      "costUsd": null
+    },
+    {
+      "name": "실행은 있지만 비용을 보고하지 않았다",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"durationMs\":100}",
+        "{\"type\":\"run_finished\",\"runId\":\"r1\",\"status\":\"done\",\"summary\":\"끝\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}"
+      ],
+      "costUsd": null
+    },
+    {
+      "name": "실행 하나에 비용 둘",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.1,\"durationMs\":100}",
+        "{\"type\":\"tokens\",\"runId\":\"r1\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"sessionTokens\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.2,\"durationMs\":100}",
+        "{\"type\":\"run_finished\",\"runId\":\"r1\",\"status\":\"done\",\"summary\":\"끝\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}"
+      ],
+      "costUsd": "0.30000000000000004"
+    },
+    {
+      "name": "비용 0도 보고한 값이다",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0,\"durationMs\":100}",
+        "{\"type\":\"run_finished\",\"runId\":\"r1\",\"status\":\"done\",\"summary\":\"끝\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}"
+      ],
+      "costUsd": "0"
+    },
+    {
+      "name": "실행이 시작되기 전의 사용량은 더하지 않는다",
+      "history": [
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":9,\"durationMs\":100}",
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.5,\"durationMs\":100}"
+      ],
+      "costUsd": "0.5"
+    },
+    {
+      "name": "모르는 실행의 사용량은 더하지 않는다",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.25,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"zz\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":7,\"durationMs\":100}"
+      ],
+      "costUsd": "0.25"
+    },
+    {
+      "name": "닫힌 뒤 늦게 온 사용량도 그 실행에 더한다",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.1,\"durationMs\":100}",
+        "{\"type\":\"run_finished\",\"runId\":\"r1\",\"status\":\"done\",\"summary\":\"끝\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}",
+        "{\"type\":\"run_started\",\"runId\":\"r2\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r2\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.2,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.3,\"durationMs\":100}",
+        "{\"type\":\"run_finished\",\"runId\":\"r2\",\"status\":\"done\",\"summary\":\"끝\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}"
+      ],
+      "costUsd": "0.6000000000000001"
+    },
+    {
+      "name": "여러 실행은 최신 실행부터 더한다",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.1,\"durationMs\":100}",
+        "{\"type\":\"run_started\",\"runId\":\"r2\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r2\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.2,\"durationMs\":100}",
+        "{\"type\":\"run_started\",\"runId\":\"r3\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r3\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.3,\"durationMs\":100}"
+      ],
+      "costUsd": "0.6"
+    },
+    {
+      "name": "비용을 보고하지 않은 실행은 합에서 빠진다",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.1,\"durationMs\":100}",
+        "{\"type\":\"run_started\",\"runId\":\"r2\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r2\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"durationMs\":100}",
+        "{\"type\":\"run_started\",\"runId\":\"r3\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r3\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.7,\"durationMs\":100}"
+      ],
+      "costUsd": "0.7999999999999999"
+    },
+    {
+      "name": "같은 runId가 다시 시작하면 뒤 실행에 더한다",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.3,\"durationMs\":100}",
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.2,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.1,\"durationMs\":100}"
+      ],
+      "costUsd": "0.6000000000000001"
+    },
+    {
+      "name": "모델이 달라도 실행 하나의 합이다",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-haiku-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.0001319,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.2570844,\"durationMs\":100}",
+        "{\"type\":\"agent\",\"runId\":\"r1\",\"event\":{\"type\":\"tool_call\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.10121580000000001,\"durationMs\":100}"
+      ],
+      "costUsd": "0.35843210000000003"
+    },
+    {
+      "name": "실측 기록과 같은 값들",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"8d22f645\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-haiku-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.0001319,\"durationMs\":100}",
+        "{\"type\":\"agent\",\"runId\":\"8d22f645\",\"event\":{\"type\":\"tool_call\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.2570844,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.10121580000000001,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.0233358,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.0185324,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.0185868,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.020058600000000003,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.0316966,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"8d22f645\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":0.022167799999999998,\"durationMs\":100}",
+        "{\"type\":\"run_finished\",\"runId\":\"8d22f645\",\"status\":\"done\",\"summary\":\"끝\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}"
+      ],
+      "costUsd": "0.4928101000000001"
+    },
+    {
+      "name": "아주 작은 값과 큰 값",
+      "history": [
+        "{\"type\":\"run_started\",\"runId\":\"r1\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r1\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":1e-7,\"durationMs\":100}",
+        "{\"type\":\"run_started\",\"runId\":\"r2\",\"request\":\"요청\",\"by\":\"local\",\"via\":\"terminal\",\"at\":\"2026-12-18T00:00:00.000Z\",\"backend\":\"claude-code\"}",
+        "{\"type\":\"run_usage\",\"runId\":\"r2\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":123456.789,\"durationMs\":100}",
+        "{\"type\":\"run_usage\",\"runId\":\"r2\",\"model\":\"claude-opus-5-5\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":0,\"cacheWriteTokens\":0},\"costUsd\":5e-324,\"durationMs\":100}"
+      ],
+      "costUsd": "123456.7890001"
+    }
+  ]
+}
