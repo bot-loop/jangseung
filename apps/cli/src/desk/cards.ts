@@ -8,7 +8,7 @@
  */
 import type { DeskState } from './keys';
 import { cleanText, fit, fitAnsi, stringWidth, type Rect } from './screen';
-import { agentStatus, attentionKind, backendLabel, compactTokens, deniedWrites, deskSessions, deskSpaces, detailLines, gateStatus, headStatus, subagentName, toolLabel, toolLineLabel, totalTokens, type StatusBadge } from './sidebar';
+import { agentStatus, attentionKind, backendLabel, compactTokens, deniedWrites, deskSessions, deskSpaces, detailLines, gateStatus, headStatus, subagentName, titleTails, toolLabel, toolLineLabel, totalTokens, type StatusBadge } from './sidebar';
 import type { KittyImages } from './kitty';
 import { defaultSprite, frameAt, spriteLines, subagentSprite, type Sprite } from './sprite';
 import { BOLD, DEFAULT_THEME, fg, RESET, type ColorToken, type Theme } from './theme';
@@ -556,6 +556,8 @@ export interface CardInput {
   /** 끝났지만 아직 보지 않은 세션(#922). 쉬는 CLI를 초록 "끝남"으로 보인다 */
   unseen?: boolean;
   slot?: number;
+  /** 같은 프로젝트에 제목이 같은 세션이 있을 때 제목 뒤에 붙이는 날짜나 id(`titleTails`, #1931). 제목이 넘치면 제목을 줄이고 꼬리는 남긴다 */
+  tail?: string;
   limits?: DeskLimits;
   /** 한도 경고 줄 자리. 이 화면의 카드 하나라도 경고가 있으면 모든 카드에 둔다(#934) */
   withLimits: boolean;
@@ -586,7 +588,7 @@ export function cardLines(card: CardInput, width: number, theme: Theme = DEFAULT
   const right = statusText(status, theme);
   const rightWidth = stringWidth(status.label) + 2;
   const left = compose(
-    [{ text: item.title, color: 'text', bold: true, flex: true }, { text: ' ' }],
+    [{ text: item.title, color: 'text', bold: true, flex: true }, ...(card.tail ? [{ text: ` ${card.tail}`, color: 'muted' as const }] : []), { text: ' ' }],
     Math.max(1, text - rightWidth - 1 - stringWidth(backendLabel(item.backend)) - 2 - (card.slot ? 4 : 0) - (card.flagged ? 2 : 0)),
     theme,
   ).trimEnd();
@@ -654,6 +656,8 @@ const NEEDS_YOU_SHOWN = 3;
 /** 스페이스 화면 맨 위의 확인 필요 줄. 없으면 빈 배열 */
 function needsYouLines(state: DeskState, width: number, theme: Theme, now: number): string[] {
   const list = needsYou(state, now);
+  // 사이드바와 같은 목록으로 꼬리를 만들어 같은 세션에 같은 꼬리를 붙인다(#1931)
+  const tails = titleTails(deskSessions(state.items));
   const folded = deskSessions(state.items).filter((item) => needsAttention(item) && staleFailure(item, now)).length;
   const foldNote = folded > 0 ? [compose([{ text: `  7일 넘게 지난 실패 ${folded}개는 접었습니다(사이드바에 있습니다)`, color: 'muted' }], width, theme)] : [];
   if (list.length === 0) return foldNote;
@@ -668,6 +672,7 @@ function needsYouLines(state: DeskState, width: number, theme: Theme, now: numbe
           { text: picked ? ' › ' : '   ', color: 'accent' },
           { text: `${at + 1}  `, color: 'accent', bold: true },
           { text: entry.item.title, bold: picked, flex: true },
+          ...(tails.has(entry.item.id) ? [{ text: ` ${tails.get(entry.item.id)}`, color: 'muted' as const }] : []),
           { text: ` · ${entry.item.projectName}  `, color: 'muted' },
           { text: entry.status.label, color: statusColor(entry.status) },
           ...(entry.status.tone === 'warn' ? waitingDenied(entry.item) : []),
@@ -710,6 +715,7 @@ export function spaceScreen(state: DeskState, rect: Rect, now = Date.now()): Spa
   const theme = state.theme ?? DEFAULT_THEME;
   const muted = fg(theme, 'muted');
   const sessions = deskSessions(state.items);
+  const tails = titleTails(sessions);
   const lines: string[] = [];
   const cards: SpaceScreen['cards'] = [];
   const blank = ' '.repeat(rect.w);
@@ -767,6 +773,7 @@ export function spaceScreen(state: DeskState, rect: Rect, now = Date.now()): Spa
             sprite,
             ...art,
             ...(slot ? { slot } : {}),
+            ...(tails.has(item.id) ? { tail: tails.get(item.id) } : {}),
             ...(limits ? { limits } : {}),
           },
           cardWidth,

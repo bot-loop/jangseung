@@ -228,6 +228,14 @@ function cell(text: string, width: number): string {
   return fit(text, width);
 }
 
+/** 제목 뒤에 꼬리(#1931)를 붙인다. 넘치면 제목을 줄이고 꼬리는 남긴다. 꼬리를 둘 자리가 없으면 제목만 */
+function withTail(title: string, tail: string | undefined, width: number): string {
+  if (!tail) return title;
+  const room = width - stringWidth(tail) - 1;
+  if (room < 4) return title;
+  return `${fit(title, room).trimEnd()} ${tail}`;
+}
+
 function rightCell(text: string, width: number): string {
   const w = stringWidth(text);
   return w >= width ? fit(text, width) : ' '.repeat(width - w) + text;
@@ -339,7 +347,7 @@ function modelLines(stats: RecordsStats, theme: Theme, width: number): string[] 
   return lines;
 }
 
-function tokenLines(state: RecordsState, theme: Theme, width: number, titles: Readonly<Record<string, string>>): string[] {
+function tokenLines(state: RecordsState, theme: Theme, width: number, titles: Readonly<Record<string, string>>, tails: Readonly<Record<string, string>>): string[] {
   const muted = fg(theme, 'muted');
   const project = state.projects[state.projectIndex];
   const head = ` 프로젝트 ‹${project?.name ?? '없음'}› ${muted}(←→ 바꾸기)${RESET} · ${RANGE_LABEL[state.range]} ${muted}(d 바꾸기)${RESET}`;
@@ -352,20 +360,21 @@ function tokenLines(state: RecordsState, theme: Theme, width: number, titles: Re
   if (report.requests.length === 0) return [...lines, '', ` ${muted}이 기간에 요청이 없습니다${RESET}`];
 
   // 세션별: 요청을 세션마다 모은다. 제목은 desk가 아는 세션 이름, 모르면 그 세션의 첫 요청 글
-  const sessions = new Map<string, { title: string; tokens: number; cost?: number }>();
+  const sessions = new Map<string, { title: string; tail?: string; tokens: number; cost?: number }>();
   for (const request of report.requests) {
-    const known = sessions.get(request.sessionId) ?? { title: titles[request.sessionId] ?? request.request.replace(/\s+/g, ' '), tokens: 0 };
+    const tail = tails[request.sessionId];
+    const known = sessions.get(request.sessionId) ?? { title: titles[request.sessionId] ?? request.request.replace(/\s+/g, ' '), ...(tail ? { tail } : {}), tokens: 0 };
     known.tokens += totalTokens(request.usage);
     if (request.costUsd !== undefined) known.cost = (known.cost ?? 0) + request.costUsd;
     sessions.set(request.sessionId, known);
   }
   const nameWidth = Math.max(12, Math.min(28, Math.floor(width * 0.3)));
   const barWidth = Math.max(6, Math.min(30, width - nameWidth - 26));
-  const row = (name: string, tokens: number, money: number | undefined, max: number) =>
-    `  ${cell(name, nameWidth)} ${fillBar(max > 0 ? tokens / max : 0, barWidth, theme, 'accent')} ${rightCell(compactTokens(tokens), 7)}  ${rightCell(cost(money), 8)}`;
+  const row = (name: string, tokens: number, money: number | undefined, max: number, tail?: string) =>
+    `  ${cell(withTail(name, tail, nameWidth), nameWidth)} ${fillBar(max > 0 ? tokens / max : 0, barWidth, theme, 'accent')} ${rightCell(compactTokens(tokens), 7)}  ${rightCell(cost(money), 8)}`;
   const bySession = [...sessions.values()].sort((a, b) => b.tokens - a.tokens);
   const sessionMax = bySession[0]?.tokens ?? 0;
-  lines.push('', ` ${BOLD}${fg(theme, 'text')}세션별${RESET}`, ...bySession.map((entry) => row(entry.title, entry.tokens, entry.cost, sessionMax)));
+  lines.push('', ` ${BOLD}${fg(theme, 'text')}세션별${RESET}`, ...bySession.map((entry) => row(entry.title, entry.tokens, entry.cost, sessionMax, entry.tail)));
 
   const byModel = Object.entries(report.usageByModel)
     .map(([model, usage]) => ({ model, tokens: totalTokens(usage), cost: report.modelCosts[model] }))
@@ -389,12 +398,12 @@ export const RECORDS_HINT = ' 기록 · Tab 탭 바꾸기 · ←→ 프로젝트
 
 /**
  * 기록 화면의 줄(정확히 height줄, 줄마다 width칸). 첫 줄은 탭, 둘째 줄은 비우고, 나머지는 굴릴 수 있는 본문이다.
- * names는 계정 id → 이름, titles는 세션 id → desk가 아는 제목이다
+ * names는 계정 id → 이름, titles는 세션 id → desk가 아는 제목이다. tails는 세션 id → 같은 제목 세션을 가르는 꼬리(#1931)
  */
-type RecordsDrawOptions = { theme: Theme; width: number; height: number; now: number; names?: Readonly<Record<string, string>>; titles?: Readonly<Record<string, string>> };
+type RecordsDrawOptions = { theme: Theme; width: number; height: number; now: number; names?: Readonly<Record<string, string>>; tails?: Readonly<Record<string, string>>; titles?: Readonly<Record<string, string>> };
 
 function bodyOf(state: RecordsState, options: RecordsDrawOptions): string[] {
-  return state.tab === 'ai' ? aiLines(state, options.theme, options.width, options.names ?? {}) : tokenLines(state, options.theme, options.width, options.titles ?? {});
+  return state.tab === 'ai' ? aiLines(state, options.theme, options.width, options.names ?? {}) : tokenLines(state, options.theme, options.width, options.titles ?? {}, options.tails ?? {});
 }
 
 /** 더 굴릴 수 없는 자리. desk가 키를 받은 뒤 scroll을 이 값으로 줄여, 끝에서 더 내린 만큼 다시 올려야 하는 일이 없게 한다 */

@@ -20,7 +20,7 @@ import { renderSettings, settingsHint } from './settings';
 import { renderAgentTree, TREE_HINT } from './agent-tree';
 import { insideHint, renderInside } from './inside';
 import { renderSwitcher, SWITCHER_HINT } from './switcher';
-import { agentStatus, backendLabel, deskSessions, gateStatus, headStatus, sidebarRows, type SidebarRow } from './sidebar';
+import { agentStatus, backendLabel, deskSessions, gateStatus, headStatus, sidebarRows, titleTails, type SidebarRow } from './sidebar';
 import { bg, BOLD, DEFAULT_THEME, fg, RESET } from './theme';
 import type { DeskPreview } from './types';
 import { statusMark } from './widgets';
@@ -270,7 +270,9 @@ export function renderScreen(state: DeskState, size: { cols: number; rows: numbe
   // 기록 화면과 세션 자세히(#891)는 머리 줄 아래 전체를 쓴다
   if (state.records) {
     const titles = Object.fromEntries(state.items.map((entry) => [entry.id, entry.title]));
-    lines.push(...recordsLines(state.records, { theme, width: cols, height: Math.max(0, rows - 2), now: Date.now(), names: state.records.names ?? {}, titles }));
+    // 같은 제목 세션은 사이드바와 같은 꼬리로 가른다(#1931)
+    const tails = Object.fromEntries(titleTails(deskSessions(state.items)));
+    lines.push(...recordsLines(state.records, { theme, width: cols, height: Math.max(0, rows - 2), now: Date.now(), names: state.records.names ?? {}, titles, tails }));
     lines.push(fitHint(state.message ? ` ${state.message}` : RECORDS_HINT, cols));
     return { lines: lines.slice(0, rows) };
   }
