@@ -378,8 +378,8 @@ async fn 모양이_틀린_세션과_주인이_살아_있는_세션은_건너뛰�
     three_sessions(dir.path());
     // snapshot.services가 배열이 아니다
     put(dir.path(), "bad", &stored("bad", "p1", "stopped", dead_pid(), "2026-11-09T00:00:00.000Z", "[]").replace(r#""services":[]"#, r#""services":7"#));
-    // 주인이 이 프로세스가 아닌 살아 있는 프로세스(부모)다
-    put(dir.path(), "owned", &stored("owned", "p1", "ready", unsafe { libc::getppid() } as u32, "2026-11-08T00:00:00.000Z", "[]"));
+    // 주인이 이 프로세스가 아닌 살아 있는 프로세스(부모)다. 주인은 시작한 뒤에 저장하므로 저장 시각이 부모의 시작보다 뒤다(옛 시각이면 다시 쓰인 pid로 본다, #1921)
+    put(dir.path(), "owned", &stored("owned", "p1", "ready", unsafe { libc::getppid() } as u32, "2999-01-01T00:00:00.000Z", "[]"));
     let engine = start_open(dir.path()).await;
     let response = get(&engine, "/api/sessions").await;
     assert_eq!(response.status(), 200, "{}", String::from_utf8_lossy(&response.body));
