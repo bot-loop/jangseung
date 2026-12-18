@@ -164,6 +164,26 @@ impl std::fmt::Debug for CreatedSandbox {
 }
 
 impl CreatedSandbox {
+    /// 보관 세션(이전 서버가 남긴 세션)을 이어받을 때 "옛 켜기 값"의 자리를 채우는 **빈 샌드박스**. 컨테이너도 작업 폴더도 override 파일도 만들지 않는다(옛 샌드박스는 이미 내려갔다).
+    /// 이 값으로 켜거나 내리지 않는다: 옛 켜기 값은 작업 복사본의 Git·저장 값을 읽는 데만 쓰이고 새 켜기 값이 만들어지면 버려진다
+    /// `has_secrets: false`는 이어받기가 세션 시작 체크포인트에 시크릿 선언이 없음을 확인한 뒤에만 쓰인다(`resume_run`의 `ARCHIVED_START_SECRETS`): 만들 때 받는 시크릿 값은 그때의 선언에서 온다
+    pub(super) fn archived_placeholder(id: &str, project_root: &str) -> CreatedSandbox {
+        CreatedSandbox {
+            id: id.to_owned(),
+            provider: PROVIDER_NAME,
+            work_dir: String::new(),
+            override_path: String::new(),
+            host_ports: Vec::new(),
+            git_mask: Vec::new(),
+            evaluation_assets: Vec::new(),
+            project_root: project_root.to_owned(),
+            compose_path: String::new(),
+            docker_env: Vec::new(),
+            has_secrets: false,
+            boot_in_flight: false,
+        }
+    }
+
     pub(super) fn has_secrets(&self) -> bool {
         self.has_secrets
     }

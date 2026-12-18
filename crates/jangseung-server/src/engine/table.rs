@@ -81,12 +81,22 @@ impl Entry {
         }
     }
 
-    /// 다시 켜기(`resumeSession`, ADR-347): 같은 id의 새 세션으로 바꿔 끼운다. 스냅샷·기록·샌드박스 id·켜기 값을 갈고 `updatedAt`을 지금으로 한다.
-    /// 듣는 쪽(`listeners`)과 세션별 잠금은 그대로 넘겨받는다(Node도 열려 있는 화면의 구독을 넘겨받는다). 이 프로세스가 만든 세션이 아니면 바꾸지 않고 `false`
+    /// 다시 켜기(`resumeSession`, ADR-347·371): 같은 id의 새 세션으로 바꿔 끼운다. 스냅샷·기록·샌드박스 id·켜기 값을 갈고 `updatedAt`을 지금으로 한다.
+    /// 듣는 쪽(`listeners`)과 세션별 잠금은 그대로 넘겨받는다(Node도 열려 있는 화면의 구독을 넘겨받는다).
+    /// **보관 세션(이전 서버가 남긴 세션)도 바꿔 끼운다**: 읽어 온 폴더와 저장 상태(`home`·`data`)를 비우고 이 프로세스가 만든 세션이 된다(Node의 `archived.delete(id)` + `store.sessions.set`).
+    /// 저장·지우기·터미널은 그 뒤부터 만든 세션과 같은 길로 간다
     pub(super) fn resume_swap(&mut self, snapshot: JsValue, record: SessionRecord, sandbox_id: String, boot: Arc<LiveBoot>, at: String) -> bool {
-        let Some(meta) = &mut self.live else { return false };
-        meta.sandbox_id = sandbox_id;
-        meta.boot = Some(boot);
+        match &mut self.live {
+            Some(meta) => {
+                meta.sandbox_id = sandbox_id;
+                meta.boot = Some(boot);
+            }
+            None => {
+                self.live = Some(LiveMeta { sandbox_id, boot: Some(boot) });
+                self.home = None;
+                self.data = None;
+            }
+        }
         self.snapshot = snapshot;
         self.record = record;
         self.updated_at = Some(JsValue::Str(at));

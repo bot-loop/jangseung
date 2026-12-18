@@ -217,6 +217,13 @@ pub struct LiveBoot {
     relay_managed: Result<Vec<(String, String)>, String>,
 }
 
+/// 보관 세션의 저장 파일에서 되살린 값(`LiveBoot::archived`)
+pub struct ArchivedRestore {
+    pub terminal_conversation: Option<(String, String)>,
+    pub agent_ledger: Option<super::terminal_agents::AgentLedger>,
+    pub gated_checkpoints: Vec<String>,
+}
+
 /// `LiveBoot::remember_git`의 결과
 pub struct Remembered {
     /// 기억을 바꿨는가
@@ -302,6 +309,17 @@ impl LiveBoot {
         *lock(&boot.terminal_conversation) = old.terminal_conversation();
         *lock(&boot.agent_ledger) = lock(&old.agent_ledger).clone();
         lock(&boot.checkpoint_memory).gated = old.gated_checkpoints();
+        boot
+    }
+
+    /// 보관 세션(이전 서버가 남긴 세션)을 이어받을 때의 "옛 켜기 값". 저장 파일에서 되살린 값만 든다(`restored`). 켜지도 내리지도 않는다: 작업 복사본의 Git·저장 값을 읽고
+    /// 새 켜기 값(`resumed`)에 CLI 대화·사용량 장부·게이트를 거친 체크포인트를 넘기는 데만 쓰이고 새 켜기 값이 표에 들어가면 버려진다
+    pub(super) fn archived(created: CreatedSandbox, project: JsValue, state: Arc<SessionState>, persist: PersistBase, restored: ArchivedRestore) -> Self {
+        let selection = ServiceSelection { selected: Vec::new(), off_services: Vec::new() };
+        let boot = LiveBoot::new(created, project, selection, state, persist);
+        *lock(&boot.terminal_conversation) = restored.terminal_conversation;
+        *lock(&boot.agent_ledger) = restored.agent_ledger;
+        lock(&boot.checkpoint_memory).gated = restored.gated_checkpoints;
         boot
     }
 
