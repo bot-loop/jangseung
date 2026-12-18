@@ -136,9 +136,11 @@ fn replay_벡터는_node의_load_scrollback_replay와_같다() {
             content.push_str(&repeat["unit"].as_str().unwrap().repeat(repeat["times"].as_u64().unwrap() as usize));
         }
         assert_eq!(content.len() as u64, case["size"].as_u64().unwrap(), "{name}: 만든 파일의 크기");
+        // 실제 꼴(세션 폴더/.git/b-studio/terminal-scrollback/screen.txt). 읽기는 `.git`부터 링크를 따라가지 않으므로 다른 꼴의 경로는 읽지 않는다
         let dir = root.path().join(format!("r{index}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("screen.txt");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let file = scrollback_file(&dir);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, &content).unwrap();
         let got = load_scrollback_replay(&file);
         match case["expected"].as_object() {

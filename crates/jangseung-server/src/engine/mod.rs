@@ -105,6 +105,7 @@ pub mod agents_route;
 pub mod agents_pulse;
 pub mod terminal_activity;
 pub mod terminal_screen;
+pub mod state_file;
 pub mod terminal_scrollback;
 pub mod terminal_agents;
 pub mod terminal_hooks;

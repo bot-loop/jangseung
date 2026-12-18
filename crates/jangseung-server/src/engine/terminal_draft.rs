@@ -37,7 +37,7 @@ use jangseung_io::change_size::clean_draft_text;
 use sha2::Sha256;
 
 use super::terminal_core::{OutputTap, TerminalSize};
-use super::terminal_scrollback::{lock, place_is_plain, random_suffix, Done, DoneGuard, SaveGate, INFLIGHT};
+use super::terminal_scrollback::{lock, random_suffix, Done, DoneGuard, SaveGate, INFLIGHT};
 use super::terminal_screen::{Screen, ScreenOptions, Unicode};
 use crate::auth::{local_token_path, Env};
 
@@ -296,38 +296,14 @@ fn valid_entry(value: &serde_json::Value, kind: EntryKind, seal: &DraftSeal) -> 
     }
 }
 
-/// 저장 자리(파일의 폴더와 그 위 폴더)가 링크가 아닌지, 파일이 일반 파일인지 본다. 아니면 거짓이다(모르는 것은 막는다)
-fn place_and_file_plain(file: &Path) -> bool {
-    if !place_is_plain(file) {
-        return false;
-    }
-    match fs::symlink_metadata(file) {
-        Ok(info) => info.is_file(),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
 /// 저장 파일을 읽는다. 없거나, 링크거나, 크거나, 모양·도장이 틀리면 없는 것으로 본다(믿을 수 없는 것을 입력창에 넣지 않는다). 크기는 읽기 전에 본다. 패닉하지 않는다
 pub fn read_draft_file(file: &Path, seal: &DraftSeal) -> DraftFile {
     read_draft_file_limited(file, seal, MAX_FILE_BYTES).unwrap_or_default()
 }
 
 fn read_draft_file_limited(file: &Path, seal: &DraftSeal, max: u64) -> Option<DraftFile> {
-    if !place_and_file_plain(file) {
-        return None;
-    }
-    let before = fs::symlink_metadata(file).ok()?;
-    if !before.is_file() || before.len() > max {
-        return None;
-    }
-    // O_NONBLOCK: lstat 뒤에 파일이 FIFO로 바뀌어도 열다가 멈추지 않는다. O_NOFOLLOW: 그 사이 링크로 바뀐 것은 열지 못한다
-    let mut handle = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file).ok()?;
-    let info = handle.metadata().ok()?;
-    if !info.is_file() || info.len() > max {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(info.len() as usize);
-    (&mut handle).take(info.len()).read_to_end(&mut bytes).ok()?;
+    // 폴더 서술자 기준으로 내려가 읽는다(위 폴더·파일이 링크면 읽지 않는다, `state_file`). 크기는 연 핸들로 읽기 전에 본다
+    let bytes = super::state_file::read(file, 1, max).ok()??;
     let parsed: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()?;
     let body = parsed.as_object()?;
     if body.get("version")?.as_f64() != Some(1.0) {
@@ -372,62 +348,18 @@ pub fn draft_body(data: &DraftFile, seal: &DraftSeal) -> String {
 /// 저장 파일을 쓴다(0600, 폴더 0700, 예측할 수 없는 이름의 임시 파일을 `create_new`로 만들고 `rename`). 둘 다 비면 지운다.
 /// 자리(파일·폴더)가 링크면 쓰지 않고 실패한다. `.git`이 없으면(세션 폴더가 지워졌다) 만들지 않는다. 경로로 `chmod`하지 않는다 — 링크를 따라가 다른 파일의 권한을 바꾸지 않게. 서버의 경로는 오류 글에 싣지 않는다
 pub fn write_draft_file(file: &Path, data: &DraftFile, seal: &DraftSeal) -> Result<(), String> {
-    let dir = file.parent().ok_or("쓰다 만 글의 저장 자리가 없습니다")?;
-    let git = dir.parent().ok_or("쓰다 만 글의 저장 자리가 없습니다")?;
-    if !place_and_file_plain(file) {
-        return Err("쓰다 만 글의 저장 자리가 폴더가 아니거나 링크이거나 일반 파일이 아닙니다".to_owned());
-    }
+    // 확인과 쓰기 사이에 위 폴더가 링크로 바뀌는 경합을 막으려고 폴더 서술자 기준으로 만들고 바꾸고 지운다(`state_file`, 커밋 보안 검토 #1943)
     if data.live.is_none() && data.leftover.is_none() {
-        return match fs::remove_file(file) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(super::terminal_scrollback::io_message("쓰다 만 글의 파일을 지우지 못했습니다", &error)),
-        };
+        return super::state_file::remove(file, 1).map_err(|fail| format!("쓰다 만 글의 파일을 지우지 않았습니다: {}", fail.describe()));
     }
-    match fs::symlink_metadata(git) {
-        Ok(info) if info.is_dir() => {}
-        _ => return Err("세션 폴더의 .git이 없어 쓰다 만 글을 쓰지 않습니다".to_owned()),
-    }
-    match fs::DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(super::terminal_scrollback::io_message("쓰다 만 글의 폴더를 만들지 못했습니다", &error)),
-    }
-    // 만든 뒤에 다시 본다(그 사이 자리가 바뀌었을 수 있다)
-    if !place_and_file_plain(file) {
-        return Err("쓰다 만 글의 저장 자리가 폴더가 아니거나 링크이거나 일반 파일이 아닙니다".to_owned());
-    }
-    let mut temp_name = file.as_os_str().to_owned();
-    temp_name.push(format!(".{}.tmp", random_suffix()));
-    let temp = PathBuf::from(temp_name);
-    let mut handle = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&temp)
-        .map_err(|error| super::terminal_scrollback::io_message("쓰다 만 글의 임시 파일을 만들지 못했습니다", &error))?;
-    let written = handle.write_all(body_of(data, seal).as_bytes());
-    drop(handle);
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(super::terminal_scrollback::io_message("쓰다 만 글을 쓰지 못했습니다", &error));
-    }
-    if let Err(error) = fs::rename(&temp, file) {
-        let _ = fs::remove_file(&temp);
-        return Err(super::terminal_scrollback::io_message("쓰다 만 글의 파일을 바꾸지 못했습니다", &error));
-    }
-    Ok(())
+    super::state_file::replace(file, 1, body_of(data, seal).as_bytes(), &random_suffix()).map_err(|fail| format!("쓰다 만 글을 쓰지 않았습니다: {}", fail.describe()))
 }
 
 /// 세션을 지울 때 파일을 지운다. 일반 파일일 때만 지운다 — 링크면 링크도 그 너머의 파일도 건드리지 않고, 폴더면 지우지 않는다. 패닉하지 않는다
 pub fn remove_draft_file(file: &Path) {
-    if place_and_file_plain(file) {
-        match fs::remove_file(file) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("[b-studio] 쓰다 만 글 파일을 지우지 못했습니다: {:?}", error.kind()),
-        }
+    match super::state_file::remove(file, 1) {
+        Ok(()) | Err(super::state_file::StateFail::NotPlain) => {}
+        Err(fail) => eprintln!("[b-studio] 쓰다 만 글 파일을 지우지 못했습니다: {}", fail.describe()),
     }
 }
 
