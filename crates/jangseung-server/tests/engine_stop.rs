@@ -38,13 +38,13 @@ const COMPOSE_YAML: &str = "services:\n  app:\n    image: busybox:1.37\n    comm
 const INSPECT: &str = "[{\"Id\":\"c1\",\"Name\":\"/c1\",\"Config\":{\"Labels\":{\"com.docker.compose.service\":\"app\"}},\"HostConfig\":{\"NetworkMode\":\"@ID@_b-studio-sandbox\",\"Memory\":0,\"NanoCpus\":0},\"NetworkSettings\":{\"Networks\":{\"@ID@_b-studio-sandbox\":{}}},\"State\":{\"Status\":\"running\",\"ExitCode\":0,\"OOMKilled\":false,\"StartedAt\":\"2026-12-01T00:00:00Z\"},\"RestartCount\":0,\"Mounts\":[]},{\"Id\":\"c2\",\"Name\":\"/c2\",\"Config\":{\"Labels\":{\"com.docker.compose.service\":\"b-studio-edge\"}},\"HostConfig\":{\"NetworkMode\":\"@ID@_b-studio-sandbox\",\"Memory\":0,\"NanoCpus\":0},\"NetworkSettings\":{\"Networks\":{\"@ID@_b-studio-sandbox\":{}}},\"State\":{\"Status\":\"running\",\"ExitCode\":0,\"OOMKilled\":false,\"StartedAt\":\"2026-12-01T00:00:00Z\"},\"RestartCount\":0,\"Mounts\":[]}]";
 
 fn config_answer(with_db: bool) -> String {
-    if with_db { "{\"name\":\"x\",\"services\":{\"app\":{},\"db\":{},\"b-studio-edge\":{}}}".to_owned() } else { "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}".to_owned() }
+    if with_db { "{\"name\":\"x\",\"services\":{\"app\":{},\"db\":{}}}".to_owned() } else { "{\"name\":\"x\",\"services\":{\"app\":{}}}".to_owned() }
 }
 
 /// 성공하는 가짜 docker의 답(서비스 하나 `app`, 부팅 네트워크는 수신 1000·송신 2000)
 fn success_answers() -> Vec<(String, String)> {
     let pairs: [(&str, &str); 8] = [
-        ("config.out", "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}"),
+        ("config.out", "{\"name\":\"x\",\"services\":{\"app\":{}}}"),
         ("list.out", "c1\nc2\n"),
         ("inspect.out", INSPECT),
         ("statslist.out", "c1\nc2\n"),

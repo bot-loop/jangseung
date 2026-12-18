@@ -12,7 +12,7 @@ import { native } from '../native';
  *  - 권한: `privileged`, `cap_add`, `devices`, seccomp·AppArmor·SELinux를 끄는 `security_opt`
  *  - 호스트·다른 컨테이너의 네임스페이스: `pid`·`ipc`·`uts`·`userns_mode`·`cgroup`의 `host`, `network_mode`·`pid`·`ipc`의 `container:`/`host`
  *  - 네트워크: 서비스는 `b-studio-sandbox` 하나, edge는 그것과 `b-studio-egress`만. 사용자가 더한 네트워크(`default` 포함)는 internal 격리와 edge를 비켜 간다
- *  - 포트 공개: edge만. 다른 서비스가 포트를 공개하면 edge를 거치지 않고 호스트에 열린다
+ *  - 포트 공개: edge만, 그것도 루프백(127.0.0.1)에만. 다른 서비스가 포트를 공개하면 edge를 거치지 않고 호스트에 열린다
  *  - 호스트 경로 마운트: Docker·containerd 소켓, 시스템 폴더(`/`, `/etc`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/var/lib/docker`, `/boot`)
  *  - 서비스 이름 `studio`: edge 정책이 이 이름을 studio 자신의 호출로 본다
  *

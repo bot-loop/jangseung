@@ -35,7 +35,7 @@ fn rows() -> String {
 
 fn success_answers() -> Vec<(String, String)> {
     let pairs: [(&str, String); 9] = [
-        ("config.out", "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}".to_owned()),
+        ("config.out", "{\"name\":\"x\",\"services\":{\"app\":{}}}".to_owned()),
         ("list.out", "c1\nc2\n".to_owned()),
         ("inspect.out", INSPECT.to_owned()),
         ("statslist.out", "c1\nc2\n".to_owned()),
@@ -251,7 +251,7 @@ struct Session {
 }
 
 async fn make_session(world: &World, engine: &Engine, answers: Vec<(String, String)>) -> Session {
-    make_session_with_config(world, engine, "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}", answers).await
+    make_session_with_config(world, engine, "{\"name\":\"x\",\"services\":{\"app\":{}}}", answers).await
 }
 
 async fn make_session_with_config(world: &World, engine: &Engine, config: &str, answers: Vec<(String, String)>) -> Session {

@@ -882,7 +882,7 @@ fn rows() -> String {
 
 fn success_answers() -> Vec<(String, String)> {
     let pairs: [(&str, String); 9] = [
-        ("config.out", "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}".to_owned()),
+        ("config.out", "{\"name\":\"x\",\"services\":{\"app\":{}}}".to_owned()),
         ("list.out", "c1\nc2\n".to_owned()),
         ("inspect.out", INSPECT.to_owned()),
         ("statslist.out", "c1\nc2\n".to_owned()),
@@ -1098,7 +1098,7 @@ struct Session {
 }
 
 async fn make_session(world: &World, engine: &Engine, answers: Vec<(String, String)>) -> Session {
-    world.answers(&[("config.out".to_owned(), "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}".to_owned())]);
+    world.answers(&[("config.out".to_owned(), "{\"name\":\"x\",\"services\":{\"app\":{}}}".to_owned())]);
     let response = send(engine, "POST", "/api/sessions", Some(r#"{"projectId":"demo"}"#)).await;
     assert_eq!(response.status(), 201, "{}", String::from_utf8_lossy(&response.body));
     let id = json_of(&response)["id"].as_str().unwrap().to_owned();

@@ -315,7 +315,8 @@ function defaultAnswers(scenario: Scenario, managed: string[]): Record<string, s
   const upServices = [...selected.filter((name) => managed.includes(name)), EDGE];
   const ids = upServices.map((_, index) => `c${index + 1}`);
   const answers: Record<string, string> = {
-    'config.out': JSON.stringify({ name: 'x', services: Object.fromEntries([...managed, EDGE].map((name) => [name, {}])) }),
+    // 프로젝트 파일만 읽은 `compose config`라 플랫폼 edge는 없다(있으면 켜기 전에 거절한다, #1918)
+    'config.out': JSON.stringify({ name: 'x', services: Object.fromEntries(managed.map((name) => [name, {}])) }),
     'list.out': `${ids.join('\n')}\n`,
     'inspect.out': JSON.stringify(upServices.map((name, index) => containerJson(ids[index]!, name))),
     'statslist.out': `${ids.join('\n')}\n`,

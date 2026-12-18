@@ -27,7 +27,7 @@ const BASE_DOCKER: &str = include_str!("vectors/boot-fake-docker.sh");
 const STUDIO_YAML: &str = "version: 1\nname: demo\nworkflow:\n  required: [implement, checkpoint]\nservices:\n  app:\n    source: managed\n    template: nextjs\n    path: app\n    port: 3000\n    preview: browser\n    ready: { path: /, timeoutSeconds: 20 }\n";
 const COMPOSE_YAML: &str = "services:\n  app:\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n";
 const INSPECT: &str = "[{\"Id\":\"c1\",\"Name\":\"/c1\",\"Config\":{\"Labels\":{\"com.docker.compose.service\":\"app\"}},\"HostConfig\":{\"NetworkMode\":\"@ID@_b-studio-sandbox\",\"Memory\":0,\"NanoCpus\":0},\"NetworkSettings\":{\"Networks\":{\"@ID@_b-studio-sandbox\":{}}},\"State\":{\"Status\":\"running\",\"ExitCode\":0,\"OOMKilled\":false,\"StartedAt\":\"2026-12-01T00:00:00Z\"},\"RestartCount\":0,\"Mounts\":[]},{\"Id\":\"c2\",\"Name\":\"/c2\",\"Config\":{\"Labels\":{\"com.docker.compose.service\":\"b-studio-edge\"}},\"HostConfig\":{\"NetworkMode\":\"@ID@_b-studio-sandbox\",\"Memory\":0,\"NanoCpus\":0},\"NetworkSettings\":{\"Networks\":{\"@ID@_b-studio-sandbox\":{}}},\"State\":{\"Status\":\"running\",\"ExitCode\":0,\"OOMKilled\":false,\"StartedAt\":\"2026-12-01T00:00:00Z\"},\"RestartCount\":0,\"Mounts\":[]}]";
-const CONFIG: &str = "{\"name\":\"x\",\"services\":{\"app\":{},\"b-studio-edge\":{}}}";
+const CONFIG: &str = "{\"name\":\"x\",\"services\":{\"app\":{}}}";
 const LOCAL: &str = r#"{"projectId":"demo","workspace":"local"}"#;
 const COPY: &str = r#"{"projectId":"demo"}"#;
 const LOG_HEAD: &str = "[jangseung] 폴더에서 만들거나 지운 경로를 개발 서버에 알렸습니다: ";
@@ -69,7 +69,7 @@ fn with(mut answers: Vec<(String, String)>, extra: &[(&str, &str)]) -> Vec<(Stri
 
 /// 켠 뒤 알림이 읽는 compose 설정: `app`이 사용자 폴더를 `/project`에 바인드 마운트한다(Node가 `compose config --format json`으로 읽는 모양)
 fn relay_config(user_dir: &Path) -> String {
-    json!({ "name": "x", "services": { "app": { "volumes": [{ "type": "bind", "source": user_dir, "target": "/project" }] }, "b-studio-edge": {} } }).to_string()
+    json!({ "name": "x", "services": { "app": { "volumes": [{ "type": "bind", "source": user_dir, "target": "/project" }] } } }).to_string()
 }
 
 struct World {

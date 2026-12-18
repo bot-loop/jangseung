@@ -526,7 +526,7 @@ async fn simple_case(lab: &Lab, answers_extra: &[(&str, &str)], ready: bool) -> 
     let project = load(lab).await;
     let config = lab.config();
     let mut answers: serde_json::Map<String, Value> = serde_json::Map::new();
-    answers.insert("config.out".into(), Value::String("{\"name\":\"x\",\"services\":{\"web\":{},\"b-studio-edge\":{}}}".into()));
+    answers.insert("config.out".into(), Value::String("{\"name\":\"x\",\"services\":{\"web\":{}}}".into()));
     lab.write_answers(&answers);
     let created = create_sandbox(&config, &project, &[], &[]).await.unwrap();
     std::fs::write(lab.bin.join("sandbox.id"), &created.id).unwrap();

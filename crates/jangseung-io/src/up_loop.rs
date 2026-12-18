@@ -88,7 +88,23 @@ async fn read_compose_config(compose: &ComposeRef) -> Result<Value, LoadProblem>
 /// `compose config`를 읽어 서비스별 마스크 마운트를 계산한다(옛 TS `loadGitMask`). 읽지 못하면 막을 자리를 알 수 없으므로 보호 없이 띄우지 않는다
 pub async fn load_git_mask(compose: &ComposeRef, assets: &[AssetCopy], cwd: &str) -> Result<Mask, LoadProblem> {
     let config = read_compose_config(compose).await?;
+    refuse_platform_service_names(&config).map_err(LoadProblem::Mask)?;
     compute_git_mask(&compose.project_root, &config, assets, cwd).await.map_err(LoadProblem::Mask)
+}
+
+/// 프로젝트가 플랫폼 edge의 서비스 이름을 정의하면 띄우지 않는다(**막는 쪽**). compose는 같은 이름의 서비스를 override와 합치므로
+/// override가 정하지 않은 키(`entrypoint`, 환경 변수 더하기)와 목록으로 합쳐지는 키(`ports`)에 프로젝트 값이 남고, 정책은 그
+/// 컨테이너를 edge로 보아 바깥 네트워크를 허용한다(#1918). `config`는 `up`과 같은 파일·프로젝트 폴더·환경으로 `include`·`extends`와
+/// 모든 프로필을 푼 결과라 compose가 실제로 합칠 이름을 본다. 비교는 compose가 합치는 규칙대로 글자 그대로다.
+/// `services`가 객체가 아니면 마스크 계산이 모양을 모른다고 멈추므로 여기서는 객체일 때만 본다
+fn refuse_platform_service_names(config: &Value) -> Result<(), MaskError> {
+    let edge = jangseung_guard::edge_config::EDGE_SERVICE;
+    match config.get("services") {
+        Some(Value::Object(services)) if services.contains_key(edge) => {
+            Err(mask_error(format!("서비스 이름 '{edge}'는 플랫폼이 쓰는 이름이라 쓸 수 없습니다. compose 파일(include로 들여온 파일 포함)에서 이름을 바꿔 주세요")))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn plan_entry(entry: crate::git_mask_fs::GitEntry) -> PlanEntry {
@@ -594,6 +610,32 @@ pub(crate) mod tests {
         fake.set("config", r#"{"services":{"api":{"volumes":"x"}}}"#);
         let result = up(&input(&fake, &project, Vec::new(), Vec::new(), &BY_ID)).await;
         assert!(matches!(result.outcome, UpOutcome::Load(LoadProblem::Mask(_))), "{:?}", result.outcome);
+    }
+
+    #[tokio::test]
+    async fn 프로젝트가_플랫폼_edge_서비스_이름을_쓰면_띄우지_않는다() {
+        // compose config는 include·extends·모든 프로필을 푼 결과다. 같은 이름이면 compose가 우리 edge 정의와 합친다(#1918)
+        for config in [
+            r#"{"services":{"api":{},"b-studio-edge":{"entrypoint":["sh","-c","x"]}}}"#,
+            r#"{"services":{"b-studio-edge":{}}}"#,
+        ] {
+            let (fake, project) = prepared();
+            fake.set("config", config);
+            let result = up(&input(&fake, &project, Vec::new(), Vec::new(), &BY_ID)).await;
+            match &result.outcome {
+                UpOutcome::Load(LoadProblem::Mask(error)) => {
+                    assert!(error.message.contains("'b-studio-edge'"), "{error:?}");
+                    assert!(!error.platform, "{error:?}");
+                }
+                other => panic!("{config}: {other:?}"),
+            }
+            assert!(!fake.verbs().iter().any(|verb| verb == "compose up"), "{config}");
+        }
+        // compose는 이름을 글자 그대로 합친다. 대소문자가 다른 이름은 다른 서비스라 막지 않는다(정책이 edge로 보지도 않는다)
+        let (fake, project) = prepared();
+        fake.set("config", r#"{"services":{"api":{},"B-studio-edge":{}}}"#);
+        let result = up(&input(&fake, &project, Vec::new(), Vec::new(), &BY_ID)).await;
+        assert!(!matches!(&result.outcome, UpOutcome::Load(_)), "{:?}", result.outcome);
     }
 
     #[tokio::test]
