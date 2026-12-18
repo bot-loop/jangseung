@@ -39,7 +39,7 @@ describe('세션 만들기의 성공 시나리오', () => {
 
 describe('좁은 대상이 아닌 만들기(Rust 엔진만)', () => {
   it(
-    '첫 요청과 함께 만드는 내 폴더 방식·다른 AI·계정 지정은 아무것도 만들기 전에 501이고 세션 폴더·임시 폴더·설정 파일·docker 호출이 하나도 늘지 않는다',
+    '다른 AI·계정 지정은 아무것도 만들기 전에 501이고 세션 폴더·임시 폴더·설정 파일·docker 호출이 하나도 늘지 않는다',
     async () => {
       const world = await createWorld({});
       let target: Target | undefined;
@@ -52,8 +52,7 @@ describe('좁은 대상이 아닌 만들기(Rust 엔진만)', () => {
         target = await startRustTarget(world);
         const driver = new SuccessDriver(target.origin, world);
         const requests: Array<[string, Record<string, unknown>]> = [
-          // 내 폴더 방식의 일반 만들기는 옮겼다(ADR-351, `create-success-local`). 첫 요청과 함께 만들기는 터미널을 열어야 해서 아직 501이다
-          ['첫 요청과 함께 만드는 내 폴더 방식', { workspace: 'local', route: 'direct', backend: 'claude-code', request: '안녕', terminal: true }],
+          // 내 폴더 방식의 일반 만들기(ADR-351, `create-success-local`)와 첫 요청과 함께 만들기(ADR-364, `desk-local-direct-first-request-pass`)는 옮겼다
           ['다른 AI', { backend: 'codex' }],
           ['계정 지정', { accountId: 'claude-code' }],
         ];

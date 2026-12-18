@@ -431,7 +431,6 @@ async fn 이_엔진이_판정하지_못하는_요청은_아무것도_만들기_�
     let engine = start(&world, &[], &[ID], (150, 20)).await;
     // 규칙으로 고르기(ADR-349)의 501 갈래는 `engine_create_rules.rs`가 본다
     for (name, body) in [
-        ("내 폴더 방식", routed(&json!("고쳐 주세요"), r#""workspace":"local""#)),
         ("계정을 고름", routed(&json!("고쳐 주세요"), r#""accountId":"claude-code""#)),
         // 설계 승인이 걸릴 수 있는 요구사항 id: 설계 문서를 읽는 판정은 옮기지 않았다
         ("요구사항 id", routed(&json!("R4.1을 구현해 주세요"), "")),
@@ -533,4 +532,163 @@ async fn 열기_라우트는_본문의_첫_요청을_읽지_않고_인자_조립
     // 한 번 거절한 뒤에도 같은 세션을 다시 열 수 있다
     assert_eq!(engine.app.open_terminal_with(&second, size(), Some("고쳐 주세요".to_owned())).await.ok(), Some(true));
     stop(&world, &engine, &second).await;
+}
+
+// ───────────────────────── 내 폴더 방식(ADR-364, #1872) ─────────────────────────
+// 내 폴더 방식은 사용자의 프로젝트 폴더(`projects/demo`)에서 바로 일한다. 만든 뒤 열기가 실패해도 그 폴더는 건드리지 않는다.
+
+const NONE: &[(&str, &str)] = &[("JANGSEUNG_AUTH", "none")];
+
+fn local_body(request: &Value) -> String {
+    routed(request, r#""workspace":"local""#)
+}
+
+impl World {
+    fn user_dir(&self) -> PathBuf {
+        self.projects.join("demo")
+    }
+
+    /// 사용자 폴더의 지문(경로 → 내용): 링크는 링크 글자. 만들기·열기·멈추기가 이 폴더를 바꾸지 않았는지 견준다
+    fn user_tree(&self) -> Vec<(String, Vec<u8>)> {
+        fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let Ok(read) = std::fs::read_dir(dir) else { return };
+            for entry in read {
+                let path = entry.unwrap().path();
+                let relative = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+                if kind.is_symlink() {
+                    out.push((relative, format!("link:{}", std::fs::read_link(&path).unwrap().display()).into_bytes()));
+                } else if kind.is_dir() {
+                    out.push((format!("{relative}/"), Vec::new()));
+                    walk(root, &path, out);
+                } else {
+                    out.push((relative, std::fs::read(&path).unwrap_or_default()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.user_dir(), &self.user_dir(), &mut out);
+        out.sort();
+        out
+    }
+}
+
+#[tokio::test]
+async fn 내_폴더_방식도_세션을_만들고_첫_요청을_넘기며_사용자_폴더는_바뀌지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    world.put_node("/usr/bin/true");
+    let engine = start(&world, NONE, &[ID], (1_500, 20)).await;
+    let before = world.user_tree();
+    let response = send(&engine, "POST", "/api/sessions", Some(&local_body(&json!("고쳐 주세요")))).await;
+    assert_eq!(response.status(), 201, "{}", text_of(&response));
+    let body = json_of(&response);
+    assert_eq!(body["session"]["id"], ID);
+    assert_eq!(body["session"]["workspace"], "local");
+    assert_eq!(body["terminal"]["opened"], true);
+    assert_eq!(body["terminal"]["pasted"], true);
+    assert!(body.get("sendError").is_none(), "{body}");
+    let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["session", "routing", "terminal"]);
+    assert_eq!(body["routing"]["rule"], "direct");
+    // 작업 폴더는 사용자 폴더다: 체크포인트 저장소와 저장 파일은 세션 폴더에만 있다
+    assert_eq!(body["session"]["workDir"], world.user_dir().to_string_lossy().as_ref());
+    assert!(world.stored_path(ID).exists());
+    for _ in 0..200 {
+        if !world.launches().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let launches = world.launches();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].last().map(String::as_str), Some("고쳐 주세요"));
+    assert_eq!(engine.app.gateways().len(), 1);
+    assert_eq!(world.user_tree(), before, "사용자 폴더가 바뀌었다");
+    // 같은 폴더의 두 번째 요청은 살아 있는 세션 때문에 409이고 아무것도 더 만들지 않는다
+    let again = send(&engine, "POST", "/api/sessions", Some(&local_body(&json!("또 고쳐 주세요")))).await;
+    assert_eq!(again.status(), 409, "{}", text_of(&again));
+    assert!(json_of(&again)["error"].as_str().unwrap().contains(ID));
+    assert_eq!(world.session_dirs().len(), 1);
+    assert_eq!(engine.app.gateways().len(), 1);
+    stop(&world, &engine, ID).await;
+    assert_eq!(world.user_tree(), before, "멈춘 뒤 사용자 폴더가 바뀌었다");
+}
+
+#[tokio::test]
+async fn 인증을_켠_서버에서는_내_폴더_방식_첫_요청이_터미널_거절로_먼저_닫히고_아무것도_만들지_않는다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    world.put_node("/usr/bin/true");
+    let secret = "0123456789abcdef0123456789abcdef-secret";
+    let engine = start(&world, &[("JANGSEUNG_AUTH", "proxy"), ("JANGSEUNG_AUTH_PROXY_SECRET", secret)], &[ID], (150, 20)).await;
+    let before = world.user_tree();
+    let body = local_body(&json!("고쳐 주세요"));
+    let head = format!(
+        "POST /api/sessions HTTP/1.1\r\nHost: localhost:3000\r\nCookie: b_studio_local={}\r\nx-b-studio-proxy-secret: {secret}\r\nx-forwarded-user: dev\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        engine.token,
+        body.len()
+    );
+    let response = raw_request(engine.port, &head).await;
+    // 이 컴퓨터 방식 터미널은 인증을 끈 서버에서만 열려서, 내 폴더 방식의 403(`check_local_allowed`)보다 터미널 거절(400)이 앞선다. 403은 단위 시험이 본다
+    assert_eq!(response.status(), 400, "{}", text_of(&response));
+    assert!(json_of(&response)["error"].as_str().unwrap().starts_with("터미널로 보낼 수 없는 서버입니다"), "{}", text_of(&response));
+    assert_nothing_made(&world, &engine);
+    assert_eq!(world.user_tree(), before);
+}
+
+#[tokio::test]
+async fn 내_폴더_방식도_열기가_실패하면_세션은_남기고_send_error이며_사용자_폴더는_그대로다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    world.put_node("/usr/bin/false");
+    let engine = start(&world, NONE, &[ID], (20_000, 20)).await;
+    let before = world.user_tree();
+    let response = send(&engine, "POST", "/api/sessions", Some(&local_body(&json!("고쳐 주세요")))).await;
+    assert_eq!(response.status(), 201, "{}", text_of(&response));
+    let body = json_of(&response);
+    assert!(body["sendError"].as_str().is_some_and(|message| message.starts_with("터미널을 열지 못했습니다")), "{body}");
+    assert!(body.get("terminal").is_none(), "{body}");
+    assert_eq!(body["session"]["workspace"], "local");
+    // 열기가 만든 관문·파일은 되돌렸고, 사용자 폴더는 열기 전과 같다(세션 폴더만 남는다)
+    assert!(engine.app.gateways().is_empty());
+    assert_eq!(world.gateway_dir_entries(), Vec::<String>::new());
+    assert_eq!(world.session_dirs().len(), 1);
+    assert!(world.user_dir().is_dir());
+    assert_eq!(world.user_tree(), before);
+    stop(&world, &engine, ID).await;
+    assert_eq!(world.user_tree(), before);
+}
+
+#[tokio::test]
+async fn 내_폴더_방식도_로그인하지_않았으면_409이고_사용자_폴더와_점유는_그대로다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    world.put_node("/usr/bin/true");
+    std::fs::write(world.root.join("claude-logged-out"), "").unwrap();
+    let engine = start(&world, NONE, &[ID, "abc12346"], (150, 20)).await;
+    let before = world.user_tree();
+    let response = send(&engine, "POST", "/api/sessions", Some(&local_body(&json!("고쳐 주세요")))).await;
+    assert_eq!(response.status(), 409, "{}", text_of(&response));
+    assert!(json_of(&response)["error"].as_str().unwrap().starts_with("고른 AI를 쓸 수 없어 요청을 보내지 않았습니다"));
+    assert_nothing_made(&world, &engine);
+    assert_eq!(world.user_tree(), before);
+    // 점유는 남지 않았다: 로그인한 뒤 같은 폴더로 만든다
+    std::fs::remove_file(world.root.join("claude-logged-out")).unwrap();
+    let ok = send(&engine, "POST", "/api/sessions", Some(&local_body(&json!("고쳐 주세요")))).await;
+    assert_eq!(ok.status(), 201, "{}", text_of(&ok));
+    stop(&world, &engine, ID).await;
+}
+
+#[tokio::test]
+async fn 내_폴더_방식의_계정_지정은_만들기_전에_501이다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    world.put_node("/usr/bin/true");
+    let engine = start(&world, NONE, &[ID], (150, 20)).await;
+    let before = world.user_tree();
+    let account = send(&engine, "POST", "/api/sessions", Some(&routed(&json!("고쳐 주세요"), r#""workspace":"local","accountId":"claude-code""#))).await;
+    assert_eq!(account.status(), 501, "{}", text_of(&account));
+    assert_nothing_made(&world, &engine);
+    assert_eq!(world.user_tree(), before);
 }

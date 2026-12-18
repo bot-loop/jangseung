@@ -423,6 +423,17 @@ export const deskScenarios: Scenario[] = ([
     },
   },
   {
+    name: 'desk-local-direct-first-request-pass',
+    covers: 'desk의 만들기(route: direct + terminal) + 내 폴더(local) 방식(ADR-364): 사용자 폴더에서 터미널을 열고 첫 요청을 CLI 실행 인자로 넘기며, 그 요청이 훅으로 이어져 통과하면 체크포인트는 세션 폴더의 저장소에 남는다',
+    options: terminalOptions(),
+    files: ['app/hello.txt'],
+    run: async ({ startRouted }) => {
+      const { claude } = await startRouted({ route: 'direct', backend: 'claude-code', request: 'hello.txt를 고쳐 주세요', intent: 'build', workspace: 'local' });
+      await claude!.write('app/hello.txt', '내 폴더 첫 요청 수정\n');
+      await claude!.stop('고쳤습니다.');
+    },
+  },
+  {
     name: 'desk-rules-first-request-pass',
     covers: 'desk의 만들기(route: rules + terminal): 규칙이 고른 AI로 세션을 만들고 첫 요청을 CLI 실행 인자로 넘긴다',
     options: terminalOptions(),

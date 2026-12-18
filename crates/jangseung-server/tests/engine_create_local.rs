@@ -518,17 +518,6 @@ async fn 내_폴더_세션의_터미널_열기는_내_폴더라서_거절하지_
     assert_eq!(status, "stopped");
 }
 
-#[tokio::test]
-async fn 첫_요청과_함께_만드는_내_폴더_방식은_아직_501이다() {
-    let _serial = SERIAL.lock().await;
-    let world = World::new();
-    let engine = start(&world, &[]).await;
-    let r = create(&engine, r#"{"projectId":"demo","workspace":"local","route":"direct","backend":"claude-code","request":"안녕","terminal":true}"#).await;
-    assert_eq!(r.status(), 501, "{}", text(&r));
-    assert!(world.session_dirs().is_empty());
-    assert_eq!(world.claude_calls(), "");
-}
-
 // ───────────────────────── 바뀐 파일 수(desk 사이드바) ─────────────────────────
 
 #[tokio::test]
