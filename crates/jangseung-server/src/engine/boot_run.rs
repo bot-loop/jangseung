@@ -188,6 +188,8 @@ pub struct LiveBoot {
     terminal_memory: Mutex<TerminalMemory>,
     /// `session.terminalUsageSilent`: 한 번 사용량 소식이 끊긴 것으로 판정된 세션은 소식이 올 때까지 다음 실행에도 이어 막는다(ADR-213, H5). 소식을 받아 지우는 쪽은 텔레메트리 처리기다(H7)
     usage_silent: AtomicBool,
+    /// 이 켜기에 정체 감시가 돌고 있는가(`session.terminalStallTimer`, T7a #1933). 세션마다 하나만 돈다. 메모리에만 있다
+    stall_watch: AtomicBool,
     /// 텔레메트리 처리가 기억하는 것: 센 요청 번호·실행에 붙인 번호·막 닫힌 실행·사람 몫에 쓰지 못한 양(H7, ADR-290). 메모리에만 있다
     telemetry: super::terminal_telemetry::TelemetryMemory,
     /// `session.changeSize`: 가장 최근에 센 체크포인트의 변경 크기(알릴 만큼 컸을 때만 있다, H6d-3a, ADR-321). 메모리에만 있다. 다른 잠금을 쥔 채 잡는 잠금은 있어도 이것을 쥔 채 다른 잠금을 잡지 않는다
@@ -274,6 +276,7 @@ impl LiveBoot {
             run_slot: super::terminal_run::RunSlot::default(),
             terminal_memory: Mutex::new(TerminalMemory::default()),
             usage_silent: AtomicBool::new(false),
+            stall_watch: AtomicBool::new(false),
             telemetry: super::terminal_telemetry::TelemetryMemory::default(),
             change_size: Mutex::new(None),
             merge_preview: super::merge_preview_run::PreviewSlot::default(),
@@ -490,6 +493,11 @@ impl LiveBoot {
     }
 
     /// `session.terminalUsageSilent === true`
+    /// 정체 감시 표시. 감시를 띄우는 쪽과 끝내는 쪽만 쓴다(`terminal_run::EngineRunHost::start_stall_watch`)
+    pub(super) fn stall_watch(&self) -> &AtomicBool {
+        &self.stall_watch
+    }
+
     pub(super) fn usage_silent(&self) -> bool {
         self.usage_silent.load(Ordering::SeqCst)
     }

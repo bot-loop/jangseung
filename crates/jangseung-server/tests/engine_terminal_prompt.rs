@@ -22,16 +22,16 @@ use jangseung_guard::js_json::{self, JsValue};
 use jangseung_server::auth::Env;
 use jangseung_server::engine::sandbox_boot::{BootOptions, ReadinessOverride};
 use jangseung_server::engine::serve::EngineApp;
-use jangseung_server::engine::terminal_core::{BoxFut, OpenOptions, PtyHandle, SizeRequest, TerminalBackend, TerminalTarget};
+use jangseung_server::engine::terminal_core::{BoxFut, OpenOptions, PtyHandle, SizeRequest, TerminalBackend, TerminalMessage, TerminalTarget};
 use jangseung_server::engine::terminal_gateway::{dispatch, GatewayHandlers, PromptOutcome, HOOK_ROUTES};
 use jangseung_server::engine::terminal_prompt::{
     clip_text, format_token_count, local_date, session_limit_from, parse_positive_integer, parse_usage_window, period_key, prompt_submitted, start_limit_message, total_tokens, usage_dir, user_limit_setting, PromptEffects, PromptHost,
     UsageSource, UsageWindow, TERMINAL_REQUEST_LIMIT,
 };
-use jangseung_server::engine::terminal_run::{open_terminal_run, ActiveRun, EligibilityFacts, RunEffects, RunHost, RunSlot};
+use jangseung_server::engine::terminal_run::{note_terminal_activity, open_terminal_run, release_ticket, stall_attention_of, stall_tick, ActiveRun, EligibilityFacts, RunEffects, RunHost, RunSlot};
 use jangseung_session::claim::Ticket;
 use jangseung_session::status::{SessionState, SessionStatus};
-use jangseung_session::terminal_text::{terminal_check_changes_note, SPEC_FILE, TERMINAL_READ_ONLY_NOTE, TERMINAL_UNDECIDED_DENY};
+use jangseung_session::terminal_text::{terminal_check_changes_note, terminal_stall_message, SPEC_FILE, TERMINAL_READ_ONLY_NOTE, TERMINAL_UNDECIDED_DENY};
 use common::{raw_request, RawResponse};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -1306,4 +1306,139 @@ fn 환경_스냅샷에_한도_이름이_있다() {
         assert_eq!(env.get(name), Some(value), "{name}");
         std::env::remove_var(name);
     }
+}
+
+// ───────────────────────── 정체 감시(T7a, #1933) ─────────────────────────
+
+/// 한 회차를 돌리고 (이어 가는가, 터미널 경고 줄들)을 돌려준다
+fn tick(host: &Arc<FakeHost>, stall_ms: u64, attention: bool) -> (bool, Vec<String>) {
+    let warned = Mutex::new(Vec::new());
+    let warn = |message: &str| guard(&warned).push(message.to_owned());
+    let going = stall_tick(host.as_ref(), stall_ms, attention, &warn);
+    let lines = guard(&warned).clone();
+    (going, lines)
+}
+
+fn stall_warnings(host: &Arc<FakeHost>) -> Vec<String> {
+    host.events().iter().filter(|event| event["type"] == "agent" && event["event"]["type"] == "warning").map(|event| event["event"]["message"].as_str().unwrap().to_owned()).collect()
+}
+
+#[tokio::test]
+async fn 정체_감시는_열린_실행이_없으면_멈추고_아무것도_알리지_않는다() {
+    let (host, _effects, _usage) = rig();
+    assert_eq!(tick(&host, 1_000, false), (false, vec![]));
+    assert!(host.events().is_empty());
+}
+
+#[tokio::test]
+async fn 정체_시간_전에는_알리지_않고_넘으면_기록과_터미널에_한_번만_알리며_움직이면_다시_알린다() {
+    let (host, effects, usage) = rig();
+    submit(&host, &effects, &usage, Some("첫 요청")).await.unwrap();
+    let run = open_run_of(&host);
+    let now = host.now_ms();
+    run.terminal().last_activity_ms = now - 999;
+    assert_eq!(tick(&host, 1_000, false), (true, vec![]), "정체 시간 전이다");
+    run.terminal().last_activity_ms = now - 1_000;
+    let message = terminal_stall_message(1_000.0);
+    assert_eq!(tick(&host, 1_000, false), (true, vec![message.clone()]));
+    let warnings = stall_warnings(&host);
+    assert_eq!(warnings, [message.clone()]);
+    let event = host.events().into_iter().find(|event| event["type"] == "agent").unwrap();
+    assert_eq!(event["runId"].as_str(), Some(run.id.as_str()));
+    assert!(run.terminal().stall_notified);
+    assert_eq!(tick(&host, 1_000, false), (true, vec![]), "한 번 알린 실행은 움직이기 전까지 다시 알리지 않는다");
+    note_terminal_activity(host.as_ref(), &run);
+    assert_eq!(tick(&host, 1_000, false), (true, vec![]), "방금 움직였다");
+    run.terminal().last_activity_ms = now - 5_000;
+    assert_eq!(tick(&host, 1_000, false).1, vec![message.clone()], "움직인 뒤 다시 멈추면 다시 알린다");
+    assert_eq!(stall_warnings(&host).len(), 2);
+}
+
+#[tokio::test]
+async fn 재촉을_켜도_화면을_읽지_못하니_시도만_세고_알리기만_한다() {
+    let (host, effects, usage) = rig();
+    submit(&host, &effects, &usage, Some("첫 요청")).await.unwrap();
+    let run = open_run_of(&host);
+    {
+        let mut state = run.terminal();
+        state.stall_nudge_max = 2;
+        state.cli_at_input = true;
+        state.last_activity_ms = host.now_ms() - 10_000;
+    }
+    let (going, lines) = tick(&host, 1_000, false);
+    assert!(going);
+    assert_eq!(lines, [terminal_stall_message(1_000.0)], "글을 쓰지 않고 알린다");
+    assert_eq!(run.terminal().stall_nudges_sent, 1, "같은 시도를 되풀이하지 않게 센다");
+    assert!(run.terminal().stall_notified);
+}
+
+#[tokio::test]
+async fn 사람_차례면_재촉_시도도_세지_않고_알리기만_한다() {
+    for (attention, prompt_open) in [(true, false), (false, true)] {
+        let (host, effects, usage) = rig();
+        submit(&host, &effects, &usage, Some("첫 요청")).await.unwrap();
+        let run = open_run_of(&host);
+        {
+            let mut state = run.terminal();
+            state.stall_nudge_max = 2;
+            state.cli_at_input = true;
+            state.last_activity_ms = host.now_ms() - 10_000;
+            if prompt_open {
+                state.human_prompt_at = Some(host.now_ms());
+            }
+        }
+        assert_eq!(tick(&host, 1_000, attention).1.len(), 1);
+        assert_eq!(run.terminal().stall_nudges_sent, 0, "사람 차례(attention={attention}, 창={prompt_open})는 재촉 대상이 아니다");
+    }
+}
+
+#[test]
+fn 사람_차례_표시는_입력_대기가_아닌_것만이고_종류를_모르면_사람_차례다() {
+    let snapshot = |attention: Option<&str>| js_json::parse(&match attention { Some(body) => format!("{{\"terminalAttention\":{body}}}"), None => "{}".to_owned() }).unwrap();
+    assert!(!stall_attention_of(&snapshot(None)));
+    assert!(!stall_attention_of(&snapshot(Some(r#"{"kind":"idle_prompt"}"#))), "입력 대기는 재촉이 겨냥하는 상태다");
+    assert!(stall_attention_of(&snapshot(Some(r#"{"kind":"permission_prompt"}"#))));
+    assert!(stall_attention_of(&snapshot(Some(r#"{"message":"종류 없음"}"#))), "모르는 표시는 사람 차례로 본다");
+}
+
+/// 터미널 통로에서 다음 경고 줄을 기다린다
+async fn next_warning(messages: &mut tokio::sync::mpsc::UnboundedReceiver<TerminalMessage>, what: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(message) = messages.recv().await {
+            if let TerminalMessage::Warning { message } = message {
+                return message;
+            }
+        }
+        panic!("터미널 통로가 닫혔다");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}: 정체 알림이 10초 안에 오지 않았다"))
+}
+
+#[tokio::test]
+async fn 진짜_세션에서_감시는_움직인_뒤_다시_알리고_실행이_닫혀_멈춘_뒤에도_새_실행에서_다시_뜬다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let engine = start(&world, &[("JANGSEUNG_TERMINAL_STALL_SECONDS", "1")]).await;
+    let id = make_session(&world, &engine).await;
+    open_fake(&engine, &id).await;
+    let (_subscription, mut messages) = engine.app.terminals().subscribe_channel(&id);
+    prompt(&engine, &id, "hello.txt를 고쳐 주세요").await.unwrap();
+    let host = host_of(&engine, &id).await;
+    let run = open_terminal_run(&host).expect("실행이 열려야 한다");
+    let expected = terminal_stall_message(1_000.0);
+    assert_eq!(next_warning(&mut messages, "첫 정체").await, expected);
+    assert!(run.terminal().stall_notified);
+    // 움직이면(훅이 오면) 다음 정체를 다시 알린다: 감시는 알린 뒤에도 돈다
+    note_terminal_activity(&host, &run);
+    assert_eq!(next_warning(&mut messages, "움직인 뒤 다시 멈춤").await, expected);
+    // 실행을 닫으면 다음 회차에 감시가 멈춘다. 새 실행을 열면 감시가 다시 떠서 알린다
+    assert!(release_ticket(&host, run.ticket));
+    host.runs().clear_if(run.ticket);
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    while messages.try_recv().is_ok() {}
+    prompt(&engine, &id, "다음 요청").await.unwrap();
+    assert!(open_terminal_run(&host).is_some_and(|next| !Arc::ptr_eq(&next, &run)), "새 실행이 열려야 한다");
+    assert_eq!(next_warning(&mut messages, "새 실행").await, expected);
+    stop(&engine, &id).await;
 }
