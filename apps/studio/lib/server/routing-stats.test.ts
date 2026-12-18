@@ -28,6 +28,33 @@ function verifyResult(runId: string, ok: boolean, platformFailure?: string): Stu
 }
 
 describe('buildRoutingStats', () => {
+  it('from을 주면 그 시각부터 받은 실행만 센다. 받은 시각이 없는 옛 실행은 넣지 않고 undated로 센다(from이 없으면 모두 센다)', () => {
+    const events = [
+      started('old', { backend: 'claude-code', at: '2026-10-01T00:00:00.000Z' }),
+      checkpoint('old'),
+      finished('old', 'done'),
+      started('new', { backend: 'claude-code', at: '2026-12-10T00:00:00.000Z' }),
+      verifyResult('new', false),
+      finished('new', 'failed'),
+      { type: 'run_started', runId: 'undated', request: '시각 없음', backend: 'claude-code' } as StudioEvent,
+      verifyResult('undated', false),
+      finished('undated', 'failed'),
+      started('ask', { backend: 'claude-code', at: '2026-10-01T00:00:00.000Z', intent: 'ask' } as never),
+      finished('ask', 'done'),
+    ];
+    const all = buildRoutingStats({ sessions: [{ sessionId: 's1', backend: 'claude-code', events }] });
+    expect(all.rows.reduce((sum, row) => sum + row.runs, 0)).toBe(3);
+    expect(all.excluded.undated).toBeUndefined();
+
+    const recent = buildRoutingStats({ sessions: [{ sessionId: 's1', backend: 'claude-code', events }], from: '2026-11-18T00:00:00.000Z' });
+    expect(recent.rows.reduce((sum, row) => sum + row.runs, 0)).toBe(1);
+    expect(recent.byModel?.reduce((sum, row) => sum + row.runs, 0)).toBe(1);
+    expect(recent.byAccount?.reduce((sum, row) => sum + row.runs, 0)).toBe(1);
+    expect(recent.recentFailures?.map((failure) => failure.request)).toEqual(['요청 new']);
+    // 기간 밖의 질문은 "넣지 않은 질문"으로도 세지 않는다
+    expect(recent.excluded).toEqual({ asks: 0, unfinished: 0, undated: 1 });
+  });
+
   it('백엔드 × 시작 모델 × 작업 종류로 통과·실패·오류를 센다', () => {
     const stats = buildRoutingStats({
       sessions: [

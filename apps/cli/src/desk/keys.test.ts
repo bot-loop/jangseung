@@ -921,6 +921,18 @@ describe('다음 대기와 빠른 전환(#922)', () => {
     expect(none.state.message).toMatch(/기다리는 세션이 없습니다/);
   });
 
+  it('Ctrl-b j는 7일 넘게 지난 실패·오류를 건너뛴다(표시해 둔 것은 간다)', () => {
+    const fresh = new Date(Date.now() - 60_000).toISOString();
+    const old = new Date(Date.now() - 8 * 86_400_000).toISOString();
+    const failed = (id: string, at: string): DeskItem => ({ ...item(id), state: 'error', lastActivityAt: at });
+    const state = { ...initialState(), items: [failed('stale', old), failed('recent', fresh)] };
+    expect(handleInput(state, '\x02j').effects).toEqual([{ type: 'open', slot: 0, id: 'recent' }]);
+    const only = handleInput({ ...initialState(), items: [failed('stale', old)] }, '\x02j');
+    expect(only.effects).toEqual([]);
+    expect(only.state.message).toMatch(/기다리는 세션이 없습니다/);
+    expect(handleInput({ ...initialState(), items: [failed('stale', old)], flagged: ['stale'] }, '\x02j').effects).toEqual([{ type: 'open', slot: 0, id: 'stale' }]);
+  });
+
   it('Ctrl-b j는 고른 칸이 셸이면 열지 않고 알린다', () => {
     const state = { ...initialState(), items: [waiting('a')], slots: ['shell:1', undefined, undefined, undefined] };
     const { state: next, effects } = handleInput(state, '\x02j');

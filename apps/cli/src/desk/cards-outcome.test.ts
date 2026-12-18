@@ -36,7 +36,7 @@ describe('쓰기가 거절된 채 끝난 요청', () => {
   });
 
   it('확인 필요 줄에 오르고 거절 까닭을 적는다', () => {
-    expect(needsYou({ items: [denied] }).map((entry) => entry.item.id)).toEqual(['s']);
+    expect(needsYou({ items: [denied] }, NOW).map((entry) => entry.item.id)).toEqual(['s']);
     const withWhy = { ...denied, now: { tool: 'Bash', at: ago(60), running: false, error: '거절됨: 샌드박스를 켜지 못했습니다' } };
     const screen = spaceScreen({ ...initialState(), items: [withWhy], view: 'space' } as DeskState, { x: 0, y: 0, w: 120, h: 30 }, NOW).lines.map(stripAnsi).join('\n');
     expect(screen).toContain('쓰기 3번 거절 · 거절됨: 샌드박스를 켜지 못했습니다');

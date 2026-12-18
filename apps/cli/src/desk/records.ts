@@ -11,7 +11,8 @@ import type { DeskUsage } from './types';
 /** 스튜디오 AI별 결과표(routing-types.ts의 RoutingStats)에서 desk가 쓰는 것 */
 export interface RecordsStats {
   rows: Array<{ backend: string; model: string; runs: number; passed: number; failed: number; errors: number; passRate?: number; medianCostUsd?: number }>;
-  excluded: { asks: number; unfinished: number };
+  /** undated: 기간을 골랐을 때 받은 시각이 없어 뺀 옛 실행(옛 서버는 주지 않는다) */
+  excluded: { asks: number; unfinished: number; undated?: number };
   /** 모델별 묶음(#1439). 옛 서버는 주지 않는다 */
   byModel?: RecordsModelRow[];
   byAccount?: RecordsAccountRow[];
@@ -103,7 +104,8 @@ export function outcomesLines(outcomes: unknown, muted: string): string[] {
 }
 
 export type RecordsRange = 'all' | '7d' | '30d';
-const RANGES: readonly RecordsRange[] = ['all', '7d', '30d'];
+/** d로 도는 차례. 처음은 최근 30일이다(옛 데모·옛 실행이 먼저 보이지 않게) */
+const RANGES: readonly RecordsRange[] = ['30d', '7d', 'all'];
 const RANGE_LABEL: Record<RecordsRange, string> = { all: '전체 기간', '7d': '최근 7일', '30d': '최근 30일' };
 const RANGE_DAYS: Record<Exclude<RecordsRange, 'all'>, number> = { '7d': 7, '30d': 30 };
 
@@ -123,7 +125,8 @@ export interface RecordsState {
   names?: Record<string, string>;
 }
 
-export type RecordsLoad = { kind: 'stats' } | { kind: 'report'; projectId: string; from?: string };
+/** stats의 range는 답이 왔을 때 그사이 기간을 바꿨는지 보려고 싣는다 */
+export type RecordsLoad = { kind: 'stats'; range: RecordsRange; from?: string } | { kind: 'report'; projectId: string; from?: string };
 
 const ESC = '\x1b';
 const UP = ['\x1b[A', '\x1bOA', 'k'];
@@ -140,7 +143,13 @@ export function rangeFrom(range: RecordsRange, now: number): string | undefined 
 /** 기록 화면을 연다: AI별 결과 탭, 토큰 보고서의 프로젝트는 고른 세션의 프로젝트 */
 export function openRecords(projects: RecordsState['projects'], projectName?: string): RecordsState {
   const index = projects.findIndex((project) => project.name === projectName);
-  return { tab: 'ai', scroll: 0, projects, projectIndex: Math.max(0, index), range: 'all', loading: true };
+  return { tab: 'ai', scroll: 0, projects, projectIndex: Math.max(0, index), range: RANGES[0]!, loading: true };
+}
+
+/** AI별 결과를 부르는 일: 지금 기간으로 */
+export function statsLoad(state: Pick<RecordsState, 'range'>, now: number): RecordsLoad {
+  const from = rangeFrom(state.range, now);
+  return { kind: 'stats', range: state.range, ...(from ? { from } : {}) };
 }
 
 function reportLoad(state: RecordsState, now: number): RecordsLoad | undefined {
@@ -162,11 +171,11 @@ export function recordsKey(state: RecordsState, key: string, now: number): { rec
       const load = reportLoad(next, now);
       return { records: { ...next, ...(load ? { loading: true } : {}) }, ...(load ? { load } : {}) };
     }
-    if (tab === 'ai' && !state.stats && !state.statsError) return { records: { ...next, loading: true }, load: { kind: 'stats' } };
+    if (tab === 'ai' && !state.stats && !state.statsError) return { records: { ...next, loading: true }, load: statsLoad(next, now) };
     return { records: next };
   }
   if (key === 'r') {
-    if (state.tab === 'ai') return { records: { ...state, loading: true }, load: { kind: 'stats' } };
+    if (state.tab === 'ai') return { records: { ...state, loading: true }, load: statsLoad(state, now) };
     const load = reportLoad(state, now);
     return { records: load ? { ...state, loading: true } : state, ...(load ? { load } : {}) };
   }
@@ -181,9 +190,11 @@ export function recordsKey(state: RecordsState, key: string, now: number): { rec
     const load = reportLoad(next, now);
     return { records: { ...next, loading: true }, ...(load ? { load } : {}) };
   }
-  if (state.tab === 'tokens' && key === 'd') {
+  // 기간은 두 탭이 함께 쓴다: 지금 탭을 다시 부르고, 다른 탭에 받아 둔 것은 지워 그 탭으로 가면 새 기간으로 부른다
+  if (key === 'd') {
     const range = RANGES[(RANGES.indexOf(state.range) + 1) % RANGES.length]!;
-    const next: RecordsState = { ...state, range, scroll: 0 };
+    const next: RecordsState = { ...state, range, scroll: 0, stats: undefined, statsError: undefined, report: undefined, reportError: undefined };
+    if (state.tab === 'ai') return { records: { ...next, report: undefined, loading: true }, load: statsLoad(next, now) };
     const load = reportLoad(next, now);
     return { records: { ...next, ...(load ? { loading: true } : {}) }, ...(load ? { load } : {}) };
   }
@@ -253,14 +264,17 @@ function accountRows(stats: RecordsStats): RecordsAccountRow[] {
 }
 
 function aiLines(state: RecordsState, theme: Theme, width: number, names: Readonly<Record<string, string>>): string[] {
-  if (state.statsError) return [` ${fg(theme, 'red')}불러오지 못했습니다: ${state.statsError}${RESET}`, ' r로 다시 부릅니다'];
-  if (!state.stats) return [` ${fg(theme, 'muted')}불러오는 중…${RESET}`];
-  const rows = accountRows(state.stats);
   const muted = fg(theme, 'muted');
-  if (rows.length === 0) return [` ${muted}아직 끝난 만들기 요청이 없습니다. 요청이 게이트를 지나면 여기 쌓입니다${RESET}`];
+  const head = ` ${RANGE_LABEL[state.range]} ${muted}(d 바꾸기)${RESET}`;
+  if (state.statsError) return [head, '', ` ${fg(theme, 'red')}불러오지 못했습니다: ${state.statsError}${RESET}`, ' r로 다시 부릅니다'];
+  if (!state.stats) return [head, '', ` ${muted}불러오는 중…${RESET}`];
+  const undated = state.stats.excluded.undated ?? 0;
+  const undatedNote = undated > 0 ? [` ${muted}받은 시각이 남지 않은 옛 실행 ${undated}건은 기간 안인지 몰라 넣지 않았습니다(전체 기간에서는 보입니다)${RESET}`] : [];
+  const rows = accountRows(state.stats);
+  if (rows.length === 0) return [head, '', ` ${muted}${state.range === 'all' ? '아직 끝난 만들기 요청이 없습니다. 요청이 게이트를 지나면 여기 쌓입니다' : '이 기간에 끝난 만들기 요청이 없습니다. d로 기간을 넓힙니다'}${RESET}`, ...undatedNote];
   const nameWidth = Math.max(14, Math.min(24, Math.floor(width * 0.28)));
   const barWidth = Math.max(6, Math.min(20, width - nameWidth - 40));
-  const lines = [` ${muted}${cell('AI · 계정', nameWidth)} ${rightCell('요청', 5)}  ${cell('게이트 통과율', barWidth + 5)}  ${rightCell('평균 토큰', 9)}  ${rightCell('평균 비용', 9)}${RESET}`];
+  const lines = [head, '', ` ${muted}${cell('AI · 계정', nameWidth)} ${rightCell('요청', 5)}  ${cell('게이트 통과율', barWidth + 5)}  ${rightCell('평균 토큰', 9)}  ${rightCell('평균 비용', 9)}${RESET}`];
   for (const row of rows) {
     // 옛 서버는 계정을 모른다. 그때는 AI 이름만 쓴다
     const label = !state.stats.byAccount ? backendLabel(row.backend) : `${backendLabel(row.backend)} · ${row.accountId ? (names[row.accountId] ?? row.accountId) : '기본'}`;
@@ -282,6 +296,7 @@ function aiLines(state: RecordsState, theme: Theme, width: number, names: Readon
   }
   const { asks, unfinished } = state.stats.excluded;
   if (asks || unfinished) lines.push('', ` ${muted}질문 ${asks}건과 끝나지 않은 실행 ${unfinished}건은 넣지 않았습니다. 플랫폼(도커·샌드박스) 실패도 AI 성적에 넣지 않습니다${RESET}`);
+  if (undatedNote.length > 0) lines.push(...(asks || unfinished ? [] : ['']), ...undatedNote);
   return lines;
 }
 

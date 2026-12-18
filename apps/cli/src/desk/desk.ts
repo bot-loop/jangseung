@@ -26,7 +26,7 @@ import { ShellExec, type ExecRequest } from './shell-exec';
 import type { DeskPlan, LaneChoice, PlansEffect, PlansState } from './plans';
 import { spaceItems, spaceScreen, spriteFor } from './cards';
 import { helpMaxOffset, previewLine, renderScreen, sidebarView, spaceRect, type PaneView } from './render';
-import { recordsScrollLimit, type RecordsLoad } from './records';
+import { recordsScrollLimit, statsLoad, type RecordsLoad } from './records';
 import { placePanes, terminalSize, type PaneLayout } from './screen';
 import { parsePatch, type DetailAction, type DetailState } from './session-detail';
 import { agentStatus, backendLabel, byUrgency, deskSessions, deskSpaces, gateStatus, keepOrder, urgencyRank } from './sidebar';
@@ -1621,14 +1621,16 @@ export class DeskApp {
     const name = deskSessions(this.#state.items)[this.#state.selected]?.projectName;
     const names = Object.fromEntries(accounts.map((account) => [account.id, account.name]));
     this.#state = { ...this.#state, records: { ...records, projects: usable, projectIndex: Math.max(0, usable.findIndex((project) => project.name === name)), names } };
-    await this.#loadRecords({ kind: 'stats' });
+    await this.#loadRecords(statsLoad(records, Date.now()));
   }
 
   async #loadRecords(load: RecordsLoad): Promise<void> {
     try {
       if (load.kind === 'stats') {
-        const stats = await this.#call('routingStats')();
-        if (this.#state.records) this.#state = { ...this.#state, records: { ...this.#state.records, stats, statsError: undefined, loading: false } };
+        const stats = await this.#call('routingStats')(load.from);
+        const records = this.#state.records;
+        // 그사이 기간을 바꿨으면 버린다(새 기간의 답이 따로 온다)
+        if (records && records.range === load.range) this.#state = { ...this.#state, records: { ...records, stats, statsError: undefined, loading: false } };
       } else {
         const report = await this.#call('tokenReport')(load.projectId, load.from);
         const records = this.#state.records;
@@ -1637,7 +1639,8 @@ export class DeskApp {
       }
     } catch (error) {
       const records = this.#state.records;
-      if (records) this.#state = { ...this.#state, records: { ...records, ...(load.kind === 'stats' ? { statsError: messageOf(error) } : { reportError: messageOf(error) }), loading: false } };
+      const stale = load.kind === 'stats' ? records?.range !== load.range : records?.projects[records.projectIndex]?.id !== load.projectId;
+      if (records && !stale) this.#state = { ...this.#state, records: { ...records, ...(load.kind === 'stats' ? { statsError: messageOf(error) } : { reportError: messageOf(error) }), loading: false } };
     }
     this.#scheduleRender();
   }
