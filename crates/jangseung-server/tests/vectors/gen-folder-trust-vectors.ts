@@ -248,6 +248,9 @@ add('folders-one-line', fmt(cli({ '<BASE>/sessions/a-1': { hasTrustDialogAccepte
 add('folders-number-precision-refused', '{\n  "n": 1.0,\n  "projects": {\n    "<BASE>/sessions/a-1": {}\n  }\n}\n', [U('sessions/a-1')]);
 add('folders-config-missing', null, [U('sessions/a-1')]);
 add('folders-config-broken', '{"projects":', [U('sessions/a-1')]);
+add('folders-dotdot-double-slash-trailing-keys', fmt(cli({ '<BASE>/sessions/a-1/../../other/proj': { hasTrustDialogAccepted: true }, '<BASE>/sessions//a-1': {}, '<BASE>/sessions/a-1/': {}, '<BASE>/sessions/./a-1': {} }), 2, { trailing: true }), [U('sessions/a-1')]);
+add('folders-proto-key-kept', '{\n  "projects": {\n    "__proto__": {},\n    "<BASE>/sessions/a-1": {}\n  }\n}\n', [U('sessions/a-1')]);
+add('folders-dotted-capital-i-and-sigma-keys', fmt(cli({ '<BASE>/sessions/İ-1': {}, '<BASE>/sessions/i̇-1': {}, '<BASE>/sessions/ΟΔΟΣ': {}, '<BASE>/sessions/οδος': {} }), 2, { trailing: true }), [U('sessions/i̇-1'), U('sessions/οδος')], { dirs: ['sessions/i̇-1', 'sessions/οδος'], git: ['src'] });
 add('folders-trust-then-untrust-folders', fmt(standard(), 2, { trailing: true }), [T('sessions/a-1'), T('sessions/a-2'), U('sessions/a-1'), U('sessions/a-1')]);
 // 쓰기 흐름 전체(recordFolderTrust)
 const trustedSrc = fmt({ numStartups: 2, projects: { '<BASE>/src': { hasTrustDialogAccepted: true } } }, 2, { trailing: true });

@@ -4375,6 +4375,111 @@
    ]
   },
   {
+   "name": "folders-dotdot-double-slash-trailing-keys",
+   "config": "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \"/elsewhere/other\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \"<BASE>/sessions/a-1/../../other/proj\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \"<BASE>/sessions//a-1\": {},\n    \"<BASE>/sessions/a-1/\": {},\n    \"<BASE>/sessions/./a-1\": {},\n    \"<BASE>/src\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "untrust-folders",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "untrust-folders",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \"/elsewhere/other\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \"<BASE>/sessions//a-1\": {},\n    \"<BASE>/sessions/./a-1\": {},\n    \"<BASE>/src\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "folders-proto-key-kept",
+   "config": "{\n  \"projects\": {\n    \"__proto__\": {},\n    \"<BASE>/sessions/a-1\": {}\n  }\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/a-1",
+     "sessions/a-2",
+     "sessions/a-3"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "untrust-folders",
+     "folder": "sessions/a-1"
+    }
+   ],
+   "expected": [
+    {
+     "op": "untrust-folders",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"projects\": {\n    \"__proto__\": {}\n  }\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "folders-dotted-capital-i-and-sigma-keys",
+   "config": "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \"/elsewhere/other\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \"<BASE>/sessions/İ-1\": {},\n    \"<BASE>/sessions/i̇-1\": {},\n    \"<BASE>/sessions/ΟΔΟΣ\": {},\n    \"<BASE>/sessions/οδος\": {},\n    \"<BASE>/src\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+   "layout": {
+    "dirs": [
+     "sessions/i̇-1",
+     "sessions/οδος"
+    ],
+    "git": [
+     "src"
+    ]
+   },
+   "steps": [
+    {
+     "op": "untrust-folders",
+     "folder": "sessions/i̇-1"
+    },
+    {
+     "op": "untrust-folders",
+     "folder": "sessions/οδος"
+    }
+   ],
+   "expected": [
+    {
+     "op": "untrust-folders",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \"/elsewhere/other\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \"<BASE>/sessions/ΟΔΟΣ\": {},\n    \"<BASE>/sessions/οδος\": {},\n    \"<BASE>/src\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    },
+    {
+     "op": "untrust-folders",
+     "ok": true,
+     "changed": true,
+     "file": "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \"/elsewhere/other\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \"<BASE>/src\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
+     "files": [
+      ".claude.json"
+     ]
+    }
+   ]
+  },
+  {
    "name": "folders-trust-then-untrust-folders",
    "config": "{\n  \"numStartups\": 3,\n  \"theme\": \"dark\",\n  \"projects\": {\n    \"/elsewhere/other\": {\n      \"hasTrustDialogAccepted\": true,\n      \"allowedTools\": []\n    },\n    \"<BASE>/src\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}\n",
    "layout": {
