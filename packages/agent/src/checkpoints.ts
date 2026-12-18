@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { decodeNative, encodeLoneSurrogates, execBytes, native } from '@jangseung/sandbox';
@@ -232,6 +233,14 @@ export interface CheckpointStoreOptions {
    */
   gitDir?: string;
   /**
+   * 내 폴더 방식: 만들 때 작업 폴더의 실제 경로(링크를 푼 경로)를 기억하고, 지우거나 되돌리거나 커밋하는 효과(discard·restore·
+   * restoreRememberedHead·commit·commitPaths)를 부르기 전에 지금 그 자리의 실제 경로가 같은 폴더인지 본다(#1885, Rust 엔진의 `local_folder_unchanged`와 같은 판정).
+   * 링크로 바뀌어 다른 폴더를 가리키거나, 파일로 바뀌었거나, 없어졌거나, 읽지 못하면 git을 부르지 않고 던진다(**막는 쪽**: 모르면 거절).
+   * 만들 때 실제 경로를 읽지 못했으면 늘 던진다. 작업 복사본 방식은 주지 않는다.
+   * `{ real }`를 주면 생성자가 재지 않고 그 값을 만들 때의 실제 경로로 쓴다(이어서 작업할 때, 값이 `null`이면 늘 거절)
+   */
+  pinWorkTree?: boolean | { real: string | null };
+  /**
    * 커밋에서 뺀 생성 파일(폴더 열기가 만든 studio.yaml 등, ADR-067) 후보 목록을 돌려준다. 체크포인트를 남길 때마다
    * 이 중 실제로 이 저장소가 무시하는(git status --ignored) 파일의 지금 내용을 사이드카로 함께 보관해, discard()·
    * restore()가 git 기록에 없는 이 파일도 그 시점 내용으로 되돌릴 수 있게 한다(도그푸딩 마찰 127, ADR-141).
@@ -239,6 +248,9 @@ export interface CheckpointStoreOptions {
    */
   excludedFiles?: ExcludedFilesProvider;
 }
+
+/** 내 폴더 자리가 바뀌었을 때의 글(Rust `LOCAL_FOLDER_MOVED`와 같다) */
+const LOCAL_FOLDER_MOVED = '내 폴더가 세션을 만들 때의 자리에 없습니다(링크·파일로 바뀌었거나 없습니다). 그 자리를 건드리지 않았습니다';
 
 export class CheckpointError extends Error {
   constructor(message: string) {
@@ -364,8 +376,20 @@ export class CheckpointStore {
   #start: string | undefined;
   #subdirCache: string | undefined;
 
-  constructor(root: string, { gitBin = 'git', author = DEFAULT_AUTHOR, gitDir, excludedFiles }: CheckpointStoreOptions = {}) {
+  /** `pinWorkTree`일 때 만들 때의 작업 폴더 실제 경로. 읽지 못했으면 `null`(늘 거절). 주지 않았으면 `undefined` */
+  readonly #pinnedRealRoot: string | null | undefined;
+
+  constructor(root: string, { gitBin = 'git', author = DEFAULT_AUTHOR, gitDir, excludedFiles, pinWorkTree = false }: CheckpointStoreOptions = {}) {
     this.root = path.resolve(root);
+    if (typeof pinWorkTree === 'object') {
+      this.#pinnedRealRoot = pinWorkTree.real;
+    } else if (pinWorkTree) {
+      try {
+        this.#pinnedRealRoot = realpathSync(this.root);
+      } catch {
+        this.#pinnedRealRoot = null;
+      }
+    }
     this.#gitBin = gitBin;
     this.#author = author;
     this.#separateGitDir = gitDir === undefined ? undefined : path.resolve(gitDir);
@@ -682,6 +706,7 @@ export class CheckpointStore {
       onCommitted?: (sha: string) => void;
     } = {},
   ): Promise<Checkpoint | undefined> {
+    await this.#assertWorkTreeUnchanged();
     await this.#assertNoHiddenIndexChanges();
     // 기대 지문은 옛 `stagedMismatchOf`와 같이 단사로 바꿔 보낸다
     const staged = expectStaged ? [...expectStaged].map(([file, print]) => [encodeLoneSurrogates(file), encodeLoneSurrogates(print)] as [string, string]) : null;
@@ -762,6 +787,7 @@ export class CheckpointStore {
       expectedHead,
     }: { findSecrets?: SecretFinder; trailers?: readonly string[]; expectedHead?: string } = {},
   ): Promise<Checkpoint | undefined> {
+    await this.#assertWorkTreeUnchanged();
     await this.#assertNoHiddenIndexChanges();
     const hooks: Record<string, (request: Record<string, unknown>) => Promise<unknown>> = {};
     if (findSecrets) hooks.findSecrets = async (request) => ({ secrets: findSecrets(String(request.text ?? '')) });
@@ -792,6 +818,7 @@ export class CheckpointStore {
    */
   /** `redact`를 주면 돌려주는 패치(되돌림 이벤트에 실린다)를 자르기 전에 가린다(#1879, `patch`와 같다) */
   async discard(redact?: (text: string) => string): Promise<{ files: string[]; patch: string; backup?: DiscardBackup }> {
+    await this.#assertWorkTreeUnchanged();
     const result = await this.#remote<{ files: string[]; patch: string; backup: DiscardBackup | null }>(
       'discard',
       redact ? { redact: true } : {},
@@ -850,6 +877,7 @@ export class CheckpointStore {
    * 돌려주는 파일 목록으로 어떤 서비스를 재시작할지 정한다.
    */
   async restore(sha: string): Promise<{ checkpoint: Checkpoint; files: string[]; backup?: DiscardBackup }> {
+    await this.#assertWorkTreeUnchanged();
     const result = await this.#remote<{ checkpoint: Checkpoint; files: string[]; backup: DiscardBackup | null }>('restore', { sha }, { ...this.#excludedFilesHooks(), ...this.#backupIdentityHooks() });
     return { checkpoint: result.checkpoint, files: result.files, backup: result.backup ?? undefined };
   }
@@ -1068,6 +1096,7 @@ export class CheckpointStore {
   async restoreRememberedHead(remembered: RememberedGit): Promise<{ files: string[]; patch: string; backup?: DiscardBackup }> {
     // 순서(Rust, crates/jangseung-io/src/checkpoint_remote.rs): 체크포인트 확인 → before → add -A → 바뀐 파일·패치 → backup → checkout → reset → clean → after.
     // 백업(backup 콜백)이 실패하면 Rust가 checkout·reset·clean을 부르지 않는다
+    await this.#assertWorkTreeUnchanged();
     let excluded: ExcludedChange[] = [];
     let backup: DiscardBackup | undefined;
     let reverted: string[] = [];
@@ -1448,6 +1477,25 @@ export class CheckpointStore {
    */
   async #assertNoNestedRepos(): Promise<void> {
     await this.#remote('assertNoNestedRepos');
+  }
+
+  /**
+   * 내 폴더 방식에서 작업 폴더 자리가 만들 때의 그 폴더인지 본다. **막는 쪽**이다: 지금 실제 경로를 읽지 못하거나, 만들 때와 다르거나,
+   * 폴더가 아니거나, 만들 때 경로를 읽지 못했으면 던진다. 바뀐 채 git을 부르면 git이 링크 너머 다른 폴더를 작업 트리로 읽어 되돌리고 지운다.
+   * 확인과 git 호출 사이에 자리를 바꾸는 경쟁은 막지 못한다. 작업 복사본 방식(`pinWorkTree` 없음)은 늘 통과한다
+   */
+  async #assertWorkTreeUnchanged(): Promise<void> {
+    if (this.#pinnedRealRoot === undefined) return;
+    const moved = new CheckpointError(LOCAL_FOLDER_MOVED);
+    if (this.#pinnedRealRoot === null) throw moved;
+    let now: string;
+    try {
+      now = await realpath(this.root);
+      if (!(await stat(now)).isDirectory()) throw moved;
+    } catch {
+      throw moved;
+    }
+    if (now !== this.#pinnedRealRoot) throw moved;
   }
 
   async #git(args: string[], options?: { timeout?: number; env?: Record<string, string> }): Promise<string> {
