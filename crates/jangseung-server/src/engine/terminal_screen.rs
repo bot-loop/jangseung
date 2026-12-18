@@ -86,6 +86,230 @@ const HIGH_COMBINING: &[(u32, u32)] = &[
 ];
 
 
+// ───────────────────────── 글자 너비(xterm.js addon-unicode11 0.9.0 UnicodeV11) ─────────────────────────
+// 표는 `UnicodeV11.ts`에서 기계로 옮겼다(손으로 적지 않았다). 벡터(`gen-terminal-draft-vectors.ts`)가 모든 코드 포인트의 너비를 견준다
+
+const V11_BMP_COMBINING: &[(u32, u32)] = &[
+    (0x0300, 0x036F), (0x0483, 0x0489), (0x0591, 0x05BD),
+    (0x05BF, 0x05BF), (0x05C1, 0x05C2), (0x05C4, 0x05C5),
+    (0x05C7, 0x05C7), (0x0600, 0x0605), (0x0610, 0x061A),
+    (0x061C, 0x061C), (0x064B, 0x065F), (0x0670, 0x0670),
+    (0x06D6, 0x06DD), (0x06DF, 0x06E4), (0x06E7, 0x06E8),
+    (0x06EA, 0x06ED), (0x070F, 0x070F), (0x0711, 0x0711),
+    (0x0730, 0x074A), (0x07A6, 0x07B0), (0x07EB, 0x07F3),
+    (0x07FD, 0x07FD), (0x0816, 0x0819), (0x081B, 0x0823),
+    (0x0825, 0x0827), (0x0829, 0x082D), (0x0859, 0x085B),
+    (0x08D3, 0x0902), (0x093A, 0x093A), (0x093C, 0x093C),
+    (0x0941, 0x0948), (0x094D, 0x094D), (0x0951, 0x0957),
+    (0x0962, 0x0963), (0x0981, 0x0981), (0x09BC, 0x09BC),
+    (0x09C1, 0x09C4), (0x09CD, 0x09CD), (0x09E2, 0x09E3),
+    (0x09FE, 0x09FE), (0x0A01, 0x0A02), (0x0A3C, 0x0A3C),
+    (0x0A41, 0x0A42), (0x0A47, 0x0A48), (0x0A4B, 0x0A4D),
+    (0x0A51, 0x0A51), (0x0A70, 0x0A71), (0x0A75, 0x0A75),
+    (0x0A81, 0x0A82), (0x0ABC, 0x0ABC), (0x0AC1, 0x0AC5),
+    (0x0AC7, 0x0AC8), (0x0ACD, 0x0ACD), (0x0AE2, 0x0AE3),
+    (0x0AFA, 0x0AFF), (0x0B01, 0x0B01), (0x0B3C, 0x0B3C),
+    (0x0B3F, 0x0B3F), (0x0B41, 0x0B44), (0x0B4D, 0x0B4D),
+    (0x0B56, 0x0B56), (0x0B62, 0x0B63), (0x0B82, 0x0B82),
+    (0x0BC0, 0x0BC0), (0x0BCD, 0x0BCD), (0x0C00, 0x0C00),
+    (0x0C04, 0x0C04), (0x0C3E, 0x0C40), (0x0C46, 0x0C48),
+    (0x0C4A, 0x0C4D), (0x0C55, 0x0C56), (0x0C62, 0x0C63),
+    (0x0C81, 0x0C81), (0x0CBC, 0x0CBC), (0x0CBF, 0x0CBF),
+    (0x0CC6, 0x0CC6), (0x0CCC, 0x0CCD), (0x0CE2, 0x0CE3),
+    (0x0D00, 0x0D01), (0x0D3B, 0x0D3C), (0x0D41, 0x0D44),
+    (0x0D4D, 0x0D4D), (0x0D62, 0x0D63), (0x0DCA, 0x0DCA),
+    (0x0DD2, 0x0DD4), (0x0DD6, 0x0DD6), (0x0E31, 0x0E31),
+    (0x0E34, 0x0E3A), (0x0E47, 0x0E4E), (0x0EB1, 0x0EB1),
+    (0x0EB4, 0x0EBC), (0x0EC8, 0x0ECD), (0x0F18, 0x0F19),
+    (0x0F35, 0x0F35), (0x0F37, 0x0F37), (0x0F39, 0x0F39),
+    (0x0F71, 0x0F7E), (0x0F80, 0x0F84), (0x0F86, 0x0F87),
+    (0x0F8D, 0x0F97), (0x0F99, 0x0FBC), (0x0FC6, 0x0FC6),
+    (0x102D, 0x1030), (0x1032, 0x1037), (0x1039, 0x103A),
+    (0x103D, 0x103E), (0x1058, 0x1059), (0x105E, 0x1060),
+    (0x1071, 0x1074), (0x1082, 0x1082), (0x1085, 0x1086),
+    (0x108D, 0x108D), (0x109D, 0x109D), (0x1160, 0x11FF),
+    (0x135D, 0x135F), (0x1712, 0x1714), (0x1732, 0x1734),
+    (0x1752, 0x1753), (0x1772, 0x1773), (0x17B4, 0x17B5),
+    (0x17B7, 0x17BD), (0x17C6, 0x17C6), (0x17C9, 0x17D3),
+    (0x17DD, 0x17DD), (0x180B, 0x180E), (0x1885, 0x1886),
+    (0x18A9, 0x18A9), (0x1920, 0x1922), (0x1927, 0x1928),
+    (0x1932, 0x1932), (0x1939, 0x193B), (0x1A17, 0x1A18),
+    (0x1A1B, 0x1A1B), (0x1A56, 0x1A56), (0x1A58, 0x1A5E),
+    (0x1A60, 0x1A60), (0x1A62, 0x1A62), (0x1A65, 0x1A6C),
+    (0x1A73, 0x1A7C), (0x1A7F, 0x1A7F), (0x1AB0, 0x1ABE),
+    (0x1B00, 0x1B03), (0x1B34, 0x1B34), (0x1B36, 0x1B3A),
+    (0x1B3C, 0x1B3C), (0x1B42, 0x1B42), (0x1B6B, 0x1B73),
+    (0x1B80, 0x1B81), (0x1BA2, 0x1BA5), (0x1BA8, 0x1BA9),
+    (0x1BAB, 0x1BAD), (0x1BE6, 0x1BE6), (0x1BE8, 0x1BE9),
+    (0x1BED, 0x1BED), (0x1BEF, 0x1BF1), (0x1C2C, 0x1C33),
+    (0x1C36, 0x1C37), (0x1CD0, 0x1CD2), (0x1CD4, 0x1CE0),
+    (0x1CE2, 0x1CE8), (0x1CED, 0x1CED), (0x1CF4, 0x1CF4),
+    (0x1CF8, 0x1CF9), (0x1DC0, 0x1DF9), (0x1DFB, 0x1DFF),
+    (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064),
+    (0x2066, 0x206F), (0x20D0, 0x20F0), (0x2CEF, 0x2CF1),
+    (0x2D7F, 0x2D7F), (0x2DE0, 0x2DFF), (0x302A, 0x302D),
+    (0x3099, 0x309A), (0xA66F, 0xA672), (0xA674, 0xA67D),
+    (0xA69E, 0xA69F), (0xA6F0, 0xA6F1), (0xA802, 0xA802),
+    (0xA806, 0xA806), (0xA80B, 0xA80B), (0xA825, 0xA826),
+    (0xA8C4, 0xA8C5), (0xA8E0, 0xA8F1), (0xA8FF, 0xA8FF),
+    (0xA926, 0xA92D), (0xA947, 0xA951), (0xA980, 0xA982),
+    (0xA9B3, 0xA9B3), (0xA9B6, 0xA9B9), (0xA9BC, 0xA9BD),
+    (0xA9E5, 0xA9E5), (0xAA29, 0xAA2E), (0xAA31, 0xAA32),
+    (0xAA35, 0xAA36), (0xAA43, 0xAA43), (0xAA4C, 0xAA4C),
+    (0xAA7C, 0xAA7C), (0xAAB0, 0xAAB0), (0xAAB2, 0xAAB4),
+    (0xAAB7, 0xAAB8), (0xAABE, 0xAABF), (0xAAC1, 0xAAC1),
+    (0xAAEC, 0xAAED), (0xAAF6, 0xAAF6), (0xABE5, 0xABE5),
+    (0xABE8, 0xABE8), (0xABED, 0xABED), (0xFB1E, 0xFB1E),
+    (0xFE00, 0xFE0F), (0xFE20, 0xFE2F), (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+];
+
+const V11_HIGH_COMBINING: &[(u32, u32)] = &[
+    (0x101FD, 0x101FD), (0x102E0, 0x102E0), (0x10376, 0x1037A),
+    (0x10A01, 0x10A03), (0x10A05, 0x10A06), (0x10A0C, 0x10A0F),
+    (0x10A38, 0x10A3A), (0x10A3F, 0x10A3F), (0x10AE5, 0x10AE6),
+    (0x10D24, 0x10D27), (0x10F46, 0x10F50), (0x11001, 0x11001),
+    (0x11038, 0x11046), (0x1107F, 0x11081), (0x110B3, 0x110B6),
+    (0x110B9, 0x110BA), (0x110BD, 0x110BD), (0x110CD, 0x110CD),
+    (0x11100, 0x11102), (0x11127, 0x1112B), (0x1112D, 0x11134),
+    (0x11173, 0x11173), (0x11180, 0x11181), (0x111B6, 0x111BE),
+    (0x111C9, 0x111CC), (0x1122F, 0x11231), (0x11234, 0x11234),
+    (0x11236, 0x11237), (0x1123E, 0x1123E), (0x112DF, 0x112DF),
+    (0x112E3, 0x112EA), (0x11300, 0x11301), (0x1133B, 0x1133C),
+    (0x11340, 0x11340), (0x11366, 0x1136C), (0x11370, 0x11374),
+    (0x11438, 0x1143F), (0x11442, 0x11444), (0x11446, 0x11446),
+    (0x1145E, 0x1145E), (0x114B3, 0x114B8), (0x114BA, 0x114BA),
+    (0x114BF, 0x114C0), (0x114C2, 0x114C3), (0x115B2, 0x115B5),
+    (0x115BC, 0x115BD), (0x115BF, 0x115C0), (0x115DC, 0x115DD),
+    (0x11633, 0x1163A), (0x1163D, 0x1163D), (0x1163F, 0x11640),
+    (0x116AB, 0x116AB), (0x116AD, 0x116AD), (0x116B0, 0x116B5),
+    (0x116B7, 0x116B7), (0x1171D, 0x1171F), (0x11722, 0x11725),
+    (0x11727, 0x1172B), (0x1182F, 0x11837), (0x11839, 0x1183A),
+    (0x119D4, 0x119D7), (0x119DA, 0x119DB), (0x119E0, 0x119E0),
+    (0x11A01, 0x11A0A), (0x11A33, 0x11A38), (0x11A3B, 0x11A3E),
+    (0x11A47, 0x11A47), (0x11A51, 0x11A56), (0x11A59, 0x11A5B),
+    (0x11A8A, 0x11A96), (0x11A98, 0x11A99), (0x11C30, 0x11C36),
+    (0x11C38, 0x11C3D), (0x11C3F, 0x11C3F), (0x11C92, 0x11CA7),
+    (0x11CAA, 0x11CB0), (0x11CB2, 0x11CB3), (0x11CB5, 0x11CB6),
+    (0x11D31, 0x11D36), (0x11D3A, 0x11D3A), (0x11D3C, 0x11D3D),
+    (0x11D3F, 0x11D45), (0x11D47, 0x11D47), (0x11D90, 0x11D91),
+    (0x11D95, 0x11D95), (0x11D97, 0x11D97), (0x11EF3, 0x11EF4),
+    (0x13430, 0x13438), (0x16AF0, 0x16AF4), (0x16B30, 0x16B36),
+    (0x16F4F, 0x16F4F), (0x16F8F, 0x16F92), (0x1BC9D, 0x1BC9E),
+    (0x1BCA0, 0x1BCA3), (0x1D167, 0x1D169), (0x1D173, 0x1D182),
+    (0x1D185, 0x1D18B), (0x1D1AA, 0x1D1AD), (0x1D242, 0x1D244),
+    (0x1DA00, 0x1DA36), (0x1DA3B, 0x1DA6C), (0x1DA75, 0x1DA75),
+    (0x1DA84, 0x1DA84), (0x1DA9B, 0x1DA9F), (0x1DAA1, 0x1DAAF),
+    (0x1E000, 0x1E006), (0x1E008, 0x1E018), (0x1E01B, 0x1E021),
+    (0x1E023, 0x1E024), (0x1E026, 0x1E02A), (0x1E130, 0x1E136),
+    (0x1E2EC, 0x1E2EF), (0x1E8D0, 0x1E8D6), (0x1E944, 0x1E94A),
+    (0xE0001, 0xE0001), (0xE0020, 0xE007F), (0xE0100, 0xE01EF),
+];
+
+const V11_BMP_WIDE: &[(u32, u32)] = &[
+    (0x1100, 0x115F), (0x231A, 0x231B), (0x2329, 0x232A),
+    (0x23E9, 0x23EC), (0x23F0, 0x23F0), (0x23F3, 0x23F3),
+    (0x25FD, 0x25FE), (0x2614, 0x2615), (0x2648, 0x2653),
+    (0x267F, 0x267F), (0x2693, 0x2693), (0x26A1, 0x26A1),
+    (0x26AA, 0x26AB), (0x26BD, 0x26BE), (0x26C4, 0x26C5),
+    (0x26CE, 0x26CE), (0x26D4, 0x26D4), (0x26EA, 0x26EA),
+    (0x26F2, 0x26F3), (0x26F5, 0x26F5), (0x26FA, 0x26FA),
+    (0x26FD, 0x26FD), (0x2705, 0x2705), (0x270A, 0x270B),
+    (0x2728, 0x2728), (0x274C, 0x274C), (0x274E, 0x274E),
+    (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797),
+    (0x27B0, 0x27B0), (0x27BF, 0x27BF), (0x2B1B, 0x2B1C),
+    (0x2B50, 0x2B50), (0x2B55, 0x2B55), (0x2E80, 0x2E99),
+    (0x2E9B, 0x2EF3), (0x2F00, 0x2FD5), (0x2FF0, 0x2FFB),
+    (0x3000, 0x3029), (0x302E, 0x303E), (0x3041, 0x3096),
+    (0x309B, 0x30FF), (0x3105, 0x312F), (0x3131, 0x318E),
+    (0x3190, 0x31BA), (0x31C0, 0x31E3), (0x31F0, 0x321E),
+    (0x3220, 0x3247), (0x3250, 0x4DBF), (0x4E00, 0xA48C),
+    (0xA490, 0xA4C6), (0xA960, 0xA97C), (0xAC00, 0xD7A3),
+    (0xF900, 0xFAFF), (0xFE10, 0xFE19), (0xFE30, 0xFE52),
+    (0xFE54, 0xFE66), (0xFE68, 0xFE6B), (0xFF01, 0xFF60),
+    (0xFFE0, 0xFFE6),
+];
+
+const V11_HIGH_WIDE: &[(u32, u32)] = &[
+    (0x16FE0, 0x16FE3), (0x17000, 0x187F7), (0x18800, 0x18AF2),
+    (0x1B000, 0x1B11E), (0x1B150, 0x1B152), (0x1B164, 0x1B167),
+    (0x1B170, 0x1B2FB), (0x1F004, 0x1F004), (0x1F0CF, 0x1F0CF),
+    (0x1F18E, 0x1F18E), (0x1F191, 0x1F19A), (0x1F200, 0x1F202),
+    (0x1F210, 0x1F23B), (0x1F240, 0x1F248), (0x1F250, 0x1F251),
+    (0x1F260, 0x1F265), (0x1F300, 0x1F320), (0x1F32D, 0x1F335),
+    (0x1F337, 0x1F37C), (0x1F37E, 0x1F393), (0x1F3A0, 0x1F3CA),
+    (0x1F3CF, 0x1F3D3), (0x1F3E0, 0x1F3F0), (0x1F3F4, 0x1F3F4),
+    (0x1F3F8, 0x1F43E), (0x1F440, 0x1F440), (0x1F442, 0x1F4FC),
+    (0x1F4FF, 0x1F53D), (0x1F54B, 0x1F54E), (0x1F550, 0x1F567),
+    (0x1F57A, 0x1F57A), (0x1F595, 0x1F596), (0x1F5A4, 0x1F5A4),
+    (0x1F5FB, 0x1F64F), (0x1F680, 0x1F6C5), (0x1F6CC, 0x1F6CC),
+    (0x1F6D0, 0x1F6D2), (0x1F6D5, 0x1F6D5), (0x1F6EB, 0x1F6EC),
+    (0x1F6F4, 0x1F6FA), (0x1F7E0, 0x1F7EB), (0x1F90D, 0x1F971),
+    (0x1F973, 0x1F976), (0x1F97A, 0x1F9A2), (0x1F9A5, 0x1F9AA),
+    (0x1F9AE, 0x1F9CA), (0x1F9CD, 0x1F9FF), (0x1FA70, 0x1FA73),
+    (0x1FA78, 0x1FA7A), (0x1FA80, 0x1FA82), (0x1FA90, 0x1FA95),
+    (0x20000, 0x2FFFD), (0x30000, 0x3FFFD),
+];
+
+
+/// 글자 너비를 정하는 유니코드 방식. 기본(`V6`)은 xterm 헤드리스의 기본이고, 쓰다 만 글의 입력창 화면(`DraftScreen`)은 `V11`을 켠다
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Unicode {
+    #[default]
+    V6,
+    V11,
+}
+
+fn bmp_table_v11() -> &'static [u8; 65536] {
+    static TABLE: OnceLock<Box<[u8; 65536]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = Box::new([1u8; 65536]);
+        let fill = |table: &mut [u8; 65536], value: u8, from: usize, to: usize| {
+            for cell in &mut table[from..to] {
+                *cell = value;
+            }
+        };
+        table[0] = 0;
+        fill(&mut table, 0, 1, 32);
+        fill(&mut table, 0, 0x7f, 0xa0);
+        for (low, high) in V11_BMP_COMBINING {
+            fill(&mut table, 0, *low as usize, *high as usize + 1);
+        }
+        for (low, high) in V11_BMP_WIDE {
+            fill(&mut table, 2, *low as usize, *high as usize + 1);
+        }
+        table
+    })
+}
+
+/// `UnicodeV11.wcwidth`
+fn wcwidth_v11(code: u32) -> u8 {
+    if code < 32 {
+        return 0;
+    }
+    if code < 127 {
+        return 1;
+    }
+    if code < 65536 {
+        return bmp_table_v11()[code as usize];
+    }
+    if bisearch(code, V11_HIGH_COMBINING) {
+        return 0;
+    }
+    if bisearch(code, V11_HIGH_WIDE) {
+        return 2;
+    }
+    1
+}
+
+/// 한 코드 포인트의 너비(0·1·2). 시험이 xterm과 모든 코드 포인트를 견준다
+pub fn unicode_width(code: u32, unicode: Unicode) -> u8 {
+    match unicode {
+        Unicode::V6 => wcwidth(code),
+        Unicode::V11 => wcwidth_v11(code),
+    }
+}
+
 fn bmp_table() -> &'static [u8; 65536] {
     static TABLE: OnceLock<Box<[u8; 65536]>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -154,8 +378,8 @@ fn wcwidth(code: u32) -> u8 {
 }
 
 /// `UnicodeV6.charProperties`(`(너비 << 1) | 붙임`). `preceding`은 앞 글자의 값(0이면 없음)
-fn char_properties(code: u32, preceding: u32) -> u32 {
-    let mut width = u32::from(wcwidth(code));
+fn char_properties(code: u32, preceding: u32, unicode: Unicode) -> u32 {
+    let mut width = u32::from(unicode_width(code, unicode));
     let mut should_join = width == 0 && preceding != 0;
     if should_join {
         let old_width = (preceding >> 1) & 3;
@@ -180,11 +404,13 @@ struct Cell {
     cp: u32,
     combined: Option<String>,
     width: u8,
+    /// 흐린 글(SGR 2)로 찍힌 칸. 쓰다 만 글의 입력창 읽기(`Screen::draft_lines`)만 본다. 지우기로 비운 칸은 늘 아니다(xterm의 지우기 속성은 흐림을 뺀다)
+    dim: bool,
 }
 
 impl Cell {
     fn null() -> Self {
-        Cell { cp: 0, combined: None, width: 1 }
+        Cell { cp: 0, combined: None, width: 1, dim: false }
     }
 
     fn has_content(&self) -> bool {
@@ -218,7 +444,14 @@ impl Line {
     /// 칸 `index`를 코드 포인트·너비로 쓴다(범위 밖은 JS의 타입 배열처럼 무시한다)
     fn set_from_codepoint(&mut self, index: usize, cp: u32, width: u8) {
         if let Some(cell) = self.cells.get_mut(index) {
-            *cell = Cell { cp, combined: None, width };
+            *cell = Cell { cp, combined: None, width, dim: false };
+        }
+    }
+
+    /// 출력으로 칸을 쓴다(현재 글꼴 속성의 흐림을 싣는다)
+    fn set_printed(&mut self, index: usize, cp: u32, width: u8, dim: bool) {
+        if let Some(cell) = self.cells.get_mut(index) {
+            *cell = Cell { cp, combined: None, width, dim };
         }
     }
 
@@ -397,6 +630,8 @@ struct Buf {
     /// 절대 줄(`ybase + y`)
     saved_y: usize,
     saved_charset: Charset,
+    /// DECSC가 저장한 흐림 속성(xterm의 `savedCurAttrData`)
+    saved_dim: bool,
     cols: usize,
     rows: usize,
     scrollback: usize,
@@ -426,6 +661,7 @@ impl Buf {
             saved_x: 0,
             saved_y: 0,
             saved_charset: Charset::Default,
+            saved_dim: false,
             cols,
             rows,
             scrollback,
@@ -1070,12 +1306,18 @@ struct Term {
     preceding_join: u32,
     /// 지금 모으는 출력 덩어리(xterm의 `print(data, start, end)` 한 번)
     run: Vec<u32>,
+    /// 글자 너비 방식
+    unicode: Unicode,
+    /// 지금 글꼴 속성이 흐림(SGR 2)인가
+    cur_dim: bool,
+    /// 괄호 붙여 넣기 모드(DECSET 2004). CLI가 붙여 넣기를 받는 상태인지 본다
+    bracketed_paste: bool,
 }
 
 const GLEVEL_OF: [(u8, usize); 6] = [(b'(', 0), (b')', 1), (b'*', 2), (b'+', 3), (b'-', 1), (b'.', 2)];
 
 impl Term {
-    fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
+    fn new(cols: usize, rows: usize, scrollback: usize, unicode: Unicode) -> Self {
         let mut normal = Buf::new(cols, rows, true, scrollback);
         normal.fill_viewport_rows();
         let alt = Buf::new(cols, rows, false, scrollback);
@@ -1096,6 +1338,9 @@ impl Term {
             glevel: 0,
             preceding_join: 0,
             run: Vec::new(),
+            unicode,
+            cur_dim: false,
+            bracketed_paste: false,
         }
     }
 
@@ -1138,8 +1383,8 @@ impl Term {
     }
 
     fn full_reset(&mut self) {
-        let (cols, rows, scrollback) = (self.cols, self.rows, self.scrollback);
-        *self = Term::new(cols, rows, scrollback);
+        let (cols, rows, scrollback, unicode) = (self.cols, self.rows, self.scrollback, self.unicode);
+        *self = Term::new(cols, rows, scrollback, unicode);
     }
 
     // ── 스크롤 ──
@@ -1161,7 +1406,8 @@ impl Term {
                 }
                 buf.lines.push(new_line);
             } else {
-                buf.lines.insert(bottom_row + 1, new_line);
+                // xterm의 `splice`는 끝을 넘은 자리에도 던지지 않는다(구멍이 생긴다). 이 쪽은 구멍을 두지 않고 끝에 붙인다
+                buf.lines.insert((bottom_row + 1).min(buf.lines.len()), new_line);
                 if buf.lines.len() > buf.max_len {
                     buf.lines.remove(0);
                     shifted = true;
@@ -1195,7 +1441,7 @@ impl Term {
 
     /// xterm `InputHandler.print`
     fn print_run(&mut self, data: &[u32]) {
-        let cols = self.cols;
+        let (cols, dim) = (self.cols, self.cur_dim);
         let wraparound = self.wraparound;
         let insert_mode = self.insert_mode;
         {
@@ -1218,7 +1464,7 @@ impl Term {
                     code = mapped;
                 }
             }
-            let current = char_properties(code, preceding);
+            let current = char_properties(code, preceding, self.unicode);
             let mut width = prop_width(current);
             let should_join = current & 1 != 0;
             let old_width = if should_join { prop_width(preceding) } else { 0 };
@@ -1301,7 +1547,7 @@ impl Term {
             }
             let mut at = x;
             if let Some(line) = self.b().lines.get_mut(row_at) {
-                line.set_from_codepoint(at, code, width as u8);
+                line.set_printed(at, code, width as u8, dim);
                 at += 1;
                 if width > 0 {
                     width -= 1;
@@ -1650,20 +1896,22 @@ impl Term {
     }
 
     fn save_cursor(&mut self) {
-        let charset = self.charset;
+        let (charset, dim) = (self.charset, self.cur_dim);
         let buf = self.b();
         buf.saved_x = buf.x;
         buf.saved_y = buf.ybase + buf.y;
         buf.saved_charset = charset;
+        buf.saved_dim = dim;
     }
 
     fn restore_cursor(&mut self) {
         let buf = self.b();
         buf.x = buf.saved_x;
         buf.y = buf.saved_y.saturating_sub(buf.ybase);
-        let saved = buf.saved_charset;
+        let (saved, saved_dim) = (buf.saved_charset, buf.saved_dim);
         // xterm.js는 저장한 값이 없으면 문자 집합을 "없음"으로 되돌린다
         self.charset = saved;
+        self.cur_dim = saved_dim;
         self.restrict_cursor(None);
     }
 
@@ -1711,12 +1959,16 @@ impl Term {
         self.charset = Charset::Default;
         self.charsets = [Charset::Default; 4];
         self.glevel = 0;
+        // xterm의 `coreService.reset()`이 괄호 붙여 넣기 모드도 되돌리고, 글꼴 속성도 기본으로 돌린다
+        self.bracketed_paste = false;
+        self.cur_dim = false;
         let buf = self.b();
         buf.scroll_top = 0;
         buf.scroll_bottom = rows - 1;
         buf.saved_x = 0;
         buf.saved_y = buf.ybase;
         buf.saved_charset = Charset::Default;
+        buf.saved_dim = false;
     }
 
     fn set_glevel(&mut self, level: usize) {
@@ -1744,6 +1996,7 @@ impl Term {
             }
             7 => self.wraparound = on,
             45 => self.reverse_wraparound = on,
+            2004 => self.bracketed_paste = on,
             1048 => {
                 if on {
                     self.save_cursor();
@@ -1853,6 +2106,48 @@ fn dec_special(code: u32) -> Option<u32> {
         '~' => 0x00b7,
         _ => return None,
     })
+}
+
+/// xterm `_extractColor`가 색 매개변수에서 먹는 (다음) 매개변수의 수. 색 값은 이 해석기가 쓰지 않아 건너뛰는 수만 같게 센다.
+/// `parts`는 매개변수마다 [값, 콜론으로 이은 하위 값…]이다
+fn extract_color_advance(parts: &[Vec<i64>], pos: usize) -> usize {
+    // [대상, 색 공간, 무시, 값, 값, 값]
+    let mut accu: [i64; 6] = [0, 0, -1, 0, 0, 0];
+    let mut c_space = 0usize;
+    let mut advance = 0usize;
+    loop {
+        accu[advance + c_space] = parts[pos + advance][0];
+        if parts[pos + advance].len() > 1 {
+            let subs = &parts[pos + advance][1..];
+            let mut i = 0usize;
+            loop {
+                if accu[1] == 5 {
+                    c_space = 1;
+                }
+                let index = advance + i + 1 + c_space;
+                if index < accu.len() {
+                    accu[index] = subs[i];
+                }
+                i += 1;
+                if !(i < subs.len() && i + advance + 1 + c_space < accu.len()) {
+                    break;
+                }
+            }
+            break;
+        }
+        // 세미콜론 모양에서 색 방식이 정해지면 일찍 끝낸다
+        if (accu[1] == 5 && advance + c_space >= 2) || (accu[1] == 2 && advance + c_space >= 5) {
+            break;
+        }
+        if accu[1] != 0 {
+            c_space = 1;
+        }
+        advance += 1;
+        if !(advance + pos < parts.len() && advance + c_space < accu.len()) {
+            break;
+        }
+    }
+    advance
 }
 
 // ───────────────────────── vte 연결 ─────────────────────────
@@ -1997,6 +2292,7 @@ impl vte::Perform for Term {
                         self.set_private_mode(*value, false);
                     }
                 }
+                ([], 'm') => self.sgr(params),
                 ([b'!'], 'p') => self.soft_reset(),
                 ([], 'r') => self.set_scroll_region(&list),
                 ([], 's') => self.save_cursor(),
@@ -2055,6 +2351,26 @@ impl vte::Perform for Term {
 }
 
 impl Term {
+    /// CSI m(글꼴 속성). 이 해석기가 보는 것은 흐림(SGR 2)뿐이다: 0은 모두 되돌리고 2는 켜고 22는 끈다.
+    /// 38·48·58(색)은 뒤따르는 매개변수를 먹으므로(`_extractColor`) 그 안의 `2`가 흐림이 되지 않게 먹는 수를 같은 규칙으로 센다
+    fn sgr(&mut self, params: &vte::Params) {
+        let parts: Vec<Vec<i64>> = params.iter().map(|part| part.iter().map(|value| i64::from(*value)).collect()).collect();
+        if parts.is_empty() {
+            self.cur_dim = false;
+            return;
+        }
+        let mut at = 0usize;
+        while at < parts.len() {
+            match parts[at][0] {
+                0 | 22 => self.cur_dim = false,
+                2 => self.cur_dim = true,
+                38 | 48 | 58 => at += extract_color_advance(&parts, at),
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+
     /// CSI ` `@ / ` `A (scrollLeft·scrollRight)
     fn scroll_columns(&mut self, n: i64, right: bool) {
         self.region_columns(n, right, false);
@@ -2063,12 +2379,12 @@ impl Term {
     fn screen_alignment(&mut self) {
         self.set_cursor(0, 0);
         let rows = self.rows;
-        let (ybase, y) = (self.bi().ybase, self.bi().y);
+        let (ybase, y, dim) = (self.bi().ybase, self.bi().y, self.cur_dim);
         let buf = self.b();
         for offset in 0..rows {
             if let Some(line) = buf.lines.get_mut(ybase + y + offset) {
                 for cell in &mut line.cells {
-                    *cell = Cell { cp: u32::from(b'E'), combined: None, width: 1 };
+                    *cell = Cell { cp: u32::from(b'E'), combined: None, width: 1, dim };
                 }
                 line.wrapped = false;
             }
@@ -2079,6 +2395,19 @@ impl Term {
 
 // ───────────────────────── 공개 ─────────────────────────
 
+/// 화면을 만들 때 고르는 것
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenOptions {
+    pub scrollback: usize,
+    pub unicode: Unicode,
+}
+
+impl Default for ScreenOptions {
+    fn default() -> Self {
+        ScreenOptions { scrollback: SCROLLBACK_LINES, unicode: Unicode::V6 }
+    }
+}
+
 /// 헤드리스 xterm과 같은 규칙으로 출력을 해석하는 화면. `cols`·`rows`는 2·1 아래로 내려가지 않는다
 pub struct Screen {
     parser: vte::Parser,
@@ -2088,8 +2417,56 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(cols: usize, rows: usize) -> Self {
+        Screen::with_options(cols, rows, ScreenOptions::default())
+    }
+
+    /// 줄 수의 상한(스크롤백)과 글자 너비 방식을 고른다. 쓰다 만 글의 입력창 화면은 스크롤백 0·유니코드 11이다(Node `DraftScreen`)
+    pub fn with_options(cols: usize, rows: usize, options: ScreenOptions) -> Self {
         let (cols, rows) = (cols.max(MIN_COLS), rows.max(MIN_ROWS));
-        Screen { parser: vte::Parser::new(), decoder: Utf8Decoder::default(), term: Term::new(cols, rows, SCROLLBACK_LINES) }
+        Screen { parser: vte::Parser::new(), decoder: Utf8Decoder::default(), term: Term::new(cols, rows, options.scrollback, options.unicode) }
+    }
+
+    /// 입력창 읽기용 화면의 줄들(Node `DraftScreen.lines`): 일반 화면이 아니라 지금 **보이는** 화면(`rows`줄)을 줄마다 칸을 따라 읽는다.
+    /// 너비 0인 칸은 건너뛰고, 흐린 칸은 공백, 빈 칸도 공백이며, 줄 끝의 공백(JS `\s`)은 뗀다. 이어진 줄을 잇지 않는다
+    pub fn draft_lines(&self) -> Vec<String> {
+        let buf = self.term.bi();
+        let mut out = Vec::with_capacity(self.term.rows);
+        for y in 0..self.term.rows {
+            let mut text = String::new();
+            if let Some(line) = buf.lines.get(buf.ybase + y) {
+                for cell in line.cells.iter().take(self.term.cols) {
+                    if cell.width == 0 {
+                        continue;
+                    }
+                    if cell.dim {
+                        text.push(' ');
+                    } else if let Some(combined) = &cell.combined {
+                        // `getChars() || ' '`: 글자가 비어 있으면 공백
+                        if combined.is_empty() {
+                            text.push(' ');
+                        } else {
+                            text.push_str(combined);
+                        }
+                    } else if cell.cp != 0 {
+                        text.push(char::from_u32(cell.cp).unwrap_or('\u{fffd}'));
+                    } else {
+                        text.push(' ');
+                    }
+                }
+            }
+            out.push(jangseung_guard::js::trim_end(&text).to_owned());
+        }
+        out
+    }
+
+    /// 화면이 괄호 붙여 넣기(DECSET 2004)를 받는 상태인가
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.bracketed_paste
+    }
+
+    /// 지금 일반 화면인가(대체 화면이 아니다)
+    pub fn is_normal_screen(&self) -> bool {
+        !self.term.alt_active
     }
 
     /// 출력 한 덩어리를 해석한다(덩어리 경계에서 잘린 글자·시퀀스는 다음 덩어리로 이어진다)

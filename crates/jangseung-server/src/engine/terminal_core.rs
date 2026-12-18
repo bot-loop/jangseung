@@ -26,6 +26,7 @@ use base64::Engine as _;
 use tokio::sync::{mpsc, watch};
 
 use super::create_run::CatchPanic;
+use super::terminal_draft::{clear_leftover_in_file, DraftKeeper, DraftSetup, DraftTap, InputState, LeftoverFn, WriteFn};
 use super::terminal_scrollback::{load_scrollback_replay, settle_stops, ScrollbackKeeper, ScrollbackSetup, ScrollbackTap, TapPair};
 
 /// 다시 연결한 화면에 되돌려 줄 최근 출력의 상한(Node `REPLAY_BYTES`)
@@ -216,6 +217,8 @@ pub struct TerminalTarget {
     pub tap: Option<Arc<dyn OutputTap>>,
     /// 화면 꼬리의 저장·재생(T7b). 있으면 열 때 지난 화면을 읽어 재생 맨 앞에 두고 지킴이를 갈고리로 단다
     pub scrollback: Option<ScrollbackSetup>,
+    /// 입력창에 쓰다 만 글의 저장·되살림(T7c, ADR-369). 있고 백엔드가 이어 붙이기를 받으면(이 컴퓨터 방식) 지킴이를 갈고리로 단다
+    pub draft: Option<DraftSetup>,
     /// 열기가 실패하면(패닉 포함) 열기 표시를 풀기 **전에** 부른다: 부르는 쪽이 만든 것(관문·폴더)을 되돌린다. 표시를 쥔 채라 그 사이의 새 열기는 기다린다
     pub on_open_failed: Option<Arc<dyn Fn() -> BoxFut<'static, ()> + Send + Sync>>,
 }
@@ -309,6 +312,8 @@ struct Live {
     watch_stop: Option<WatchStop>,
     /// 이 터미널의 앞 프로세스를 백엔드에 묻는다(#1873). 터미널이 끝나거나 닫히면 `Live`와 함께 사라진다
     foreground: Arc<dyn Fn() -> Foreground + Send + Sync>,
+    /// 쓰다 만 글 지킴이(입력창을 읽는다). 터미널이 열려 있는 동안만 있다
+    draft: Option<Arc<DraftKeeper>>,
 }
 
 /// 갈고리(`OutputTap::feed`)에 넘길 출력의 순서 줄. 줄에 넣는 일은 상태 잠금 안에서(순서가 정해진다), 넘기는 일은 잠금 밖에서 한 번에 한 쪽만 한다
@@ -394,6 +399,10 @@ struct State {
     cli: bool,
     start_pending_since: Option<u64>,
     opened: bool,
+    /// 입력창에 되살리지 못해 desk에 보이는 "쓰다 만 글"(Node `draftLeftover`). 터미널이 닫혀도 남는다
+    draft_leftover: Option<String>,
+    /// 쓰다 만 글의 저장 자리와 도장. 터미널이 닫혀도 "쓰다 만 글"을 치우려고 기억한다(Node `draftFile`)
+    draft_place: Option<DraftSetup>,
     /// 표에서 지운 칸이다(잠금 안에서 세운다). 이 칸을 잡은 쪽은 표시를 보고 `state_for`부터 다시 한다
     removed: bool,
 }
@@ -413,6 +422,8 @@ impl State {
             cli: false,
             start_pending_since: None,
             opened: false,
+            draft_leftover: None,
+            draft_place: None,
             removed: false,
         }
     }
@@ -567,6 +578,15 @@ impl Drop for Subscription {
 pub struct Presence {
     pub cli_alive: bool,
     pub start_pending_since: Option<u64>,
+}
+
+/// 터미널 상태 하나를 읽은 값(쓰다 만 글을 싣는다). `Presence`는 값 비교를 쓰는 시험이 많아 따로 둔다
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftPresence {
+    pub cli_alive: bool,
+    pub start_pending_since: Option<u64>,
+    /// 입력창에 되살리지 못해 desk에 보이는 글(정리 전)
+    pub draft: Option<String>,
 }
 
 impl TerminalCore {
@@ -931,7 +951,7 @@ impl TerminalCore {
                     break;
                 }
             }
-            // 닫는 터미널의 화면 꼬리 마지막 저장이 끝난 뒤에 돌려준다(그 뒤에 세션 폴더가 지워질 수 있다)
+            // 닫는 터미널의 화면 꼬리·쓰다 만 글의 마지막 저장이 끝난 뒤에 돌려준다(그 뒤에 세션 폴더가 지워질 수 있다. 두 지킴이는 같은 표를 쓴다)
             settle_stops().await;
             let _ = backend.remove(&sandbox_id).await;
         });
@@ -971,6 +991,53 @@ impl TerminalCore {
         let cell = self.get(session)?;
         let state = cell.lock();
         Some(Presence { cli_alive: state.cli, start_pending_since: state.start_pending_since })
+    }
+
+    /// `presence`에 쓰다 만 글을 더한 것(desk 사이드바)
+    pub fn presence_with_draft(&self, session: &str) -> Option<DraftPresence> {
+        let cell = self.get(session)?;
+        let state = cell.lock();
+        Some(DraftPresence { cli_alive: state.cli, start_pending_since: state.start_pending_since, draft: state.draft_leftover.clone() })
+    }
+
+    /// 그 세션 터미널의 Claude 입력창이 지금 화면에서 보이고 비어 있는가(정체 재촉의 확인). 쓰다 만 글 지킴이가 있는 터미널만 읽을 수 있다 —
+    /// 터미널이 없거나 지킴이가 없거나(도장 열쇠 없음·시크릿 아님과 상관없이 이 방식이 아님) 입력창 모양이 보이지 않으면 `Unknown`이다. 모르면 보내지 않는다
+    pub fn input_state(&self, session: &str) -> InputState {
+        let Some(cell) = self.get(session) else { return InputState::Unknown };
+        let Some(keeper) = cell.lock().live.as_ref().and_then(|live| live.draft.clone()) else { return InputState::Unknown };
+        catch_unwind(AssertUnwindSafe(|| keeper.input_state())).unwrap_or(InputState::Unknown)
+    }
+
+    /// desk에 보이는 "쓰다 만 글"을 치운다(사용자가 요청을 보냈다 = 앞의 글은 넘어갔다). 터미널이 닫혀 있어도 파일에서 치운다. 실패해도 던지지 않는다.
+    /// 막는 일(지킴이의 치우기·파일 읽기 쓰기)은 따로 뗀 작업에서 한다
+    pub fn clear_draft_leftover(&self, session: &str) -> BoxFut<'static, ()> {
+        let core = self.clone();
+        let session = session.to_owned();
+        Box::pin(async move {
+            let Some(cell) = core.get(&session) else { return };
+            let (keeper, place) = {
+                let state = cell.lock();
+                if state.draft_leftover.is_none() {
+                    return;
+                }
+                (state.live.as_ref().and_then(|live| live.draft.clone()), state.draft_place.clone())
+            };
+            let work = tokio::task::spawn_blocking(move || {
+                if let Some(keeper) = keeper {
+                    if keeper.clear_leftover() {
+                        return;
+                    }
+                }
+                if let Some(place) = place {
+                    clear_leftover_in_file(&place);
+                }
+            });
+            if work.await.is_err() {
+                eprintln!("[b-studio] 쓰다 만 글을 치우다 내부 오류가 났습니다");
+            }
+            cell.lock().draft_leftover = None;
+            (core.inner.on_agents_changed)();
+        })
     }
 
     /// 이 세션의 터미널이 지금 떠 있거나 여는 중인가(열기가 실패한 뒤 되돌려도 되는지 가리는 데 쓴다: 살아 있거나 다른 열기가 도는 것은 건드리지 않는다)
@@ -1133,6 +1200,10 @@ impl OpenWork {
 
         // 지난 화면(디스크에 남긴 꼬리)을 읽는다. 읽지 못하면 빈 재생으로 시작한다 — 열기를 막지 않는다.
         // 앞 터미널을 닫으며 하는 마지막 저장이 끝난 뒤에 읽는다(닫고 바로 다시 열어도 그 화면이 이어진다)
+        // 쓰다 만 글 지킴이의 마지막 저장도 같은 표로 기다린다(앞 터미널을 닫고 바로 다시 열어도 그 글을 읽는다)
+        if target.draft.is_some() {
+            settle_stops().await;
+        }
         let previous = match target.scrollback.as_ref() {
             Some(setup) => {
                 settle_stops().await;
@@ -1173,10 +1244,40 @@ impl OpenWork {
             .as_ref()
             .and_then(|setup| ScrollbackKeeper::start(setup, wanted, previous.as_ref().map(|previous| previous.seed.as_str())))
             .map(|keeper| Arc::new(ScrollbackTap::new(keeper)) as Arc<dyn OutputTap>);
-        let tap: Option<Arc<dyn OutputTap>> = match (target.tap.clone(), scrollback_tap) {
-            (Some(first), Some(second)) => Some(Arc::new(TapPair(first, second))),
-            (first, second) => first.or(second),
+        // 입력창에 쓰다 만 글을 지킨다(ADR-237·369). 이어 붙이기를 받는 방식(이 컴퓨터)에서 저장 자리를 받았을 때만. 출력을 놓치지 않게 터미널이 설치되기 전에 만든다
+        let draft_keeper: Option<Arc<DraftKeeper>> = match (target.draft.as_ref(), backend.accepts_resume()) {
+            (Some(setup), true) => {
+                let write: WriteFn = {
+                    let (cell, handle) = (cell.clone(), handle.clone());
+                    // 되살리는 사이에 터미널이 바뀌었으면 쓰지 않는다
+                    Arc::new(move |data: &[u8]| {
+                        let current = cell.lock().live.as_ref().is_some_and(|live| live.gen == gen);
+                        current && handle.write(data).is_ok()
+                    })
+                };
+                let on_leftover: LeftoverFn = {
+                    let (cell, notify) = (cell.clone(), core.inner.on_agents_changed.clone());
+                    Arc::new(move |text: Option<String>| {
+                        let changed = {
+                            let mut state = cell.lock();
+                            if state.draft_leftover == text {
+                                false
+                            } else {
+                                state.draft_leftover = text;
+                                true
+                            }
+                        };
+                        if changed {
+                            notify();
+                        }
+                    })
+                };
+                DraftKeeper::start(setup, wanted, resume.is_some(), write, on_leftover).map(Arc::new)
+            }
+            _ => None,
         };
+        let draft_tap: Option<Arc<dyn OutputTap>> = draft_keeper.clone().map(|keeper| Arc::new(DraftTap::new(keeper)) as Arc<dyn OutputTap>);
+        let tap: Option<Arc<dyn OutputTap>> = [target.tap.clone(), scrollback_tap, draft_tap].into_iter().flatten().reduce(|first, second| Arc::new(TapPair(first, second)) as Arc<dyn OutputTap>);
 
         // 설치. 서버가 끝나는 중이면 방금 만든 PTY를 바로 닫는다
         let mut effects = Effects::default();
@@ -1194,8 +1295,10 @@ impl OpenWork {
                 let (backend, place, handle) = (backend.clone(), place.clone(), handle.clone());
                 Arc::new(move || backend.foreground(&place, &handle))
             };
-            state.live = Some(Live { gen, handle: handle.clone(), tap: tap.clone(), tap_queue: tap_queue.clone(), watch_stop: None, foreground });
+            state.live = Some(Live { gen, handle: handle.clone(), tap: tap.clone(), tap_queue: tap_queue.clone(), watch_stop: None, foreground, draft: draft_keeper.clone() });
             state.opened = true;
+            // 터미널이 닫혀도 "쓰다 만 글"을 치우려고 저장 자리를 기억한다(지킴이가 없으면 잊는다)
+            state.draft_place = draft_keeper.as_ref().and(target.draft.clone());
             state.start_pending_since = if prompt.is_some() && !state.cli { Some((core.inner.clock)()) } else { None };
             state.size = wanted;
             state.chunks.clear();
@@ -1226,6 +1329,11 @@ impl OpenWork {
         effects.run(&core);
         if early_exit.is_some() {
             return Ok(());
+        }
+
+        // 저장해 둔 글을 읽을 때까지 기다린다. CLI가 뜬다는 신호가 와도 지킴이는 그 읽기가 끝난 뒤에 되살릴 글을 안다
+        if let Some(keeper) = draft_keeper {
+            let _ = tokio::task::spawn_blocking(move || keeper.wait_loaded()).await;
         }
 
         // 감시(T4가 채운다). 위반은 경고로 화면에 보내고 세션에 알린다

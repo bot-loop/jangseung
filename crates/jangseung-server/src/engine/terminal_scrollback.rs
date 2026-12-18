@@ -15,8 +15,7 @@
 //! 패닉은 저장 한 번 단위로 잡아 로그만 남기고 다음 저장으로 간다(터미널을 막지 않는다). 종료 신호 뒤 프로세스가 곧바로 끝나면 마지막 저장이 못 돌 수 있다 — 마지막 30초 안의 화면은 남지 않는다.
 
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,26 +61,6 @@ pub fn prepare_scrollback(screen_text: &str, max_bytes: usize) -> Option<String>
     Some(kept.join("\n"))
 }
 
-fn io_message(what: &str, error: &std::io::Error) -> String {
-    // 서버의 경로는 싣지 않는다(오류의 종류만)
-    format!("{what}: {:?}", error.kind())
-}
-
-/// 이 자리(파일의 폴더 둘)가 링크가 아닌 폴더인가. 없는 것은 괜찮다(곧 만든다). 읽지 못했으면 아니다(모르는 것은 막는다)
-fn place_is_plain(file: &Path) -> bool {
-    let Some(dir) = file.parent() else { return false };
-    let Some(up) = dir.parent() else { return false };
-    for place in [up, dir] {
-        match fs::symlink_metadata(place) {
-            Ok(info) if !info.is_dir() => return false,
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return false,
-        }
-    }
-    true
-}
-
 /// 저장해 둔 글을 읽는다. 없거나, 링크거나, 일반 파일이 아니거나, 상한을 넘으면 `None`이다(빈 재생으로 시작한다) — 어떤 경우에도 패닉하지 않는다.
 /// 크기는 읽기 전에 본다(열기 전 `lstat`, 연 핸들의 `fstat`). 링크는 `O_NOFOLLOW`로 열지 못한다. 읽은 글은 한 번 더 정리한다 — 에이전트가 쓴 파일일 수 있다
 pub fn read_scrollback_file(file: &Path) -> Option<String> {
@@ -89,26 +68,13 @@ pub fn read_scrollback_file(file: &Path) -> Option<String> {
 }
 
 fn read_scrollback_file_limited(file: &Path, max: usize) -> Option<String> {
-    if !place_is_plain(file) {
-        return None;
-    }
-    let before = fs::symlink_metadata(file).ok()?;
-    if !before.is_file() || before.len() > max as u64 {
-        return None;
-    }
-    // O_NONBLOCK: lstat 뒤에 파일이 FIFO로 바뀌어도 열다가 멈추지 않는다
-    let mut handle = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file).ok()?;
-    let info = handle.metadata().ok()?;
-    if !info.is_file() || info.len() > max as u64 {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(info.len() as usize);
-    (&mut handle).take(info.len()).read_to_end(&mut bytes).ok()?;
+    // 폴더 서술자 기준으로 내려가 읽는다(위 폴더가 링크면 읽지 않는다, `state_file`). 크기는 연 핸들로 읽기 전에 본다
+    let bytes = super::state_file::read(file, 2, max as u64).ok()??;
     let text = clean_draft_text(&String::from_utf8_lossy(&bytes));
     (!text.is_empty()).then_some(text)
 }
 
-fn random_suffix() -> String {
+pub(super) fn random_suffix() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut bytes = [0u8; 8];
     let filled = fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes)).is_ok();
@@ -123,70 +89,16 @@ fn random_suffix() -> String {
 /// 파일을 쓴다(0600, 폴더 0700, 예측할 수 없는 이름의 임시 파일을 `create_new`로 만들고 `rename`). 자리가 링크면 쓰지 않고 실패한다.
 /// `.git`이 없으면(세션 폴더가 지워졌다) 만들지 않고 실패한다 — 지운 세션 폴더를 되살리지 않는다. 경로로 `chmod`하지 않는다(링크를 따라가지 않게)
 pub fn write_scrollback_file(file: &Path, text: &str) -> Result<(), String> {
-    let dir = file.parent().ok_or("화면 꼬리의 저장 자리가 없습니다")?;
-    let up = dir.parent().ok_or("화면 꼬리의 저장 자리가 없습니다")?;
-    let git = up.parent().ok_or("화면 꼬리의 저장 자리가 없습니다")?;
-    match fs::symlink_metadata(git) {
-        Ok(info) if info.is_dir() => {}
-        _ => return Err("세션 폴더의 .git이 없어 화면 꼬리를 쓰지 않습니다".to_owned()),
-    }
-    // 만들기 전에 먼저 본다: 위 폴더가 링크면 `mkdir`이 링크 너머에 폴더를 만든다
-    if !place_is_plain(file) {
-        return Err("화면 꼬리의 저장 자리가 폴더가 아니거나 링크입니다".to_owned());
-    }
-    for place in [up, dir] {
-        match fs::DirBuilder::new().mode(0o700).create(place) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io_message("화면 꼬리의 폴더를 만들지 못했습니다", &error)),
-        }
-    }
-    // 만든 뒤에 다시 본다(그 사이 자리가 바뀌었을 수 있다)
-    if !place_is_plain(file) {
-        return Err("화면 꼬리의 저장 자리가 폴더가 아니거나 링크입니다".to_owned());
-    }
-    match fs::symlink_metadata(file) {
-        Ok(info) if !info.is_file() => return Err("화면 꼬리의 저장 파일이 일반 파일이 아닙니다".to_owned()),
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_message("화면 꼬리의 저장 파일을 읽지 못했습니다", &error)),
-    }
-    let mut temp_name = file.as_os_str().to_owned();
-    temp_name.push(format!(".{}.tmp", random_suffix()));
-    let temp = PathBuf::from(temp_name);
-    let mut handle = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&temp)
-        .map_err(|error| io_message("화면 꼬리의 임시 파일을 만들지 못했습니다", &error))?;
-    let written = handle.write_all(text.as_bytes());
-    drop(handle);
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(io_message("화면 꼬리를 쓰지 못했습니다", &error));
-    }
-    if let Err(error) = fs::rename(&temp, file) {
-        let _ = fs::remove_file(&temp);
-        return Err(io_message("화면 꼬리의 파일을 바꾸지 못했습니다", &error));
-    }
-    Ok(())
+    // 확인과 쓰기 사이에 위 폴더가 링크로 바뀌는 경합을 막으려고 폴더 서술자 기준으로 만들고 바꾼다(`state_file`, 커밋 보안 검토 #1943)
+    super::state_file::replace(file, 2, text.as_bytes(), &random_suffix()).map_err(|fail| format!("화면 꼬리를 쓰지 않았습니다: {}", fail.describe()))
 }
 
 /// 세션을 지울 때 파일을 지운다. 일반 파일일 때만 지운다 — 링크면 링크도 그 너머의 파일도 건드리지 않고, 폴더면 지우지 않는다.
 /// (세션 폴더를 통째로 지우는 것이 어차피 이 파일도 지운다. 이 함수는 그 지우기가 거절돼도 화면 글이 남지 않게 먼저 부른다.) 패닉하지 않는다
 pub fn remove_scrollback_file(file: &Path) {
-    if !place_is_plain(file) {
-        return;
-    }
-    match fs::symlink_metadata(file) {
-        Ok(info) if info.is_file() => {
-            if let Err(error) = fs::remove_file(file) {
-                eprintln!("[b-studio] 화면 꼬리 파일을 지우지 못했습니다: {:?}", error.kind());
-            }
-        }
-        _ => {}
+    match super::state_file::remove(file, 2) {
+        Ok(()) | Err(super::state_file::StateFail::NotPlain) => {}
+        Err(fail) => eprintln!("[b-studio] 화면 꼬리 파일을 지우지 못했습니다: {}", fail.describe()),
     }
 }
 
@@ -230,31 +142,31 @@ impl ScrollbackSetup {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// 멈추는 중인 지킴이의 마지막 저장이 끝났는가
-struct Done {
+pub(super) struct Done {
     finished: Mutex<bool>,
     changed: Condvar,
 }
 
 impl Done {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Done { finished: Mutex::new(false), changed: Condvar::new() })
     }
 
-    fn is_done(&self) -> bool {
+    pub(super) fn is_done(&self) -> bool {
         *lock(&self.finished)
     }
 
-    fn finish(&self) {
+    pub(super) fn finish(&self) {
         *lock(&self.finished) = true;
         self.changed.notify_all();
     }
 
-    fn wait(&self) {
+    pub(super) fn wait(&self) {
         let mut finished = lock(&self.finished);
         while !*finished {
             finished = self.changed.wait(finished).unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -263,7 +175,7 @@ impl Done {
 }
 
 /// 닫는 중인 지킴이의 마지막 저장. 세션 폴더를 지우기 전에 모두 끝나기를 기다린다(`settle_stops`)
-static INFLIGHT: Mutex<Vec<Arc<Done>>> = Mutex::new(Vec::new());
+pub(super) static INFLIGHT: Mutex<Vec<Arc<Done>>> = Mutex::new(Vec::new());
 
 /// 닫는 중인 지킴이의 마지막 저장이 모두 끝날 때까지 기다린다
 pub async fn settle_stops() {
@@ -280,7 +192,7 @@ pub async fn settle_stops() {
 }
 
 /// 스레드가 어떻게 끝나든(패닉 포함) 끝났음을 알린다
-struct DoneGuard(Arc<Done>);
+pub(super) struct DoneGuard(pub(super) Arc<Done>);
 
 impl Drop for DoneGuard {
     fn drop(&mut self) {

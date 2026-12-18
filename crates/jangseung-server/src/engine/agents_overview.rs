@@ -11,7 +11,7 @@
 //! - 확인 필요(`needs_review`)로 읽히는 끝난 실행(요청과 확인의 어긋남 `mismatches`, `mismatchLine`을 옮기지 않았다).
 //! - 스냅샷의 `terminalInferred`(끊은 턴 추정, 이 엔진은 만들지 않는다), 값의 모양이 Node가 던지는 모양(글자가 아닌 `label`·`lastRequest`·`updatedAt` 등).
 //!
-//! 칸마다 Node가 정보가 없을 때 내는 것과 같게 비운다: 작업 분해 레인·플릿(`group`)·"쓰다 만 글"(`terminal.draft`)은 이 엔진에 없다.
+//! 칸마다 Node가 정보가 없을 때 내는 것과 같게 비운다: 작업 분해 레인·플릿(`group`)은 이 엔진에 없다. "쓰다 만 글"(`terminal.draft`)은 입력창에 되살리지 못한 글이 있을 때만 싣는다(ADR-369).
 //! 잠금: 세션 표 잠금 아래서는 잎 잠금(터미널 칸, `LiveBoot`의 기억들)만 잡는다. 실행 칸(`RunSlot`)과 열린 실행의 상태(`run.terminal()`)는 표 잠금을 놓은 **뒤에** 읽는다
 //! (`terminal_run`의 잠금 순서, #1849: 실행 열기가 실행 칸을 쥔 채 표를 잡는다). 그래서 스냅샷과 실행 칸에서 읽은 값(`runningSince`·게이트 반복 알림)은 한 순간의 값이 아니다.
 //! 화면용 집계다: **막는 쪽도 여는 쪽도 아니다**(어떤 세션을 보여 줄지는 부르는 쪽이 `open_for`로 정한다. Node도 세션은 로그인한 모두에게 같은 집합이다).
@@ -67,7 +67,8 @@ struct Source {
     booting_since: Option<String>,
     /// 이 프로세스가 만든 살아 있는 세션인가(Node의 `store.sessions`). 아니면 보관 세션이다
     live: bool,
-    terminal: Option<(bool, Option<u64>)>,
+    /// (CLI가 떠 있는가, 시작 창을 기다리기 시작한 시각, 입력창에 되살리지 못해 남은 "쓰다 만 글")
+    terminal: Option<(bool, Option<u64>, Option<String>)>,
     activity: Option<ActivityView>,
     capabilities: Option<JsValue>,
     agent_rows_working: Option<Vec<JsValue>>,
@@ -231,7 +232,7 @@ fn collect_locked(table: &super::table::Engine, ports: &Ports<'_>, gap: &dyn Fn(
             running_since: None,
             booting_since: None,
             live: boot.is_some(),
-            terminal: ports.terminals.presence(&id).map(|presence| (presence.cli_alive, presence.start_pending_since)),
+            terminal: ports.terminals.presence_with_draft(&id).map(|presence| (presence.cli_alive, presence.start_pending_since, presence.draft)),
             activity: None,
             capabilities: None,
             agent_rows_working: None,
@@ -575,11 +576,17 @@ fn gate_status(snapshot: &JsValue, recent: &[JsValue]) -> Res<JsValue> {
     Ok(object(vec![("state", Some(JsValue::str(state))), ("checkpoints", Some(JsValue::Num(checkpoints as f64)))]))
 }
 
-/// `terminalStatusOf(terminal, snapshot, now)`. "쓰다 만 글"(`draft`)은 이 엔진에 없다(Node가 없을 때 내는 것처럼 싣지 않는다).
+/// `draftOf(text)`: 내보낼 "쓰다 만 글". 제어 문자·방향 문자를 빼고(`clean_draft_text`, 줄바꿈은 남는다) 공백뿐이면 없다. 가림은 Node도 하지 않는다(입력창 글 그대로, 시크릿을 쥔 세션은 애초에 저장하지 않는다)
+fn draft_of(text: Option<&str>) -> Option<JsValue> {
+    let clean = jangseung_io::change_size::clean_draft_text(text?);
+    (!trim(&clean).is_empty()).then(|| JsValue::Str(clean))
+}
+
+/// `terminalStatusOf(terminal, snapshot, now)`. "쓰다 만 글"(`draft`)은 입력창에 되살리지 못한 글이 있을 때만 싣는다(ADR-369).
 /// `foreground_is_shell`은 시작 창으로 보일 때만 부른다(#1873): 앞 프로세스가 셸이라고 확인되면 시작 창이 아니라 CLI가 떠 있지 않다고만 알린다
-fn terminal_status(cli_alive: bool, start_pending_since: Option<u64>, snapshot: &JsValue, now: u64, foreground_is_shell: impl FnOnce() -> bool) -> Res<JsValue> {
+fn terminal_status(cli_alive: bool, start_pending_since: Option<u64>, snapshot: &JsValue, now: u64, draft: Option<&str>, foreground_is_shell: impl FnOnce() -> bool) -> Res<JsValue> {
     if !cli_alive && start_pending_since.is_some_and(|since| now.saturating_sub(since) >= START_PENDING_MS) && !foreground_is_shell() {
-        return Ok(object(vec![("cli", Some(JsValue::str("down"))), ("waiting", Some(JsValue::str("input"))), ("message", Some(JsValue::str(START_PENDING_MESSAGE)))]));
+        return Ok(object(vec![("cli", Some(JsValue::str("down"))), ("waiting", Some(JsValue::str("input"))), ("message", Some(JsValue::str(START_PENDING_MESSAGE))), ("draft", draft_of(draft))]));
     }
     if snapshot.prop("terminalInferred").is_some_and(JsValue::truthy) {
         return Err("끊은 턴 추정(terminalInferred)이 있는 세션이라 Node와 같은 터미널 상태를 만들 수 없습니다".to_owned());
@@ -600,6 +607,7 @@ fn terminal_status(cli_alive: bool, start_pending_since: Option<u64>, snapshot: 
         ("cli", Some(JsValue::str(if cli_alive { "up" } else { "down" }))),
         ("waiting", waiting.map(JsValue::str)),
         ("message", message.map(JsValue::Str)),
+        ("draft", draft_of(draft)),
     ]))
 }
 
@@ -805,7 +813,7 @@ fn evaluate(source: &Source, ports: &Ports<'_>, now: i64) -> Res<Row> {
     set_opt(&mut pairs, "activity", if state == "working" { Some(JsValue::Str(activity_of(&source.recent)?)) } else { None });
     // 작업 분해·플릿에 속한 항목의 `group`은 이 엔진에 계획·플릿이 없어 늘 없다
     set_opt(&mut pairs, "terminal", match source.terminal {
-        Some((cli_alive, since)) => Some(terminal_status(cli_alive, since, snapshot, u64::try_from(now).unwrap_or(0), || ports.terminals.foreground(&source.id) == Foreground::Shell)?),
+        Some((cli_alive, since, ref draft)) => Some(terminal_status(cli_alive, since, snapshot, u64::try_from(now).unwrap_or(0), draft.as_deref(), || ports.terminals.foreground(&source.id) == Foreground::Shell)?),
         None => None,
     });
     set_opt(&mut pairs, "gate", Some(gate_status(snapshot, &source.recent)?));
@@ -949,7 +957,7 @@ mod tests {
         let snapshot = object(vec![]);
         let shown = |cli: bool, since: Option<u64>, now: u64, shell: bool| {
             let asked = std::cell::Cell::new(0);
-            let status = terminal_status(cli, since, &snapshot, now, || {
+            let status = terminal_status(cli, since, &snapshot, now, None, || {
                 asked.set(asked.get() + 1);
                 shell
             })

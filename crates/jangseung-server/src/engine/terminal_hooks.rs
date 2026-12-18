@@ -334,7 +334,7 @@ impl GatewayHandlers for TerminalHooks {
 
     /// UserPromptSubmit(ADR-282, H3). `terminalGatewayHandlers`의 `prompt` 갈래: 입력창 신호·사람 답 기다림 표시를 거두고, CLI가 떠 있다고 표시하고, `terminalPromptSubmitted`를 돈다.
     /// 처리 전체를 `tokio::spawn`으로 돌린다: 훅 연결이 끊겨 이 Future가 버려져도 끝까지 돈다(Node와 같다, ADR-282). 실패(`Err`)는 관문이 막는 답으로 바꾼다.
-    /// 화면용인 "쓰다 만 글"·"지금 하는 일"은 옮기지 않았다(E6)
+    /// "쓰다 만 글"은 치운다(T7c). 화면용인 "지금 하는 일"은 옮기지 않았다(E6)
     fn prompt<'a>(&'a self, input: &'a HookInput) -> BoxFut<'a, Result<PromptOutcome, String>> {
         Box::pin(pulsed(async move {
             // `terminalSession`: 이 서버에서 터미널을 쓸 수 있고, 세션이 있고, 멈추지 않았다. 아니면 막는다
@@ -342,6 +342,8 @@ impl GatewayHandlers for TerminalHooks {
             let host = Arc::new(EngineRunHost::bind(self.shared.clone(), &self.id, live.boot.clone(), self.env.clone(), live.mode, self.terminals.clone()));
             note_prompt_arrived(&*host);
             self.terminals.note_cli(&self.id, true);
+            // 요청을 보냈으니 desk에 보이던 "쓰다 만 글"은 넘어갔다(Node `noteSessionTerminalCli(.., { promptSubmitted: true })`). 기다리지 않는다
+            drop(tokio::spawn(self.terminals.clear_draft_leftover(&self.id)));
             let effects: Arc<dyn PromptEffects> = Arc::new(EnginePromptEffects::new(live.boot.clone(), self.shared.clone(), &self.id, self.watches.clone()));
             let usage: Arc<dyn UsageSource> = Arc::new(EnvUsage::new(self.env.clone()));
             let prompt = input.prop("prompt").and_then(JsValue::as_str).map(str::to_owned);
