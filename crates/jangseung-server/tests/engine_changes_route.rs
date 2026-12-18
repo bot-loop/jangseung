@@ -334,26 +334,76 @@ async fn 바뀐_파일을_끝까지_읽지_못하면_빈_목록이_아니라_501
     stop(&engine, &id, &[]).await;
 }
 
-#[tokio::test]
-async fn 원격_저장소가_있는_세션은_기준_브랜치와_비교해야_해서_닫는다() {
-    let _serial = SERIAL.lock().await;
-    let world = World::new();
-    // 원본이 원격이 있는 git 저장소면 세션 스냅샷에 `repository`가 생긴다
+/// 원본 프로젝트를 git 저장소로 만든다(`origin`이 있으면 더한다). 세션 스냅샷에 `repository`가 생긴다
+fn git_project(world: &World, origin: Option<&str>) {
     let project = world.projects.join("demo");
-    for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "x"], &["remote", "add", "origin", "https://example.invalid/demo.git"]] {
-        let status = std::process::Command::new("git").arg("-C").arg(&project).args(args).env("HOME", &world.home).env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap();
+    let mut steps: Vec<Vec<&str>> = vec![vec!["init", "-q", "-b", "main"], vec!["add", "-A"], vec!["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "x"]];
+    if let Some(origin) = origin {
+        steps.push(vec!["remote", "add", "origin", origin]);
+    }
+    for args in steps {
+        let status = std::process::Command::new("git").arg("-C").arg(&project).args(&args).env("HOME", &world.home).env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap();
         assert!(status.success(), "{args:?}");
     }
-    let engine = start(&world, &[]).await;
-    let made = send(&engine, "POST", "/api/sessions", &[], Some(r#"{"projectId":"demo"}"#)).await;
+}
+
+async fn make_repository_session(world: &World, engine: &Engine) -> String {
+    let made = send(engine, "POST", "/api/sessions", &[], Some(r#"{"projectId":"demo"}"#)).await;
     assert_eq!(made.status(), 201, "{}", text_of(&made));
     let id = json_of(&made)["id"].as_str().unwrap().to_owned();
     let stored: Value = serde_json::from_slice(&std::fs::read(world.stored_path(&id)).unwrap()).unwrap();
     std::fs::write(world.bin.join("sandbox.id"), stored["sandbox"]["id"].as_str().unwrap()).unwrap();
-    let snapshot = json_of(&send(&engine, "GET", &format!("/api/sessions/{id}"), &[], None).await);
+    let snapshot = json_of(&send(engine, "GET", &format!("/api/sessions/{id}"), &[], None).await);
     assert!(snapshot.get("repository").is_some_and(|value| !value.is_null()), "시험 틀이 어긋났다(repository가 없다): {snapshot}");
+    id
+}
+
+/// 2026-12-19 실측: git 프로젝트로 만든 세션은 원격이 없어도 `repository`(원본 폴더가 origin, kind local)가 붙어 모두 501이었다.
+/// Node `liveChanges`처럼 `branch`를 싣고, 기준 브랜치 상태(`baseStatus`)를 읽으면 `base`·`behind`·`ahead`를 싣는다
+#[tokio::test]
+async fn 저장소_세션은_node처럼_브랜치와_기준_브랜치_차이를_싣는다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    git_project(&world, None);
+    let engine = start(&world, &[]).await;
+    let id = make_repository_session(&world, &engine).await;
+    // 원본(기준 브랜치)에 커밋 하나를 더해 세션이 하나 뒤지게 한다
+    let project = world.projects.join("demo");
+    std::fs::write(project.join("base-only.txt"), "기준에만\n").unwrap();
+    for args in [&["add", "-A"][..], &["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "기준"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&project).args(args).env("HOME", &world.home).env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap().success());
+    }
+    std::fs::write(world.work_dir(&id).join("app/readme.txt"), "바뀐 데모\n").unwrap();
     let response = changes(&engine, &id).await;
-    assert_eq!(response.status(), 501, "{}", text_of(&response));
-    assert!(error_of(&response).contains("기준 브랜치"), "{}", text_of(&response));
+    assert_eq!(response.status(), 200, "{}", text_of(&response));
+    let body = json_of(&response);
+    let raw = text_of(&response);
+    assert_eq!(file(&body, "app/readme.txt")["change"], "modified");
+    let branch = body["branch"].as_str().unwrap_or_default();
+    assert!(branch.starts_with("b-studio/"), "{raw}");
+    assert_eq!(body["base"], "main", "{raw}");
+    assert_eq!(body["behind"], 1, "{raw}");
+    assert_eq!(body["ahead"], 0, "{raw}");
+    assert!(body.get("lastFetchedAt").is_none(), "{raw}");
+    // 키 순서(Node): files, truncated, head, branch, base, behind, ahead
+    let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["files", "truncated", "head", "branch", "base", "behind", "ahead"], "{raw}");
+    stop(&engine, &id, &[]).await;
+}
+
+/// 기준 브랜치를 가져오지 못하면(원격에 닿지 못함) Node처럼 기준 브랜치 값만 빼고 변경은 그대로 답한다(`baseStatus(...).catch(() => undefined)`)
+#[tokio::test]
+async fn 기준_브랜치를_읽지_못하면_그_값만_빼고_답한다() {
+    let _serial = SERIAL.lock().await;
+    let world = World::new();
+    let missing = world.home.join("없는-원격.git");
+    git_project(&world, Some(missing.to_str().unwrap()));
+    let engine = start(&world, &[]).await;
+    let id = make_repository_session(&world, &engine).await;
+    let response = changes(&engine, &id).await;
+    assert_eq!(response.status(), 200, "{}", text_of(&response));
+    let body = json_of(&response);
+    let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["files", "truncated", "head", "branch"], "{}", text_of(&response));
     stop(&engine, &id, &[]).await;
 }
