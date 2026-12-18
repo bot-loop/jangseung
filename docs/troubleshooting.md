@@ -12084,3 +12084,13 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 - 변이 확인(파일 복사본을 `mktemp -d`에 두고 되돌린 뒤 `cmp`로 대조): `basisUnchanged`를 달지 않기 → 새 시험 둘 실패(오탐 시험은 통과). 확인이 늘 참 → 둘 실패. 지문을 읽기 전이 아니라 읽은 뒤(찾기를 만들 때)에 잡기 → 선언을 읽은 직후에 바꾸는 새 시험이 실패. **살아남음**: 읽지 못한 지문(`x:EACCES` 등)을 그대로로 믿기. 읽지 못하는 선언이면 찾기를 만드는 단계에서 이미 확인하지 못함으로 거절되므로 두 번째 겹이고, 시험이 가르지 못한다(1140과 같다).
 - 코어에서 "확인 없는 커밋 허용"을 목록으로 좁히기(이슈의 둘째 기대)는 하지 않았다. 조사: 시크릿 찾기(`hasFindSecrets: true`)를 쓰는 운영 호출은 이제 Node 다섯 곳(`commit`·`commitPaths`가 게이트·문서 체크포인트·되돌리기의 문서 지키기·직접 수정·다시 켜기) 모두 `hasBeforeCommit: true`를 보낸다. 확인 없이 `hasFindSecrets: true`로 커밋하는 곳은 `packages/agent/src/checkpoints.test.ts` 등 시험과 Rust의 `commit_checkpoint`(시험 전용 얇은 감싸개)뿐이다. 코어를 "찾기가 있는데 확인이 없으면 거절"로 바꾸면 그 시험이 모두 바뀐다. 이 PR에서 하지 않고 따로 이슈로 둔다.
 - 교훈: 한 곳(`checkpointFindSecrets`)에 확인을 달면 같은 찾기를 만드는 다른 곳이 남는다. 코어가 확인을 호출자의 신고(`hasBeforeCommit`)에 맡기는 한, 새 호출이 생길 때마다 신고를 빠뜨릴 수 있다.
+
+## 1170. 시크릿 찾기를 쓰는 커밋이 커밋 직전 확인(`hasBeforeCommit`)을 신고하지 않아도 코어가 확인 없이 커밋했다(#1911)
+
+- 증상(위험): 체크포인트 코어는 호출이 `hasBeforeCommit: true`를 보낼 때만 `beforeCommit` 훅으로 시크릿 선언 지문을 다시 본다(ADR-358). 신고가 없으면 확인을 건너뛰어, 찾기를 쓰는 새 호출이 신고를 빠뜨리면 #1879 ③의 틈(찾은 뒤 선언이 바뀌면 새 시크릿 값이 검사 없이 커밋됨)이 다시 열린다. 운영 호출은 모두 신고하고 있어 지금 깨진 곳은 없었다.
+- 원인: 확인 여부가 막는 쪽(코어)이 아니라 호출자의 신고에 달려 있었다. "모르는 것은 닫는다"가 신고 자리에는 적용되지 않았다.
+- 고침: `check_basis_before_commit`을 더해 `commit`·`commitPaths`가 `hasFindSecrets`가 참이면 `hasBeforeCommit`이 없는 호출을 `BASIS_CHANGED_REFUSED`로 거절한다. 찾기가 없는 커밋(`hasFindSecrets` 거짓)은 그대로다. 호출 전수 조사: Node는 `checkpoints.ts`의 `commit`·`commitPaths`가 `findSecrets.basisUnchanged`가 있을 때만 신고하고 운영 호출(`sessions.ts`의 게이트·문서 체크포인트·문서 지키기·직접 수정)은 모두 `checkpointFindSecrets`(근거 있음)를 넘긴다. Rust는 `close_revert.rs`·`local_edits.rs`가 `hasFindSecrets: false`, `commit_checkpoint_with(.., true)`가 둘 다 켠다. 신고 없이 찾기를 쓰던 것은 `checkpoints.test.ts`와 시험 전용 `commit_checkpoint`(`before_commit=false`였음)뿐이었고, 둘 다 신고하도록 고쳤다.
+- 시험: 코어 단위 시험 3개(`commit`·`commitPaths`가 찾기를 쓰며 신고하지 않으면 HEAD·스테이징이 그대로, 찾기 없는 커밋은 신고 없이 커밋), `checkpoints.test.ts`(근거 없는 찾기는 거절, 찾기 없는 호출은 통과).
+- 변이: 새 거절 갈래를 `Ok(())`로 바꾸면 새 코어 시험 2개(commit·commitPaths)가 실패하고(커밋이 만들어짐), 찾기 없는 커밋 시험은 통과한다. 되돌리면 모두 통과.
+- 남은 것: 진짜 claude·desk·docker로는 돌려 보지 않았다. 다시 켜기 경로의 신고는 #1910이 다룬다.
+- 교훈: 막는 검사를 할지 말지를 호출자의 신고에 맡기지 않는다. 신고를 빠뜨리는 쪽이 열린 쪽이 되면 안 된다.

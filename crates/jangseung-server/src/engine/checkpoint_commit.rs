@@ -307,7 +307,7 @@ fn read_committed(value: &Value, landed: Option<String>) -> Result<(String, Stri
 /// 체크포인트를 남긴다. `repo`는 작업 복사본의 저장소(생성 파일 제공자를 쥔 훅을 포함해도 되고, 훅은 `build_hook`이 새로 만들어 넣는다)이고,
 /// `build_hook`은 `onCommitted` 콜백을 받아 훅 세트를 만든다(엔진판은 `LiveBoot::checkpoint_hook`). `tracked`는 **생성 파일을 읽은 뒤에** 부른다(Node가 `pendingExcludedFiles()` await 뒤에 `tracker.tracked`를 읽는 순서).
 /// `on_committed`는 커밋이 HEAD에 오른 순간 부르는 바깥 콜백이다(Node의 `state.committedSha = sha`). 실패하면 그 뒤 단계를 하지 않는다.
-/// 같은 sha는 반환값에도 실린다.
+/// 같은 sha는 반환값에도 실린다. 시험 전용이다: `hasFindSecrets`를 켜므로 코어가 요구하는 `hasBeforeCommit`도 신고한다(#1911). `build_hook`이 만드는 훅 세트는 `beforeCommit`에 답해야 한다.
 pub async fn commit_checkpoint(
     repo: Repo,
     build_hook: &(dyn Fn(OnCommitted) -> Hook + Sync),
@@ -315,7 +315,7 @@ pub async fn commit_checkpoint(
     tracked: &(dyn Fn() -> BTreeMap<String, String> + Sync),
     on_committed: Option<OnCommitted>,
 ) -> Result<CommitOutcome, CommitError> {
-    commit_checkpoint_with(repo, build_hook, input, tracked, on_committed, false).await
+    commit_checkpoint_with(repo, build_hook, input, tracked, on_committed, true).await
 }
 
 /// `commit_checkpoint`와 같되 `before_commit`이 참이면 커밋 직전에 `beforeCommit` 훅으로 시크릿 찾기를 만든 근거가 그대로인지 묻는다(`hasBeforeCommit`, #1879).
