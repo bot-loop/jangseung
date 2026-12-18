@@ -19205,3 +19205,4 @@ desk(지원 경로)의 새 요청은 첫 요청(`request`)과 `terminal: true`�
   - 다시 켜기의 문서 지키기·직접 수정(`resumeSecretFinder`)에는 이 확인을 달지 않았다. 그 자리는 세션을 되살리는 중이라 에이전트가 돌지 않는다.
   - 지문을 읽기 전에 잡는지(`secretSpecStamp`를 찾기를 만든 뒤로 옮기는 변이)와 읽지 못한 지문을 그대로로 믿지 않는지(`stampUnreadable`)는 시험이 가르지 못한다. 찾기를 만드는 도중에 파일을 바꿀 결정적인 자리가 없다.
   - 진짜 claude·desk·docker로는 돌려 보지 않았다.
+- **덧붙임(2026-12-18, #1907)**: 다시 켜기(`resumeSession`)의 찾기(`resumeSecretFinder`)도 작업 복사본 `studio.yaml`의 지문을 **선언을 읽기 전에** 잡아 `basisUnchanged`로 달고, 커밋 직전에 다시 본다(`secretSpecStamp`·`stampUnreadable`은 `checkpoint-secrets.ts`로 옮겼다). 읽지 못한 지문은 같아도 믿지 않는다. Rust 엔진의 다시 켜기(복사 모드만 옮겼다)는 문서 지키기가 이미 `commit_docs`의 `spec_basis`·`call_guarded`를 지나 이 확인을 한다. 트러블슈팅 1160.
