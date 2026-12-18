@@ -76,8 +76,8 @@ class FakeClient implements DeskClient {
       throw new StudioRequestError(error, 409);
     }
   }
-  async routingStats() {
-    this.#record('routingStats');
+  async routingStats(from?: string) {
+    this.#record('routingStats', from);
     return { rows: [], excluded: { asks: 0, unfinished: 0 }, byAccount: [{ backend: 'claude-code', runs: 4, passed: 3, failed: 1, errors: 0, passRate: 0.75, averageTokens: 20_000 }] };
   }
   async tokenReport(projectId: string, from?: string) {
@@ -1418,11 +1418,15 @@ describe('desk 작업대: 기록 화면과 세션 자세히(#891)', () => {
     const ctx = setup();
     ctx.io.type('\x02h');
     await tick();
-    expect(ctx.client.recordCalls.map(([name]) => name)).toEqual(['routingStats']);
+    // 처음은 최근 30일이다
+    const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+    expect(ctx.client.recordCalls).toEqual([['routingStats', expect.stringMatching(iso)]]);
+    const month = ctx.client.recordCalls[0]![1] as string;
+    expect(Math.round((Date.now() - Date.parse(month)) / 86_400_000)).toBe(30);
     expect(plain(ctx)).toMatch(/Claude · 기본\s+4/);
     ctx.io.type('\t');
     await tick();
-    expect(ctx.client.recordCalls.at(-1)).toEqual(['tokenReport', 'p1', undefined]);
+    expect(ctx.client.recordCalls.at(-1)).toEqual(['tokenReport', 'p1', expect.stringMatching(iso)]);
     expect(plain(ctx)).toContain('합계 5만 토큰');
     ctx.io.type('q');
     await tick();
@@ -1451,6 +1455,32 @@ describe('desk 작업대: 기록 화면과 세션 자세히(#891)', () => {
     await tick();
     expect(ctx.client.recordCalls.slice(-2)).toEqual([['restoreCheckpoint', 'a', 'c0ffee11'], ['session', 'a']]);
     expect(plain(ctx)).toContain('되돌리기를 시작했습니다');
+  });
+
+  it('기간을 바꾼 뒤 늦게 온 앞 기간의 AI별 결과는 버린다', async () => {
+    const ctx = setup();
+    const answers: Array<(stats: unknown) => void> = [];
+    const asked: Array<string | undefined> = [];
+    Object.assign(ctx.client, {
+      routingStats: (from?: string) => {
+        asked.push(from);
+        return new Promise((resolve) => answers.push(resolve));
+      },
+    });
+    const stats = (runs: number) => ({ rows: [], excluded: { asks: 0, unfinished: 0 }, byAccount: [{ backend: 'claude-code', runs, passed: runs, failed: 0, errors: 0, passRate: 1 }] });
+    ctx.io.type('\x02h');
+    await tick();
+    ctx.io.type('d');
+    await tick();
+    expect(asked).toHaveLength(2);
+    // 7일 답이 먼저, 30일 답이 나중에 온다
+    answers[1]!(stats(7));
+    await tick();
+    answers[0]!(stats(30));
+    await tick();
+    const screen = plain(ctx);
+    expect(screen.slice(screen.lastIndexOf('최근 7일'))).toMatch(/Claude · 기본\s+7/);
+    expect(screen.slice(screen.lastIndexOf('최근 7일'))).not.toMatch(/Claude · 기본\s+30/);
   });
 
   it('기록 API를 모르는 옛 손님이면 기록 화면에 그 까닭을 보인다', async () => {

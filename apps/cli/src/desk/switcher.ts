@@ -4,7 +4,7 @@
  * 키를 받아 다음 상태와 고른 세션을 돌려주는 순수 함수다. 고른 세션을 칸에 여는 일은 keys.ts가 한다
  */
 import { fit, fitAnsi, stringWidth, type Rect } from './screen';
-import { agentStatus, backendLabel, byUrgency, deskSessions } from './sidebar';
+import { agentStatus, backendLabel, byUrgency, deskSessions, titleTails } from './sidebar';
 import { fg, RESET, type Theme } from './theme';
 import type { DeskItem } from './types';
 import { statusMark } from './widgets';
@@ -44,8 +44,10 @@ export function switcherEntries(source: SwitcherSource): DeskItem[] {
     .map((entry) => entry.item);
   const words = switcher.query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return ordered;
+  // 보이는 꼬리("#b917", "9/30")로도 찾는다
+  const tails = titleTails(sessions);
   return ordered.filter((item) => {
-    const text = `${item.title} ${item.projectName} ${backendLabel(item.backend)} ${item.backend ?? ''}`.toLowerCase();
+    const text = `${item.title} ${tails.get(item.id) ?? ''} ${item.projectName} ${backendLabel(item.backend)} ${item.backend ?? ''}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
 }
@@ -83,6 +85,8 @@ export function renderSwitcher(source: SwitcherSource, rect: Pick<Rect, 'w' | 'h
   const flagged = new Set(source.flagged ?? []);
   const unseen = new Set(source.unseenDone ?? []);
   const lines: string[] = [];
+  // 같은 프로젝트의 같은 제목은 끝에 가르는 꼬리(사이드바와 같다)
+  const tails = titleTails(deskSessions(source.items));
   const prompt = ` 찾기 › ${switcher.query}`;
   lines.push(fit(prompt, rect.w));
   lines.push(fitAnsi(`${muted} ${entries.length}개 · 급한 순${RESET}`, rect.w));
@@ -95,7 +99,7 @@ export function renderSwitcher(source: SwitcherSource, rect: Pick<Rect, 'w' | 'h
     const chosen = offset + at === index;
     const mark = flagged.has(item.id) ? `${fg(theme, 'yellow')}!${RESET}` : ' ';
     const head = chosen ? `${fg(theme, 'accent')}›${RESET}` : ' ';
-    const text = ` ${head}${mark}${statusMark(status, theme)} ${status.label.padEnd(5, ' ')} ${chosen ? '\x1b[1m' : ''}${item.title}${RESET} ${muted}· ${item.projectName} · ${backendLabel(item.backend)}${RESET}`;
+    const text = ` ${head}${mark}${statusMark(status, theme)} ${status.label.padEnd(5, ' ')} ${chosen ? '\x1b[1m' : ''}${item.title}${RESET}${tails.has(item.id) ? ` ${muted}${tails.get(item.id)}${RESET}` : ''} ${muted}· ${item.projectName} · ${backendLabel(item.backend)}${RESET}`;
     lines.push(fitAnsi(text, rect.w));
   }
   while (lines.length < rect.h) lines.push(' '.repeat(rect.w));

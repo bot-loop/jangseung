@@ -31,7 +31,7 @@
  * 그 화면이 받고(changes.ts), 앞글쇠 다음 다른 화면 키는 지금 변경을 닫고 그 일을 한다. 앞글쇠 다음 d는 닫는다
  */
 import { openAgentTree, treeKey, type AgentTreeState } from './agent-tree';
-import { needsYou } from './cards';
+import { needsYou, staleFailure } from './cards';
 import { changesKey, changesPaste, type ChangesEffect, type ChangesState } from './changes';
 import { fleetsKey, fleetsPaste, openFleets, type FleetsEffect, type FleetsState } from './fleets';
 import { folderKey, folderPaste, openFolder, type FolderEffect, type FolderState } from './folder';
@@ -964,10 +964,11 @@ function commandKey(start: DeskState, key: string, effects: Effect[]): DeskState
  * 다음에 볼 세션(#922, 앞글쇠 다음 j): 손댈 것·오류·안 본 끝남, 그다음 알린 뒤 보지 않은 세션을 급한 순으로 고른다.
  * 고른 칸이 그 가운데 하나면 그다음 것이다(다시 누르면 돈다)
  */
-function nextWaiting(state: DeskState): string | undefined {
+function nextWaiting(state: DeskState, now = Date.now()): string | undefined {
   const unseen = new Set(state.unseenDone ?? []);
   const flagged = new Set(state.flagged ?? []);
-  const candidates = byUrgency(deskSessions(state.items), unseen).filter((item) => urgencyRank(item, unseen.has(item.id)) >= 2 || flagged.has(item.id));
+  // 7일 넘게 지난 실패는 확인 필요와 같이 건너뛴다(표시해 둔 것은 간다)
+  const candidates = byUrgency(deskSessions(state.items), unseen).filter((item) => flagged.has(item.id) || (urgencyRank(item, unseen.has(item.id)) >= 2 && !staleFailure(item, now)));
   if (candidates.length === 0) return undefined;
   const current = state.focus < state.layout ? state.slots[state.focus] : undefined;
   const at = candidates.findIndex((item) => item.id === current);
@@ -1103,7 +1104,7 @@ function spaceKey(state: DeskState, key: string, effects: Effect[]): DeskState {
   }
   // 확인 필요 줄의 번호(#934): 그 세션을 고른다. 여는 것은 Enter다(CLI에는 아무 키도 보내지 않는다)
   if (/^[1-9]$/.test(key)) {
-    const entry = needsYou(state)[Number(key) - 1];
+    const entry = needsYou(state, Date.now())[Number(key) - 1];
     return entry ? { ...base, selected: entry.index } : base;
   }
   if (key === '\r' || key === '\n' || key === 'n' || key === 'p' || key === 'r' || key === ',' || key === '?' || key === 'c' || key === 'g' || key === 'i' || key === 'e' || key === 'f' || key === 'v' || key === 'a' || key === 'd' || key === 'm') return commandKey(base, key, effects);

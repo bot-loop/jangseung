@@ -181,6 +181,19 @@ function needsAttention(item: DeskItem): boolean {
   return status.tone === 'warn' || status.tone === 'fail';
 }
 
+/** 확인 필요·다음 확인(j)에서 접는 실패의 나이: 마지막 소식이 이보다 오래된 실패·오류 */
+export const STALE_FAILURE_MS = 7 * 86_400_000;
+
+/**
+ * 오래 지나 확인 필요에서 접는 실패인가: 실패·오류이고 마지막 소식이 7일보다 오래됐다. 사람을 기다리는 것(권한·질문·입력)은
+ * 접지 않고, 시각을 모르면 접지 않는다(모르면 보인다). 사이드바·빠른 전환에는 그대로 있다
+ */
+export function staleFailure(item: DeskItem, now: number): boolean {
+  if (headStatus(item).tone !== 'fail') return false;
+  const last = lastSignal(item);
+  return last !== undefined && now - last > STALE_FAILURE_MS;
+}
+
 /** 마지막 소식 시각: 지금 도구의 때와 마지막 활동 가운데 늦은 것 */
 function lastSignal(item: DeskItem): number | undefined {
   const times = [item.now?.at, item.lastActivityAt].map((iso) => (iso ? Date.parse(iso) : NaN)).filter(Number.isFinite);
@@ -625,10 +638,10 @@ export const NEEDS_YOU_MAX = 9;
  * 확인 필요(#934): 권한·질문·입력을 기다리거나 오류·검증 실패·확인 필요인 세션을 스페이스와 상관없이 모은다.
  * 사람을 기다리는 것이 먼저, 같은 정도면 받은 차례다. 스페이스 화면 맨 위에 번호를 달아 보이고 숫자키로 고른다
  */
-export function needsYou(state: Pick<DeskState, 'items'>): NeedsYouEntry[] {
+export function needsYou(state: Pick<DeskState, 'items'>, now: number): NeedsYouEntry[] {
   return deskSessions(state.items)
     .map((item, index) => ({ item, index, status: headStatus(item) }))
-    .filter((entry) => needsAttention(entry.item))
+    .filter((entry) => needsAttention(entry.item) && !staleFailure(entry.item, now))
     .map((entry, order) => ({ entry, order, rank: entry.status.tone === 'warn' && attentionKind(entry.item) ? 0 : 1 }))
     .sort((a, b) => a.rank - b.rank || a.order - b.order)
     .map(({ entry }) => entry)
@@ -639,9 +652,11 @@ export function needsYou(state: Pick<DeskState, 'items'>): NeedsYouEntry[] {
 const NEEDS_YOU_SHOWN = 3;
 
 /** 스페이스 화면 맨 위의 확인 필요 줄. 없으면 빈 배열 */
-function needsYouLines(state: DeskState, width: number, theme: Theme): string[] {
-  const list = needsYou(state);
-  if (list.length === 0) return [];
+function needsYouLines(state: DeskState, width: number, theme: Theme, now: number): string[] {
+  const list = needsYou(state, now);
+  const folded = deskSessions(state.items).filter((item) => needsAttention(item) && staleFailure(item, now)).length;
+  const foldNote = folded > 0 ? [compose([{ text: `  7일 넘게 지난 실패 ${folded}개는 접었습니다(사이드바에 있습니다)`, color: 'muted' }], width, theme)] : [];
+  if (list.length === 0) return foldNote;
   const lines = [compose([{ text: `  확인 필요 ${list.length}`, color: 'yellow', bold: true }, { text: '  숫자로 고르고 Enter로 그 칸에 열기', color: 'muted' }], width, theme)];
   for (const [at, entry] of list.slice(0, NEEDS_YOU_SHOWN).entries()) {
     const picked = entry.index === state.selected;
@@ -664,7 +679,7 @@ function needsYouLines(state: DeskState, width: number, theme: Theme): string[] 
     );
   }
   if (list.length > NEEDS_YOU_SHOWN) lines.push(compose([{ text: `   외 ${list.length - NEEDS_YOU_SHOWN}개 · 숫자 ${list.length === NEEDS_YOU_SHOWN + 1 ? list.length : `${NEEDS_YOU_SHOWN + 1}~${list.length}`}로 고르기`, color: 'muted' }], width, theme));
-  return lines;
+  return [...lines, ...foldNote];
 }
 
 /** 스페이스 화면에 놓일 세션들(고른 세션이 든 스페이스). 스페이스 화면이 아니어도 돌려준다 */
@@ -711,7 +726,7 @@ export function spaceScreen(state: DeskState, rect: Rect, now = Date.now()): Spa
     return { lines, cards };
   }
   // 확인 필요 줄(#934): 손댈 세션이 있으면 스페이스와 상관없이 맨 위에
-  const needs = needsYouLines(state, rect.w, theme);
+  const needs = needsYouLines(state, rect.w, theme, now);
   if (needs.length) lines.push(...needs, blank);
   lines.push(fitAnsi(`  ${BOLD}${fg(theme, 'text')}${space.name}${RESET}  ${muted}에이전트 ${space.sessions.length}${RESET}`, rect.w), blank);
 

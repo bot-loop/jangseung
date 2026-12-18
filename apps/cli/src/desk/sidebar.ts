@@ -423,6 +423,7 @@ export function sidebarRows(
   side: { fold?: SideFold; agent?: string } = {},
 ): SidebarRow[] {
   const sessions = deskSessions(items);
+  const tails = titleTails(sessions);
   const muted = fg(theme, 'muted');
   const folder: SidebarRow = { text: fitAnsi(`${fg(theme, 'accent')} + 폴더 열기${RESET}`, width), selected: false, action: 'folder' };
   if (sessions.length === 0) {
@@ -455,7 +456,10 @@ export function sidebarRows(
       const marksWidth = (tag ? stringWidth(tag.text) : 0) + (flag ? 1 : 0) + (slot ? String(slot).length : 0) + Math.max(0, parts.length - 1);
       // 좁으면 제목 끝에 …를 붙여 잘렸다는 것을 보인다(#944)
       const room = (marksWidth && marksWidth + 3 < width ? width - marksWidth - 2 : width) - 5;
-      const line = `   ${statusMark(agentStatus(item, { unseen: unseen.has(item.id) }), theme)} ${ellipsize(item.title, room)}`;
+      // 같은 제목끼리는 끝에 가르는 꼬리를 붙인다(자리가 모자라면 붙이지 않는다)
+      const tail = tails.get(item.id);
+      const title = tail && room >= stringWidth(tail) + 5 ? `${ellipsize(item.title, room - stringWidth(tail) - 1)} ${muted}${tail}${RESET}` : ellipsize(item.title, room);
+      const line = `   ${statusMark(agentStatus(item, { unseen: unseen.has(item.id) }), theme)} ${title}`;
       const shown = sideAgents(item, side.fold);
       // 고른 서브에이전트 줄이 지금 보이면 그 줄이 고른 줄이다(세션 줄은 고른 줄이 아니다)
       const picked = index === selected && side.agent !== undefined && shown?.agents.some((agent) => agent.id === side.agent) ? side.agent : undefined;
@@ -493,6 +497,29 @@ function branchLine(item: DeskItem, width: number, theme: Theme): string | undef
   const shown = branch && room >= 2 ? ellipsize(`⎇ ${branch}`, room) : '';
   const parts = [shown ? `${muted}${shown}${RESET}` : '', shown && countText ? `${muted} · ${RESET}` : '', countText ? `${countColor}${countText}${RESET}` : ''].join('');
   return parts ? fitAnsi(`${lead}${parts}`, width) : undefined;
+}
+
+/**
+ * 같은 프로젝트에서 제목이 똑같은 세션을 가르는 꼬리(세션 id → 꼬리). 묶음 안의 마지막 활동 날짜("M/D", 이 컴퓨터 시각)가 모두 다르면
+ * 날짜를, 하나라도 겹치거나 모르면 묶음 모두에 id 앞 네 자리("#b917")를 붙인다. 제목이 하나뿐인 세션은 꼬리가 없다
+ */
+export function titleTails(items: readonly DeskItem[]): Map<string, string> {
+  const groups = new Map<string, DeskItem[]>();
+  for (const item of items) {
+    const key = `${item.projectName}\u0000${item.title}`;
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  const tails = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const days = group.map((item) => {
+      const at = new Date(item.lastActivityAt);
+      return Number.isFinite(at.getTime()) ? `${at.getMonth() + 1}/${at.getDate()}` : undefined;
+    });
+    const byDay = days.every((day) => day !== undefined) && new Set(days).size === days.length;
+    group.forEach((item, at) => tails.set(item.id, byDay ? days[at]! : `#${item.id.slice(0, 4)}`));
+  }
+  return tails;
 }
 
 /** 넘치면 …로 줄인다 */

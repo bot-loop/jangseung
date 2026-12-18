@@ -162,6 +162,7 @@ describe('스튜디오 손님', () => {
     };
     const client = new StudioClient({ origin, token: 't' });
     await client.routingStats();
+    await client.routingStats('2026-10-16T00:00:00.000Z');
     await client.tokenReport('p 1', '2026-10-16T00:00:00.000Z');
     await client.tokenReport('p1');
     await client.session('s/1');
@@ -175,6 +176,7 @@ describe('스튜디오 손님', () => {
     await client.resolveFinding('s1', { round: 2, findingIndex: 0, reason: '오탐' });
     expect(seen.map((entry) => `${entry.method} ${entry.url}`)).toEqual([
       'GET /api/routing/stats',
+      'GET /api/routing/stats?from=2026-10-16T00%3A00%3A00.000Z',
       'GET /api/projects/p%201/token-report?from=2026-10-16T00%3A00%3A00.000Z',
       'GET /api/projects/p1/token-report',
       'GET /api/sessions/s%2F1',
@@ -187,9 +189,9 @@ describe('스튜디오 손님', () => {
       'POST /api/sessions/s1/review',
       'POST /api/sessions/s1/review/resolve',
     ]);
-    expect(JSON.parse(seen[9]!.body)).toEqual({ pullRequest: true });
-    expect(JSON.parse(seen[10]!.body)).toEqual({ restart: true });
-    expect(JSON.parse(seen[11]!.body)).toEqual({ round: 2, findingIndex: 0, reason: '오탐' });
+    expect(JSON.parse(seen[10]!.body)).toEqual({ pullRequest: true });
+    expect(JSON.parse(seen[11]!.body)).toEqual({ restart: true });
+    expect(JSON.parse(seen[12]!.body)).toEqual({ round: 2, findingIndex: 0, reason: '오탐' });
   });
 
   it('설정 화면이 계정·로그인·규칙을 다루는 요청을 보낸다(#890)', async () => {
