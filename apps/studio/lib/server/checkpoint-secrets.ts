@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { CheckpointError, type CheckpointStore } from '@jangseung/agent';
+import { CheckpointError, type CheckpointStore, type SecretFinder } from '@jangseung/agent';
 import { Redactor, resolveSecrets } from '@jangseung/sandbox';
 import { parseSpec, SPEC_FILE, type LoadedProject, type SecretSpec } from '@jangseung/spec';
 
@@ -111,6 +111,23 @@ async function checkpointDeclaredSecrets(checkpoints: CheckpointStore, sha: stri
 }
 
 /**
+ * 작업 복사본 studio.yaml의 지문(#1879). 링크 자신과 가리키는 곳을 함께 보고, 장치·inode·크기·수정·변경 시각(나노초)을 담는다.
+ * 선언을 바꿨다 되돌려도 변경 시각이 남아 달라진다. 읽지 못하면 그 까닭이 지문이다(던지지 않는다). 없는 파일은 `x:ENOENT`다
+ */
+export async function secretSpecStamp(root: string): Promise<string> {
+  const file = path.join(root, SPEC_FILE);
+  const describeInfo = (info: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  const failed = (error: unknown) => `x:${(error as NodeJS.ErrnoException).code ?? String(error)}`;
+  const [link, target] = await Promise.all([lstat(file, { bigint: true }).then(describeInfo, failed), stat(file, { bigint: true }).then(describeInfo, failed)]);
+  return `${link}|${target}`;
+}
+
+/** 지문에 "없음" 말고 읽지 못한 까닭(`x:EACCES` 등)이 들어 있는가. 읽지 못한 지문은 같아도 그대로라고 믿지 않는다 */
+export function stampUnreadable(stamp: string): boolean {
+  return stamp.split('|').some((part) => part.startsWith('x:') && part !== 'x:ENOENT');
+}
+
+/**
  * 다시 켜기에서 게이트 없이 남기는 체크포인트의 시크릿 찾기(#1859). 찾는 선언은 **버리기 전 작업 복사본의 선언 ∪ 마지막 체크포인트(sha)의 선언**이다.
  * 작업 복사본에서만 선언을 지워도 체크포인트가 선언한 시크릿의 값을 찾는다. 체크포인트에만 있는 이름의 값은 작업 복사본의 값과 같은 곳(서버 환경 변수·시크릿 파일)에서 찾는다.
  * 선언을 읽지 못했거나 체크포인트에만 있는 이름의 값을 찾지 못하면(값이 없으면 찾을 수 없다) `known: false`이고 `find`는 부르면 던진다:
@@ -121,14 +138,15 @@ export async function resumeSecretFinder(
   sha: string,
   workingProject: LoadedProject,
   workingSecrets: Record<string, string>,
-): Promise<ResumeSecretFinder> {
-  const unknown = (reason: string): ResumeSecretFinder => ({
-    known: false,
-    reason,
-    find: () => {
+  /** 작업 복사본 studio.yaml의 지문. `workingProject`를 읽기 **전에** 잡은 것이다(#1907). 커밋 직전에 `basisUnchanged`가 다시 본다 */
+  workingSpecStamp: string,
+): Promise<ResumeSecretFinder & { find: SecretFinder }> {
+  const unknown = (reason: string): ResumeSecretFinder & { find: SecretFinder } => {
+    const find: SecretFinder = () => {
       throw new CheckpointError(CHECKPOINT_SECRETS_UNKNOWN);
-    },
-  });
+    };
+    return { known: false, reason, find };
+  };
   const declared = await checkpointDeclaredSecrets(checkpoints, sha);
   if (!declared.ok) return unknown(declared.reason);
   const extra = declared.secrets.filter(([name]) => !(name in workingSecrets));
@@ -142,7 +160,14 @@ export async function resumeSecretFinder(
     }
   }
   const redactor = new Redactor({ ...extraValues, ...workingSecrets });
-  return { known: true, find: (text) => redactor.find(text) };
+  const find: SecretFinder = (text) => redactor.find(text);
+  // 찾기를 만든 근거(선언을 읽기 전에 잡은 지문)를 찾기와 묶는다(#1907, ADR-358): 지문이 달라졌거나 읽지 못하면 커밋하지 않는다(모르는 입력은 닫는다)
+  find.basisUnchanged = async () => {
+    if (stampUnreadable(workingSpecStamp)) return false;
+    const now = await secretSpecStamp(workingProject.root);
+    return now === workingSpecStamp && !stampUnreadable(now);
+  };
+  return { known: true, find };
 }
 
 /**

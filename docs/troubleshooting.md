@@ -12050,8 +12050,27 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
   - 잡힘, Rust 엔진: 훅 감싸개가 늘 `current: true` → 게이트 체크포인트·문서 지키기·직접 수정·`checkpoint_hooks` 단위 시험 각 1개(모두 4개). 문서 지키기·직접 수정이 `hasBeforeCommit`을 보내지 않기 → 문서 지키기 1개·직접 수정 1개. 게이트 체크포인트의 `hasBeforeCommit`을 빼는 변이는 따로 하지 않았다(첫 변이의 감싸개가 같은 시험을 잡는다).
   - 잡힘, Node: 찾기에 근거를 달지 않기 → 새 시험 3개(문서·직접 수정·게이트). 근거 확인이 늘 참 → 3개. `hasBeforeCommit`을 보내지 않기 → 새 시험 3개와 `checkpoints.test.ts` 4개. 훅이 던지면 그대로로 읽기 → `checkpoints.test.ts` 2개. `commitPaths`의 훅만 빼기 → `sessions-midsession-secret-decl` 2개·`checkpoints.test.ts` 2개.
   - **살아남음, Node 둘**: ① 지문을 찾기를 만들기 전이 아니라 만든 뒤에 잡기, ② 읽지 못한 지문(`x:EACCES` 등)을 그대로로 믿기. 찾기를 만드는 도중에 파일을 바꿀 결정적인 자리가 없어 시험이 가르지 못한다. ②는 읽지 못하는 선언이면 찾기를 만드는 단계에서 이미 확인하지 못함으로 거절되므로 두 번째 겹이다. Rust 엔진에서 지문을 읽기 전에 잡는 일은 게이트 체크포인트 시험이 `tracked` 호출 자리(확인보다 앞)에서 바꾸는 것으로만 본다.
-- 남은 것: ADR-358의 한계를 본다. 다시 켜기의 문서 지키기·직접 수정(`resumeSecretFinder`)에는 이 확인을 달지 않았다. 진짜 claude·desk·docker로는 돌려 보지 않았다.
+- 남은 것: ADR-358의 한계를 본다. 다시 켜기의 문서 지키기·직접 수정(`resumeSecretFinder`)에 확인을 달지 않은 한계는 1160에서 닫았다. 진짜 claude·desk·docker로는 돌려 보지 않았다.
 - 교훈: "찾기를 만든 근거"는 값이 아니라 **언제의 무엇을 읽었는가**까지 찾기와 함께 들고 다녀야 한다. 커밋 직전에 같은 것을 다시 읽어 견주고, 견줄 수 없으면 통과가 아니라 모른다로 닫는다.
+
+## 1160. 다시 켜기의 시크릿 찾기는 만든 근거를 들고 다니지 않아 찾기를 만든 뒤 studio.yaml이 바뀌어도 커밋했다(#1907, 1140의 남은 틈)
+- 증상: 1140(ADR-358)은 세션 중의 찾기(`checkpointFindSecrets`)에 `basisUnchanged`를 달았지만, 이어서 작업하기(`resumeSession`)가 쓰는 `resumeSecretFinder`는 지문을 들고 다니지 않았다. 코어는 `hasBeforeCommit`이 없는 호출에서 확인을 건너뛰므로, 이 경로의 체크포인트(복사 모드의 문서 지키기, 내 폴더 방식의 직접 수정)는 찾기를 만든 뒤 커밋하기 전에 `studio.yaml`이 시크릿을 새로 선언하고 그 값이 든 파일이 있어도 커밋했다. 시험으로 재현했다. 실제 세션에서 겪은 일은 아니다.
+- 이어받기 경로에서 찾기로 커밋하는 호출(Node `sessions.ts`의 `resumeSession`, 한 곳에서 만든 찾기 하나를 둘이 쓴다):
+
+  | 호출 | 찾기 | 지문 확인(고치기 전 → 후) |
+  |---|---|---|
+  | `commitLocalEdits` → `commit` / `commitPaths` (내 폴더 방식, 직접 수정) | `resumeSecretFinder` | 없음 → 있음 |
+  | `discardWorkingCopy` → `protectPendingDocsBeforeDiscard` → `commitPaths` (복사 모드, 문서 지키기) | `resumeSecretFinder` | 없음 → 있음 |
+  | Rust 엔진 `resume_run::apply` → `discard_working_copy` → `commit_docs` → `commit_docs_with_basis` → `call_guarded("commitPaths")` (복사 모드만 옮겼다. 내 폴더 방식은 501) | 없음(값을 쥐지 않는다. 선언이 없음을 확인) | 이미 있음(`spec_basis`로 읽기 전에 잡고 `with_spec_guard`) |
+
+- 재현(고치기 전): `sessions-resume-secret-decl.test.ts`의 새 describe(`-t "#1907"`). `Redactor`를 감싸 커밋이 파일을 읽는 동안 불리는 `find`에서 `studio.yaml`을 시크릿 선언으로 바꿨다. 출력(새 시험 넷 중 오탐 확인 하나만 통과, 선언을 읽은 직후에 바꾸는 시험은 그 뒤에 더했다):
+  - 복사 모드: `AssertionError: expected 'commit 4cb4c54f…' not to contain 'pk_test_fake_1859_abcdef'` (문서 체크포인트 `지키기: 되돌리기 전에 문서를 체크포인트로 남긴다`에 `결제 키: pk_test_fake_…`가 들었다)
+  - 내 폴더 방식: 같은 단언이 실패(값이 든 파일이 `직접 수정` 체크포인트에 들었다)
+- 원인: 지문을 만드는 일(`secretSpecStamp`)이 `sessions.ts` 안에 있고 세션 중의 찾기(`refreshSessionSecrets`)만 불렀다. 이어받기의 찾기는 같은 "읽은 근거"를 들고 다니지 않았다.
+- 고침(ADR-358 덧붙임): `secretSpecStamp`·`stampUnreadable`을 `checkpoint-secrets.ts`로 옮겨 내보내고, `resumeSession`이 작업 복사본을 `loadProject`로 읽기 **전에** 지문을 잡아 `resumeSecretFinder`에 넘긴다. 돌려주는 찾기에 `basisUnchanged`를 달아 코어가 `hasBeforeCommit`을 보내게 한다(읽지 못한 지문은 같아도 그대로가 아니다. 두 엔진 같은 규칙: `x:ENOENT`만 "없음"). 선언을 확인하지 못한 찾기(`known: false`)는 부르면 던지므로 따로 달지 않았다.
+- 변이 확인(파일 복사본을 `mktemp -d`에 두고 되돌린 뒤 `cmp`로 대조): `basisUnchanged`를 달지 않기 → 새 시험 둘 실패(오탐 시험은 통과). 확인이 늘 참 → 둘 실패. 지문을 읽기 전이 아니라 읽은 뒤(찾기를 만들 때)에 잡기 → 선언을 읽은 직후에 바꾸는 새 시험이 실패. **살아남음**: 읽지 못한 지문(`x:EACCES` 등)을 그대로로 믿기. 읽지 못하는 선언이면 찾기를 만드는 단계에서 이미 확인하지 못함으로 거절되므로 두 번째 겹이고, 시험이 가르지 못한다(1140과 같다).
+- 코어에서 "확인 없는 커밋 허용"을 목록으로 좁히기(이슈의 둘째 기대)는 하지 않았다. 조사: 시크릿 찾기(`hasFindSecrets: true`)를 쓰는 운영 호출은 이제 Node 다섯 곳(`commit`·`commitPaths`가 게이트·문서 체크포인트·되돌리기의 문서 지키기·직접 수정·다시 켜기) 모두 `hasBeforeCommit: true`를 보낸다. 확인 없이 `hasFindSecrets: true`로 커밋하는 곳은 `packages/agent/src/checkpoints.test.ts` 등 시험과 Rust의 `commit_checkpoint`(시험 전용 얇은 감싸개)뿐이다. 코어를 "찾기가 있는데 확인이 없으면 거절"로 바꾸면 그 시험이 모두 바뀐다. 이 PR에서 하지 않고 따로 이슈로 둔다.
+- 교훈: 한 곳(`checkpointFindSecrets`)에 확인을 달면 같은 찾기를 만드는 다른 곳이 남는다. 코어가 확인을 호출자의 신고(`hasBeforeCommit`)에 맡기는 한, 새 호출이 생길 때마다 신고를 빠뜨릴 수 있다.
 
 ## 1170. 시크릿 찾기를 쓰는 커밋이 커밋 직전 확인(`hasBeforeCommit`)을 신고하지 않아도 코어가 확인 없이 커밋했다(#1911)
 

@@ -63,7 +63,7 @@ import {
 import { advanceSandboxLink, newSandboxLinkTracker, sameSandboxLink, type SandboxProbe } from '@/lib/sandbox-link';
 import { cleanSessionLabel, sessionLabelProblem } from '@/lib/session-label';
 import { authConfig, PREVIEW_COOKIE, signPreviewGrant, verifyPreviewGrant } from './auth';
-import { CHECKPOINT_SECRETS_UNKNOWN, GATE_SECRETS_UNKNOWN, resumeSecretFinder, SECRETS_UNREDACTED_NOTICE, sessionSecretFinder, type SessionSecretFinder } from './checkpoint-secrets';
+import { CHECKPOINT_SECRETS_UNKNOWN, GATE_SECRETS_UNKNOWN, resumeSecretFinder, SECRETS_UNREDACTED_NOTICE, secretSpecStamp, sessionSecretFinder, stampUnreadable, type SessionSecretFinder } from './checkpoint-secrets';
 import { readRevocations } from './auth-state';
 import { resolveArtifact, saveArtifact } from './artifacts';
 import { servicesWithPassedGateTests, type DeclaredGateTest } from './gate-test-evidence';
@@ -1297,6 +1297,8 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     // 아래에서 남은 변경(게이트를 거치지 않았다)을 버리므로 여기서 읽은 값에는 버릴 변경의 설정이 들어 있을 수 있다(#1856). 버린 뒤 다시 읽는다
     // studio.yaml 형식이 틀리면(도그푸딩 마찰 131) 사람이 직접 고쳐야 이어서 작업할 수 있다. 어느 필드가 틀렸는지는
     // SpecError.message에 이미 있으니, 고칠 수 있는 길(작업 복사본의 파일 경로, 되면 마지막 체크포인트 스냅샷 경로)만 덧붙인다
+    // 작업 복사본 studio.yaml의 지문은 선언을 읽기 전에 잡는다. 이어받기의 찾기가 커밋 직전에 다시 본다(#1907, ADR-358)
+    const specStamp = await secretSpecStamp(projectRoot);
     const earlyProject = await loadProject(projectRoot).catch(async (error: unknown) => {
       if (!(error instanceof SpecError)) throw error;
       throw new StudioError(400, `${error.message}\n\n${await describeSpecRecoveryHint(checkpoints, projectRoot)}`);
@@ -1316,7 +1318,7 @@ export async function resumeSession(id: string): Promise<SessionSnapshot> {
     let resumeDocsCheckpoint: Checkpoint | undefined;
     // 게이트 없이 남기는 체크포인트(직접 수정·문서 지키기)의 시크릿 찾기는 작업 복사본의 선언 ∪ 마지막 체크포인트의 선언으로 한다(#1859).
     // 작업 복사본에서만 선언을 지워도 체크포인트가 선언한 시크릿의 값을 찾는다. 체크포인트의 선언을 확인하지 못하면 찾기가 던진다(남길 파일이 있을 때만 막는다)
-    const finder = await resumeSecretFinder(checkpoints, previous.sha, earlyProject, earlySecrets);
+    const finder = await resumeSecretFinder(checkpoints, previous.sha, earlyProject, earlySecrets, specStamp);
     if (!finder.known) console.error(`[b-studio] 세션 ${id}의 마지막 체크포인트 시크릿 선언을 확인하지 못했습니다:`, finder.reason);
     if (local) {
       // 샌드박스를 멈춘 동안 IDE에서 고친 파일일 수 있어 버리지 않고 체크포인트로 남긴다
@@ -2160,23 +2162,6 @@ async function refreshSessionSecrets(session: Session): Promise<SessionSecretFin
     }
   }
   return finder;
-}
-
-/**
- * 작업 복사본 studio.yaml의 지문(#1879). 링크 자신과 가리키는 곳을 함께 보고, 장치·inode·크기·수정·변경 시각(나노초)을 담는다.
- * 선언을 바꿨다 되돌려도 변경 시각이 남아 달라진다. 읽지 못하면 그 까닭이 지문이다(던지지 않는다). 없는 파일은 `x:ENOENT`다
- */
-async function secretSpecStamp(root: string): Promise<string> {
-  const file = path.join(root, SPEC_FILE);
-  const describeInfo = (info: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-  const failed = (error: unknown) => `x:${(error as NodeJS.ErrnoException).code ?? String(error)}`;
-  const [link, target] = await Promise.all([lstat(file, { bigint: true }).then(describeInfo, failed), stat(file, { bigint: true }).then(describeInfo, failed)]);
-  return `${link}|${target}`;
-}
-
-/** 지문에 "없음" 말고 읽지 못한 까닭(`x:EACCES` 등)이 들어 있는가. 읽지 못한 지문은 같아도 그대로라고 믿지 않는다 */
-function stampUnreadable(stamp: string): boolean {
-  return stamp.split('|').some((part) => part.startsWith('x:') && part !== 'x:ENOENT');
 }
 
 /**
