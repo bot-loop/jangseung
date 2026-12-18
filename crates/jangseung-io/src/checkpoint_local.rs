@@ -1204,6 +1204,18 @@ impl Repo {
         }
     }
 
+    /// 커밋 직전 확인을 할지 정한다(#1911, **막는 쪽**). 시크릿 찾기를 쓴 커밋이 `hasBeforeCommit`을 신고하지 않았으면 확인할 수 없으니 커밋하지 않는다
+    /// (신고는 호출자가 하므로 빠뜨리면 #1879의 틈이 다시 생긴다. 모르는 것은 닫는다). 찾기를 쓰지 않는 커밋은 근거가 없어 확인하지 않는다
+    async fn check_basis_before_commit(&self, has_find_secrets: bool, has_before_commit: bool) -> Res<()> {
+        if has_before_commit {
+            self.assert_basis_current().await
+        } else if has_find_secrets {
+            fail(BASIS_CHANGED_REFUSED)
+        } else {
+            Ok(())
+        }
+    }
+
     /// 트리와 부모를 정해 커밋을 만들고, HEAD가 아직 그 부모일 때만 HEAD를 옮긴다(이슈 #706, 옛 `#commitTree`)
     async fn commit_tree(&self, tree: &str, parent: &str, message: &str, allow_empty: bool) -> Res<String> {
         if !allow_empty {
@@ -1293,7 +1305,7 @@ impl Repo {
         let tree = trim(&self.git(g!["write-tree"]).await?);
         let message_text = cg::commit_message(&message, text_body.as_deref(), &trailers);
         // 커밋 직전에 찾기를 만든 근거가 그대로인지 본다(#1879). 트리는 위에서 정해졌으니 이 뒤의 변경은 이 커밋에 들지 않는다
-        let basis = if has_before_commit { self.assert_basis_current().await } else { Ok(()) };
+        let basis = self.check_basis_before_commit(has_find_secrets, has_before_commit).await;
         let committed = match basis {
             Ok(()) => self.commit_tree(&tree, &parent, &message_text, allow_empty).await,
             Err(error) => Err(error),
@@ -1455,8 +1467,8 @@ impl Repo {
         let text_body = body.as_deref().map(|value| js::trim(value).to_owned());
         let message_text = cg::commit_message(&message, text_body.as_deref(), &trailers);
         // 커밋 직전에 찾기를 만든 근거가 그대로인지 본다(#1879). 거절하면 방금 스테이징한 이 경로들을 되돌려 둔다
-        if has_before_commit {
-            if let Err(error) = self.assert_basis_current().await {
+        if has_find_secrets || has_before_commit {
+            if let Err(error) = self.check_basis_before_commit(has_find_secrets, has_before_commit).await {
                 let _ = self.run_git_env(cat(vec![g!["reset", "-q", "--"], scoped]), &literal).await;
                 return Err(error);
             }
@@ -2203,6 +2215,42 @@ mod tests {
         let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
         let checkpoint = repo.commit(&json!({ "message": "m", "hasFindSecrets": true, "hasBeforeCommit": true })).await.expect("커밋된다");
         assert_ne!(checkpoint.get("sha").and_then(Value::as_str).unwrap(), before);
+    }
+
+    /// #1911: 찾기를 쓰면서 확인을 신고하지 않은 커밋은 훅이 답할 수 있어도 커밋하지 않는다(신고를 빠뜨린 호출이 확인 없이 지나가지 못하게)
+    #[tokio::test]
+    async fn 찾기를_쓰는데_커밋_직전_확인을_신고하지_않으면_커밋하지_않는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = race_repo(dir.path(), false, true);
+        let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
+        let result = repo.commit(&json!({ "message": "m", "hasFindSecrets": true })).await;
+        assert!(matches!(&result, Err(Fail::Checkpoint(message)) if message == BASIS_CHANGED_REFUSED), "{result:?}");
+        assert_not_committed(dir.path(), &before);
+    }
+
+    #[tokio::test]
+    async fn 경로_범위_커밋도_찾기를_쓰는데_확인을_신고하지_않으면_커밋하지_않는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = race_repo(dir.path(), false, true);
+        let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
+        let input = json!({ "paths": ["a.txt"], "message": "m", "hasFindSecrets": true, "tempIndexId": "t1" });
+        let result = repo.commit_paths(&input).await;
+        assert!(matches!(&result, Err(Fail::Checkpoint(message)) if message == BASIS_CHANGED_REFUSED), "{result:?}");
+        assert_not_committed(dir.path(), &before);
+    }
+
+    /// 찾기를 쓰지 않는 커밋은 확인할 근거가 없으니 신고 없이 그대로 커밋된다(이번 변경의 대상이 아니다)
+    #[tokio::test]
+    async fn 찾기를_쓰지_않는_커밋은_확인_신고_없이도_커밋된다() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = race_repo(dir.path(), false, true);
+        let before = git_text(dir.path(), &["rev-parse", "HEAD"]);
+        let checkpoint = repo.commit(&json!({ "message": "m" })).await.expect("커밋된다");
+        assert_ne!(checkpoint.get("sha").and_then(Value::as_str).unwrap(), before);
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut repo2 = race_repo(dir2.path(), false, true);
+        let input = json!({ "paths": ["a.txt"], "message": "m", "tempIndexId": "t1" });
+        assert!(!repo2.commit_paths(&input).await.expect("커밋된다").is_null());
     }
 
     #[tokio::test]

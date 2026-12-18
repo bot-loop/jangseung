@@ -112,7 +112,18 @@ fn excluded_only_hook() -> Hook {
 
 /// 진짜 훅 세트를 `intercept`로 감싼다
 fn hook_with(has_secrets: bool, on_committed: Option<OnCommitted>, intercept: Option<Intercept>) -> Hook {
-    let inner = checkpoint_hook(Arc::new(BackupIds::new()), has_secrets, on_committed);
+    let real = checkpoint_hook(Arc::new(BackupIds::new()), has_secrets, on_committed);
+    // 시험 전용 `commit_checkpoint`도 `hasBeforeCommit`을 신고한다(#1911: 찾기를 쓰는 커밋은 신고가 있어야 커밋된다). 진짜 `beforeCommit`은 엔진의 훅 세트(`with_spec_guard`)가 답하므로 여기서는 "그대로"로 답한다
+    let inner: Hook = Arc::new(move |request: String| {
+        let real = real.clone();
+        Box::pin(async move {
+            let parsed: Value = serde_json::from_str(&request).unwrap_or(Value::Null);
+            if parsed.get("op").and_then(Value::as_str) == Some("beforeCommit") {
+                return Some("{\"ok\":true,\"current\":true}".to_owned());
+            }
+            real(request).await
+        })
+    });
     match intercept {
         None => inner,
         Some(intercept) => Arc::new(move |request: String| {
