@@ -101,7 +101,7 @@ describe('관문 훅 답: 옛 TS가 낸 값과 키 순서까지 같다', () => {
     }
   });
 
-  it('대화 id는 텔레메트리·ping 말고 모든 훅에서 알리고, 기록이 던져도 답은 그대로다', async () => {
+  it('대화 id는 요청이 오간 뒤에 오는 훅(요청·쓰기 직전·턴 끝·실패 끝·활동)에서만 알리고, 기록이 던져도 답은 그대로다(#1953)', async () => {
     const newSeen: string[] = [];
     const newRoutes = terminalHookRoutes({ ...handlers({}), conversation: (id: string) => void newSeen.push(id) });
     for (const route of [...ROUTES, '/ping', '/v1/logs'] as const) {

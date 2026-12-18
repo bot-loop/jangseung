@@ -53,7 +53,7 @@ describe('API 오류로 턴이 끝났을 때의 훅(#1284)', () => {
 });
 
 describe('CLI 대화 id를 훅 입력에서 받는다(#872)', () => {
-  it('대화의 시작·요청·쓰기 직전·턴의 끝·알림·종료 훅의 session_id를 알린다. 텔레메트리·ping과 id 없는 입력은 알리지 않는다', async () => {
+  it('요청이 오간 뒤에만 오는 훅(요청·쓰기 직전·턴의 끝·활동·실패 끝)의 session_id를 알린다. 시작·알림·종료와 텔레메트리·ping, id 없는 입력은 알리지 않는다(#1953)', async () => {
     const seen: string[] = [];
     const routes = terminalHookRoutes(handlers({ conversation: (id) => void seen.push(id) }));
     await routes['/session-start']({ session_id: 'a1' });
@@ -68,7 +68,8 @@ describe('CLI 대화 id를 훅 입력에서 받는다(#872)', () => {
     await routes['/ping']({ session_id: 'x2' });
     await routes['/prompt']({ prompt: '고쳐줘' });
     await routes['/prompt']({ session_id: 42 });
-    expect(seen).toEqual(['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8']);
+    // 시작·알림·종료만 온 실행(요청 없이 끝남)은 대화 기록 파일이 없어 이어 붙일 수 없다. 앞서 기억한 대화를 덮으면 안 된다
+    expect(seen).toEqual(['a2', 'a3', 'a4', 'a7', 'a8']);
   });
 
   it('대화 id를 받다가 던져도 훅의 답은 그대로 간다(판정과 상관없는 기록이다)', async () => {

@@ -124,8 +124,9 @@ const readable = (meta: HookMeta | undefined): boolean => meta === undefined || 
 /** 훅 종류 → 처리. 핸들러가 던지면 훅 서버가 5xx로 답하고, 훅 스크립트는 CLI를 막지 않는다(판정은 호스트의 게이트가 한다). 막는 판정을 하는 요청 시작·쓰기 직전만은 던지면 막는 답을 준다(#1498) */
 export function terminalHookRoutes(handlers: TerminalGatewayHandlers, options: TerminalHookRouteOptions = {}): Record<`/${AgentHookEvent | 'ping'}` | '/v1/logs' | '/startup-check', (input: HookInput, meta?: HookMeta) => Promise<Record<string, unknown>>> {
   const routes = hookRoutes(handlers, options.env ?? process.env);
-  // CLI의 훅 입력에는 대화 id(session_id)가 실린다(Claude Code는 모든 훅, Codex도 같은 이름). 텔레메트리와 ping은 훅 입력이 아니다
-  for (const name of ['/session-start', '/prompt', '/pre-tool', '/stop', '/notification', '/session-end', '/stop-failure', '/activity'] as const) {
+  // CLI의 훅 입력에는 대화 id(session_id)가 실린다(Claude Code는 모든 훅, Codex도 같은 이름). 텔레메트리와 ping은 훅 입력이 아니다.
+  // 요청이 오간 뒤에만 오는 훅에서 기억한다(#1953): 시작·알림·종료만 오고 끝난 실행(요청 없이 나감)은 대화 기록 파일이 없어 이어 붙일 수 없는데, 그 id가 앞서 기억한 대화를 덮었다
+  for (const name of ['/prompt', '/pre-tool', '/stop', '/stop-failure', '/activity'] as const) {
     const route = routes[name];
     routes[name] = async (input, meta) => {
       if (typeof input.session_id === 'string' && input.session_id) {

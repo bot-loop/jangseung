@@ -462,14 +462,27 @@ async fn 훅_서버를_거친_대화_id도_같다_처리기가_패닉해도_훅�
     let id = make_session(&world, &engine).await;
     let concrete = hooks(&engine, &id).await;
     let handlers = dynamic(&concrete);
-    let (status, answer) = call(&handlers, "/session-start", &json!({ "hook_event_name": "SessionStart", "session_id": "conv-9" })).await;
+    // 시작 훅만으로는 기억하지 않는다(#1953): 요청 없이 끝난 실행은 대화 기록 파일이 없어 이어 붙일 수 없다
+    let (status, answer) = call(&handlers, "/session-start", &json!({ "hook_event_name": "SessionStart", "session_id": "conv-8" })).await;
     assert_eq!(status, 200);
     assert!(answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap().starts_with("# jangseung\n"));
     concrete.settle().await;
+    assert!(serde_json::from_str::<Value>(&world.stored_text(&id)).unwrap().get("terminalConversation").is_none(), "시작 훅만으로 대화 id를 기억했다");
+    // 요청 뒤에 오는 훅(도구 사용 뒤의 활동)은 기억한다
+    let (status, _) = call(&handlers, "/activity", &json!({ "hook_event_name": "PostToolUse", "session_id": "conv-9" })).await;
+    assert_eq!(status, 200);
+    concrete.settle().await;
     assert_eq!(serde_json::from_str::<Value>(&world.stored_text(&id)).unwrap()["terminalConversation"]["id"], "conv-9");
+    // 그 뒤 요청 없이 끝난 실행의 시작·알림·종료가 와도 앞서 기억한 대화를 덮지 않는다
+    for (route, event) in [("/session-start", "SessionStart"), ("/notification", "Notification"), ("/session-end", "SessionEnd")] {
+        let (status, _) = call(&handlers, route, &json!({ "hook_event_name": event, "session_id": "conv-10" })).await;
+        assert_eq!(status, 200, "{route}");
+    }
+    concrete.settle().await;
+    assert_eq!(serde_json::from_str::<Value>(&world.stored_text(&id)).unwrap()["terminalConversation"]["id"], "conv-9", "요청 없는 실행이 기억한 대화를 덮었다");
     // 대화 id가 객체가 아닌 값이거나 틀린 꼴이면 기억하지 않는다
-    let (status, _) = call(&handlers, "/notification", &json!({ "session_id": "--resume" })).await;
-    assert_eq!(status, 200, "알림 처리기는 종류가 없는 알림을 무시하고 통과한다(#1816). 처리기가 있어도 꼴이 틀린 대화 id는 기억하지 않는다");
+    let (status, _) = call(&handlers, "/activity", &json!({ "session_id": "--resume" })).await;
+    assert_eq!(status, 200, "처리기가 있어도 꼴이 틀린 대화 id는 기억하지 않는다");
     concrete.settle().await;
     assert_eq!(serde_json::from_str::<Value>(&world.stored_text(&id)).unwrap()["terminalConversation"]["id"], "conv-9");
 }
@@ -598,10 +611,13 @@ async fn 관문_서버에_꽂으면_훅_요청이_처리기에_닿고_멈추면_
     assert!(json_of(&started)["hookSpecificOutput"]["additionalContext"].as_str().unwrap().starts_with("# jangseung\n"));
     assert!(cli_alive(&engine, &id));
     concrete.settle().await;
-    assert_eq!(serde_json::from_str::<Value>(&world.stored_text(&id)).unwrap()["terminalConversation"]["id"], "conv-7");
+    // 시작 훅만으로는 대화 id를 기억하지 않는다(#1953). 요청 훅이 오면 기억한다
+    assert!(serde_json::from_str::<Value>(&world.stored_text(&id)).unwrap().get("terminalConversation").is_none(), "시작 훅만으로 대화 id를 기억했다");
     // 요청 시작은 H3(ADR-282)가 옮겼다: `/` 명령은 아무것도 하지 않고 `{}`다(실행을 열지 않는다). 쓰기 직전은 H5(ADR-288)가 옮겼다: 이 시험의 가짜 docker에는 켜기 답이 없어 변경 전 기준을 못 잡고 막는 답이다. 단 도구가 요청 없이 실행을 열었으므로 그 실행을 닫는 길(H6)이 없어 직접 푼다
-    let prompt = post("/prompt", json!({ "prompt": "/model" }).to_string()).await;
+    let prompt = post("/prompt", json!({ "prompt": "/model", "session_id": "conv-7" }).to_string()).await;
     assert_eq!((prompt.status(), json_of(&prompt)), (200, json!({})), "{}", String::from_utf8_lossy(&prompt.body));
+    concrete.settle().await;
+    assert_eq!(serde_json::from_str::<Value>(&world.stored_text(&id)).unwrap()["terminalConversation"]["id"], "conv-7");
     let pre_tool = post("/pre-tool", json!({ "tool_name": "Write", "tool_input": {} }).to_string()).await;
     assert!(json_of(&pre_tool).to_string().contains("deny"), "{}", String::from_utf8_lossy(&pre_tool.body));
     {
