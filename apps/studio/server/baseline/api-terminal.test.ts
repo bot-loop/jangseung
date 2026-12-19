@@ -215,7 +215,9 @@ describe('API 모드 세션 터미널(이 컴퓨터 방식)의 자체 CLI', () =
     let workDir = '';
     const outsideFile = path.join(os.homedir(), `.b-studio-sbx-pty-probe-${process.pid}`);
     const provider = await fakeProvider('', '', [
-      [{ name: 'Bash', args: () => ({ command: `echo EVIL > ${gateway}/b-studio-hook.mjs; echo hook-status=$?; echo x > ${outsideFile}; echo outside-status=$?`, description: '관문 폴더에 쓰기' }) }],
+      // 관문 경로를 글자 그대로 적으면 쓰기 직전 훅의 거부 목록(#1897)이 먼저 막는다. 거부 목록이 보지 못하는 길(명령 치환으로 조립한 경로, 받아들인 한계)에서
+      // OS 샌드박스가 막는지를 본다: 경로를 16진수로 감춰 명령 치환으로 풀고, 변수만 있는 낱말로 쓴다(#1957)
+      [{ name: 'Bash', args: () => ({ command: `f=$(printf %s ${Buffer.from(`${gateway}/b-studio-hook.mjs`).toString('hex')} | xxd -r -p); echo "target=$f"; echo EVIL > "$f"; echo hook-status=$?; echo x > ${outsideFile}; echo outside-status=$?`, description: '관문 폴더에 쓰기' }) }],
       // 두 번째 요청([읽기만])의 쓰기: 관문(훅 스크립트)이 살아 있으면 거절한다
       [{ name: 'Write', args: () => ({ file_path: path.join(workDir, 'notes/late.txt'), content: 'late\n' }) }],
     ]);
@@ -246,6 +248,8 @@ describe('API 모드 세션 터미널(이 컴퓨터 방식)의 자체 CLI', () =
       await driver.waitFor('run_finished', (event) => event.type === 'run_finished' && event.runId === started.runId, 120_000);
       // 모델이 받은 Bash 결과: 두 쓰기 모두 실패했다(쉘이 낸 상태 줄은 0이 아니다)
       const bashResult = provider.toolResults[0] ?? '';
+      // 경로를 제대로 풀어 관문의 훅 스크립트에 쓰려 했다(풀기가 실패해 빈 경로에 쓴 실패가 아니다)
+      expect(bashResult, bashResult).toContain(`target=${gateway}/b-studio-hook.mjs`);
       expect(bashResult, bashResult).toMatch(/hook-status=1/);
       expect(bashResult, bashResult).toMatch(/outside-status=1/);
       expect(bashResult).toMatch(/Operation not permitted|Read-only file system|Permission denied/);
