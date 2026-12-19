@@ -133,6 +133,18 @@ fn 전체_화면_모드의_입력창도_저장하고_가로줄이_너비를_채�
 }
 
 #[test]
+fn 실제_claude_전체_화면_입력창의_nbsp_모양을_저장한다() {
+    // claude v2.1.352는 입력창 첫 줄을 `❯` + U+00A0 + 글로 그리고, 이어지는 줄은 보통 공백 두 칸으로 그린다(2026-12-19 #1806 실측)
+    let dir = tmp();
+    let setup = setup_in(dir.path());
+    let (keeper, _probe) = start(&setup, false, true);
+    keeper.feed(&fullscreen(usize::from(SIZE.cols), "❯\u{a0}첫째 줄 사과\r\n  둘째 줄 포도"));
+    wait_until("NBSP 입력창 저장", || file_of(&setup).live.map(|live| live.text) == Some("첫째 줄 사과\n둘째 줄 포도".to_owned()));
+    keeper.stop();
+    keeper.wait_stopped();
+}
+
+#[test]
 fn 입력창을_알아보지_못하면_저장_파일을_그대로_둔다() {
     let dir = tmp();
     let setup = setup_in(dir.path());

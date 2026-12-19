@@ -106,6 +106,17 @@ describe('지킴이의 화면 읽기(readScreenInput, #1955)', () => {
     expect(readScreenInput([...REAL_ANSWER, '─'.repeat(40), `❯ ${DRAFT}`, '─'.repeat(120), ...REAL_STATUS], false, 120)).toMatchObject({ kind: 'unknown' });
     expect(readScreenInput(full(120, ['❯ 1. Yes', '  2. No']), false, 120)).toMatchObject({ kind: 'unknown' });
   });
+
+  it('claude v2.1.352처럼 ❯ 뒤가 줄바꿈 없는 공백(U+00A0)이어도 입력창으로 읽는다. 이어지는 줄은 보통 공백 두 칸이다(#1806 실측)', () => {
+    const nb = '\u00a0';
+    expect(readScreenInput(realScreen([`❯${nb}${DRAFT}`]), true, 200)).toEqual({ kind: 'text', text: DRAFT });
+    expect(readScreenInput(full(120, [`❯${nb}첫째 줄 사과`, '  둘째 줄 포도', '  셋째 줄 키위']), false, 120)).toEqual({ kind: 'text', text: '첫째 줄 사과\n둘째 줄 포도\n셋째 줄 키위' });
+    // 떼는 것은 ❯ 바로 뒤의 한 칸뿐이다. 그 뒤의 NBSP는 글이다
+    expect(readScreenInput(realScreen([`❯${nb}${nb}a`]), true, 200)).toEqual({ kind: 'text', text: `${nb}a` });
+    // NBSP 뒤의 번호 선택지도 묻는 창이다. ❯ 뒤에 공백 없이 붙은 글은 입력창이 아니다
+    expect(readScreenInput(full(120, [`❯${nb}1. Yes`, '  2. No']), false, 120)).toMatchObject({ kind: 'unknown' });
+    expect(readScreenInput(realScreen([`❯${DRAFT}`]), true, 200)).toMatchObject({ kind: 'unknown' });
+  });
 });
 
 describe('붙여 넣기 바이트(pasteBytes)', () => {
@@ -387,6 +398,18 @@ describe('저장(DraftKeeper.saveNow)', () => {
     keeper.feed(Buffer.from(`\x1b[2J\x1b[H${[short, '❯ 다른 프로그램의 글', short, '  s'].join('\r\n')}`));
     await keeper.saveNow();
     expect((await readDraftFile(file, sealFor(file))).live?.text).toBe(DRAFT);
+    await keeper.stop();
+  });
+
+  it('실제 claude(v2.1.352) 전체 화면 입력창 모양(❯ 뒤 NBSP)을 저장한다(#1806 실측)', async () => {
+    const { keeper, file } = harness({ resumed: false });
+    await keeper.start();
+    const full = '─'.repeat(100);
+    keeper.feed(Buffer.from('\x1b[?2004h\x1b[?1049h'));
+    await keeper.saveNow();
+    keeper.feed(Buffer.from(`\x1b[2J\x1b[H${[...REAL_ANSWER, full, '❯\u00a0첫째 줄 사과', '  둘째 줄 포도', full, ...REAL_STATUS].join('\r\n')}`));
+    await keeper.saveNow();
+    expect((await readDraftFile(file, sealFor(file))).live?.text).toBe('첫째 줄 사과\n둘째 줄 포도');
     await keeper.stop();
   });
 

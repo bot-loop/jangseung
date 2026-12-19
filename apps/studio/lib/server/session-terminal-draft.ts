@@ -32,6 +32,8 @@ const FILE_VERSION = 1;
 export type InputRead = { kind: 'text'; text: string } | { kind: 'empty' } | { kind: 'unknown'; reason: string };
 
 const RULE = /^─{10,}$/u;
+/** 입력창 첫 줄: `❯` 바로 뒤 한 칸이 보통 공백이거나 줄바꿈 없는 공백(U+00A0)이다. claude v2.1.352는 U+00A0을 그린다(2026-12-19 #1806 실측) */
+const MARK_GAP = /^❯[ \u00a0]/u;
 /** 입력창 아래로 이만큼 줄까지만 상태 줄로 본다(그보다 많으면 입력창이 아닌 화면이다) */
 const MAX_BELOW_RULE = 8;
 /** 입력창 안의 최대 줄 수 */
@@ -40,7 +42,7 @@ const MAX_BOX_LINES = 40;
 /**
  * Claude Code의 입력창을 화면 줄에서 읽는다. 기록한 실제 화면(2026-11, claude-code)의 모양:
  * 가로줄(`─` 열 개 이상만 있는 줄) → `❯ 글`(여러 줄이면 이어지는 줄은 두 칸 들여쓴다) → 가로줄 → 상태 줄들.
- * 이 모양이 아니면 모른다. 번호 선택지(`❯ 1. Yes`)는 입력창이 아니라 묻는 창이라 모른다.
+ * `❯` 뒤의 한 칸은 보통 공백이나 U+00A0이고 그 한 칸만 뗀다(MARK_GAP). 이 모양이 아니면 모른다. 번호 선택지(`❯ 1. Yes`)는 입력창이 아니라 묻는 창이라 모른다.
  * `lines`는 화면의 줄이고 흐린 글(자리 표시 문구)은 비워서 준다(DraftScreen.lines)
  */
 export function readClaudeInput(screen: readonly string[], ruleWidth?: number): InputRead {
@@ -59,11 +61,11 @@ export function readClaudeInput(screen: readonly string[], ruleWidth?: number): 
     const top = rules[pair]!;
     const bottom = rules[pair + 1]!;
     const first = lines[top + 1];
-    if (bottom - top < 2 || first === undefined || !(first === '❯' || first.startsWith('❯ '))) continue;
+    if (bottom - top < 2 || first === undefined || !(first === '❯' || MARK_GAP.test(first))) continue;
     if (lines.length - 1 - bottom > MAX_BELOW_RULE) return { kind: 'unknown', reason: '입력창 아래에 상태 줄이 아닌 것이 많다' };
     if (bottom - top - 1 > MAX_BOX_LINES) return { kind: 'unknown', reason: '입력창이 너무 길다' };
     const body = lines.slice(top + 1, bottom);
-    const head = body[0]!.slice(1).replace(/^ /, '');
+    const head = body[0]!.slice(1).replace(/^[ \u00a0]/u, '');
     // 번호가 붙은 선택지는 입력창이 아니라 묻는 창이다
     if (/^\d+[.)]\s/.test(head)) return { kind: 'unknown', reason: '선택지를 고르는 창이다' };
     const rest: string[] = [];

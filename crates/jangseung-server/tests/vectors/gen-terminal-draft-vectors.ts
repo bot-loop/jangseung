@@ -154,6 +154,16 @@ add('전체 화면 크기를 늘린 뒤(다시 그리기 전)', 100, 14, PASTE_O
 add('전체 화면 크기를 줄인 뒤', 100, 14, PASTE_ON, ALT, screenOf([`❯ ${DRAFT}`]), [60, 10]);
 add('전체 화면 크기를 바꾸고 다시 그림', 100, 14, PASTE_ON, ALT, screenOf([`❯ ${DRAFT}`]), [120, 14], `${E}[2J${E}[H${[...ANSWER, '─'.repeat(120), `❯ ${DRAFT}`, '─'.repeat(120), ...STATUS].join('\r\n')}`);
 add('전체 화면에서 돌아온 뒤 짧은 가로줄', 100, 14, PASTE_ON, ALT, screenOf(['❯ x']), `${E}[?1049l`, `${E}[2J${E}[H${['─'.repeat(40), '❯ 일반 화면', '─'.repeat(40), '  s'].join('\r\n')}`);
+// claude v2.1.352는 입력창 첫 줄을 `❯` + 줄바꿈 없는 공백(U+00A0) + 글로 그린다(2026-12-19 #1806 실측). 보통 공백과 같게 읽는다
+const NB = '\u00a0';
+add('NBSP 입력창', 100, 14, PASTE_ON, screenOf([`❯${NB}${DRAFT}`]));
+add('NBSP 두 줄 입력창', 100, 14, PASTE_ON, screenOf([`❯${NB}첫 줄`, '  둘째 줄']));
+add('NBSP 뒤 흐린 안내', 100, 14, PASTE_ON, screenOf([`❯${NB}${E}[2mTry "fix lint errors"${E}[22m`]));
+add('NBSP 번호 선택지', 100, 14, PASTE_ON, screenOf([`❯${NB}1. Yes`, '  2. No']));
+add('NBSP 두 개', 100, 14, PASTE_ON, screenOf([`❯${NB}${NB}글`]));
+add('전체 화면 NBSP 입력창', 100, 14, PASTE_ON, ALT, screenOf([`❯${NB}${DRAFT}`]));
+add('전체 화면 NBSP 두 줄 입력창', 100, 14, PASTE_ON, ALT, screenOf([`❯${NB}첫째 줄 사과`, '  둘째 줄 포도', '  셋째 줄 키위']));
+add('전체 화면 NBSP 가로줄이 한 칸 짧음', 100, 14, PASTE_ON, ALT, `${E}[2J${E}[H${[...ANSWER, '─'.repeat(99), `❯${NB}${DRAFT}`, '─'.repeat(99), ...STATUS].join('\r\n')}`);
 add('크기를 줄인 뒤', 100, 14, PASTE_ON, screenOf([`❯ ${DRAFT}`]), [60, 10]);
 add('크기를 늘린 뒤', 60, 10, PASTE_ON, screenOf([`❯ ${DRAFT}`], [], STATUS), [100, 14]);
 add('크기 바꾸기 뒤 다시 그림', 100, 14, PASTE_ON, screenOf([`❯ ${DRAFT}`]), [70, 14], screenOf([`❯ ${DRAFT}`]));
@@ -229,6 +239,17 @@ for (let index = 0; index < 60; index += 1) {
   const steps: Array<string | [number, number]> = [PASTE_ON, ALT, `${E}[2J${E}[H${[...(rand(2) === 0 ? ['out'] : []), '─'.repeat(lenOf()), ...body, '─'.repeat(lenOf()), ...(rand(3) === 0 ? [] : ['  status'])].join('\r\n')}`];
   if (rand(5) === 0) steps.push([10 + rand(70), 3 + rand(12)]);
   add(`전체 화면 입력창 무작위 ${index + 1}`, cols, rows, ...steps);
+}
+
+// `❯` 뒤가 보통 공백이거나 NBSP인 무작위 입력창(일반 화면·전체 화면, #1806 실측)
+for (let index = 0; index < 60; index += 1) {
+  const cols = 20 + rand(60);
+  const alt = rand(2) === 0;
+  const body = Array.from({ length: 1 + rand(3) }, (_, i) => `${i === 0 ? `❯${pick([' ', NB, `${NB}${NB}`, ''])}` : '  '}${pick(boxWords)}`);
+  const ruleLen = alt ? (rand(3) === 0 ? cols - 1 : cols) : 10 + rand(cols - 10);
+  const rows = 6 + rand(10);
+  const steps: Array<string | [number, number]> = [PASTE_ON, ...(alt ? [ALT] : []), `${E}[2J${E}[H${[...(rand(2) === 0 ? ['out'] : []), '─'.repeat(ruleLen), ...body, '─'.repeat(ruleLen), ...(rand(3) === 0 ? [] : ['  status'])].join('\r\n')}`];
+  add(`NBSP 입력창 무작위 ${index + 1}`, cols, rows, ...steps);
 }
 
 // ── 만들기 ──
