@@ -30,9 +30,27 @@ jobs:
       # 막는 검사 판정의 Rust 크레이트(ADR-191). 실행기에 있는 Rust를 쓴다. pnpm install의 postinstall이 네이티브 모듈을 이미 빌드했다
       - run: cargo test --workspace --locked
       - run: pnpm typecheck
-      - run: pnpm test
+      # vitest 일꾼이 가끔 SIGSEGV로 죽는다(#1904). 재현되지 않아 죽은 순간의 코어를 남겨 아래 단계에서 스택을 찍는다
+      - name: 코어 덤프 켜기
+        run: |
+          sudo mkdir -p /tmp/cores && sudo chmod 1777 /tmp/cores
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%e.%p
+      - name: pnpm test
+        run: |
+          ulimit -c unlimited
+          pnpm test
       - run: pnpm --filter @jangseung/studio lint
       - run: pnpm --filter @jangseung/studio build
+      # 앞 단계가 실패했을 때만 돈다. 코어가 없으면(보통의 시험 실패) 아무것도 하지 않는다
+      - name: 일꾼이 신호로 죽었으면 스택을 찍는다
+        if: failure()
+        run: |
+          if ! ls /tmp/cores/core.* >/dev/null 2>&1; then echo "코어 덤프 없음"; exit 0; fi
+          command -v gdb >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null; }
+          for c in /tmp/cores/core.*; do
+            echo "##### $c"
+            gdb -batch -ex "info sharedlibrary" -ex "thread apply all bt 40" "$(command -v node)" "$c" 2>&1 | grep -v "^\[New LWP" | head -400
+          done
 
   images:
     name: 운영 이미지 빌드 (${{ matrix.name }})
