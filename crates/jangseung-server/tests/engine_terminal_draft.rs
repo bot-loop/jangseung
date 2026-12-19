@@ -2,7 +2,7 @@
 //! `restoreRefusal`·`cleanDraftText`·`readDraftFile`·`writeDraftFile`이 만든다(`vectors/gen-terminal-draft-vectors.ts`).
 use base64::Engine as _;
 use jangseung_server::engine::terminal_draft::{
-    draft_body, mac_hex, DRAFT_SCREEN_OPTIONS, paste_bytes, read_claude_input, read_draft_file, restore_refusal, sanitize_paste_text, write_draft_file, DraftFile, DraftSeal, EntryKind, InputRead, LeftoverEntry, LiveEntry,
+    draft_body, mac_hex, DRAFT_SCREEN_OPTIONS, paste_bytes, read_claude_input, read_draft_file, read_screen_input, restore_refusal, sanitize_paste_text, write_draft_file, DraftFile, DraftSeal, EntryKind, InputRead, LeftoverEntry, LiveEntry,
 };
 use jangseung_io::change_size::clean_draft_text;
 use jangseung_server::engine::terminal_screen::{unicode_width, Screen, ScreenOptions, Unicode};
@@ -146,6 +146,11 @@ fn 화면_벡터는_xterm과_같은_줄과_입력창_읽기를_낸다() {
         }
         if !same_read(&read_claude_input(&lines), &expected["read"]) {
             failures.push(format!("--- {name} 입력창 읽기\n xterm: {}\n rust : {}", expected["read"], read_json(&read_claude_input(&lines))));
+        }
+        // 지킴이가 실제로 쓰는 읽기(일반 화면·전체 화면을 가른다, #1955)
+        let input = read_screen_input(&lines, screen.is_normal_screen(), screen.size().0);
+        if !same_read(&input, &expected["input"]) {
+            failures.push(format!("--- {name} 지킴이 읽기\n xterm: {}\n rust : {}", expected["input"], read_json(&input)));
         }
     }
     assert!(differing >= DIFFERENT_DRAFT.len(), "다름 사례가 벡터에 없다: {differing}");

@@ -89,23 +89,33 @@ fn starts_with_choice_number(head: &str) -> bool {
     matches!(chars.next(), Some('.' | ')')) && chars.next().is_some_and(js::is_js_whitespace)
 }
 
+/// 입력창 첫 줄에서 `❯` 바로 뒤에 오는 한 칸. claude v2.1.352는 U+00A0을 그린다(2026-12-19 #1806 실측)
+const MARK_GAPS: [char; 2] = [' ', '\u{a0}'];
+
 /// Claude Code의 입력창을 화면 줄에서 읽는다(Node `readClaudeInput`). 기록한 실제 화면(2026-11, claude-code)의 모양:
 /// 가로줄(`─` 열 개 이상만 있는 줄) → `❯ 글`(여러 줄이면 이어지는 줄은 두 칸 들여쓴다) → 가로줄 → 상태 줄들.
+/// `❯` 뒤의 한 칸은 보통 공백이나 U+00A0이고 그 한 칸만 뗀다(`MARK_GAPS`, Node `MARK_GAP`).
 /// 이 모양이 아니면 모른다. 번호 선택지(`❯ 1. Yes`)는 입력창이 아니라 묻는 창이라 모른다. `screen`은 화면의 줄이고 흐린 글(자리 표시 문구)은 비워서 준다(`Screen::draft_lines`).
 /// 일은 줄 수(화면 높이)에 비례하고 입력창 안 줄 수는 `MAX_BOX_LINES`로 막힌다
 pub fn read_claude_input(screen: &[String]) -> InputRead {
+    read_claude_input_with(screen, None)
+}
+
+/// `rule_width`가 있으면 가로줄은 앞뒤 공백 없이 그 칸 수를 꽉 채운 줄만이다(전체 화면 모드, `read_screen_input`. Node `readClaudeInput(screen, ruleWidth)`)
+fn read_claude_input_with(screen: &[String], rule_width: Option<usize>) -> InputRead {
     // 화면 아래의 빈 줄은 뺀다(줄 수가 큰 화면에서 입력창 아래가 비어 있는 것은 이상한 것이 아니다)
     let mut end = screen.len();
     while end > 0 && js::trim(&screen[end - 1]).is_empty() {
         end -= 1;
     }
     let lines = &screen[..end];
-    let rules: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| is_rule(line)).map(|(index, _)| index).collect();
+    let fills = |line: &str| rule_width.is_none_or(|width| line.chars().count() == width && line.chars().all(|c| c == '─'));
+    let rules: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| is_rule(line) && fills(line)).map(|(index, _)| index).collect();
     // 마지막으로 보이는, 첫 줄이 ❯인 (위 가로줄, 아래 가로줄) 쌍
     for pair in (0..rules.len().saturating_sub(1)).rev() {
         let (top, bottom) = (rules[pair], rules[pair + 1]);
         let Some(first) = lines.get(top + 1) else { continue };
-        if bottom - top < 2 || !(first == "❯" || first.starts_with("❯ ")) {
+        if bottom - top < 2 || !(first == "❯" || first.strip_prefix('❯').is_some_and(|rest| rest.starts_with(MARK_GAPS))) {
             continue;
         }
         if lines.len() - 1 - bottom > MAX_BELOW_RULE {
@@ -115,9 +125,9 @@ pub fn read_claude_input(screen: &[String]) -> InputRead {
             return InputRead::Unknown("입력창이 너무 길다".to_owned());
         }
         let body = &lines[top + 1..bottom];
-        // `body[0].slice(1).replace(/^ /, '')`
+        // `body[0].slice(1).replace(/^[ \u00a0]/u, '')`
         let after_mark = &body[0]['❯'.len_utf8()..];
-        let head = after_mark.strip_prefix(' ').unwrap_or(after_mark);
+        let head = after_mark.strip_prefix(MARK_GAPS).unwrap_or(after_mark);
         // 번호가 붙은 선택지는 입력창이 아니라 묻는 창이다
         if starts_with_choice_number(head) {
             return InputRead::Unknown("선택지를 고르는 창이다".to_owned());
@@ -510,10 +520,18 @@ fn draft_screen(size: TerminalSize) -> Screen {
 pub const DRAFT_SCREEN_OPTIONS: ScreenOptions = ScreenOptions { scrollback: 0, unicode: Unicode::V11 };
 
 fn read_input(shared: &Shared) -> InputRead {
-    if !shared.screen.is_normal_screen() {
-        return InputRead::Unknown("전체 화면이다".to_owned());
+    read_screen_input(&shared.screen.draft_lines(), shared.screen.is_normal_screen(), shared.screen.size().0)
+}
+
+/// 지킴이가 화면에서 입력창을 읽는다(Node `readScreenInput`, #1955). 일반 화면은 입력창 모양(`read_claude_input`)만 본다.
+/// 대체 화면(전체 화면 UI)은 Claude Code의 전체 화면 모드(`tui: fullscreen`)만 읽는다: 위아래 가로줄이 터미널 너비(`cols`)를 꽉 채워야 한다.
+/// claude는 입력창의 가로줄을 화면 끝까지 그린다(2026-12-19 v2.1.352 기록). 다른 전체 화면 프로그램(vim·less)의 화면은 그렇지 않으면 모른다
+pub fn read_screen_input(lines: &[String], normal: bool, cols: usize) -> InputRead {
+    if normal {
+        read_claude_input(lines)
+    } else {
+        read_claude_input_with(lines, Some(cols))
     }
-    read_claude_input(&shared.screen.draft_lines())
 }
 
 /// 한 터미널의 입력창 글을 지킨다. 화면을 먹이고(`feed`), 바뀌었으면 몇 초마다 저장하고, CLI가 뜨면(`cli_up`) 저장해 둔 글을 되살린다.
@@ -989,5 +1007,15 @@ mod tests {
     fn 빈_입력창() {
         let rule = "─".repeat(20);
         assert_eq!(read_claude_input(&lines(&["hi", &rule, "❯", &rule, "  ? for shortcuts"])), InputRead::Empty);
+    }
+
+    #[test]
+    fn 줄바꿈_없는_공백_뒤의_글도_입력창이다() {
+        // claude v2.1.352는 `❯` 뒤에 U+00A0을 그린다(#1806 실측). 떼는 것은 그 한 칸뿐이다
+        let rule = "─".repeat(20);
+        assert_eq!(read_claude_input(&lines(&[&rule, "❯\u{a0}글", "  둘째", &rule])), InputRead::Text("글\n둘째".to_owned()));
+        assert_eq!(read_claude_input(&lines(&[&rule, "❯\u{a0}\u{a0}a", &rule])), InputRead::Text("\u{a0}a".to_owned()));
+        assert!(matches!(read_claude_input(&lines(&[&rule, "❯\u{a0}1. Yes", "  2. No", &rule])), InputRead::Unknown(_)));
+        assert!(matches!(read_claude_input(&lines(&[&rule, "❯글", &rule])), InputRead::Unknown(_)));
     }
 }

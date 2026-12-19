@@ -110,6 +110,40 @@ fn 입력창에_글이_있으면_일정_간격으로_저장하고_비면_파일�
     keeper.wait_stopped();
 }
 
+/// Claude Code 전체 화면 모드(대체 화면)의 입력창 바이트: 가로줄의 칸 수를 고른다
+fn fullscreen(rule_len: usize, box_line: &str) -> Vec<u8> {
+    let rule = "─".repeat(rule_len);
+    format!("\x1b[?2004h\x1b[?1049h\x1b[2J\x1b[H  ⎿  Stop says: ok\r\n\r\n{rule}\r\n{box_line}\r\n{rule}\r\n  ⏵⏵ auto mode on").into_bytes()
+}
+
+#[test]
+fn 전체_화면_모드의_입력창도_저장하고_가로줄이_너비를_채우지_않는_대체_화면은_건드리지_않는다() {
+    let dir = tmp();
+    let setup = setup_in(dir.path());
+    let (keeper, _probe) = start(&setup, false, true);
+    keeper.feed(&fullscreen(usize::from(SIZE.cols), &format!("❯ {DRAFT}")));
+    wait_until("전체 화면 입력창 저장", || file_of(&setup).live.map(|live| live.text) == Some(DRAFT.to_owned()));
+    let before = std::fs::read_to_string(&setup.file).unwrap();
+    // 너비보다 한 칸 짧은 가로줄(다른 전체 화면 프로그램)은 모른다: 저장해 둔 글을 바꾸지도 지우지도 않는다
+    keeper.feed(&fullscreen(usize::from(SIZE.cols) - 1, "❯ 다른 프로그램의 글"));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(std::fs::read_to_string(&setup.file).unwrap(), before);
+    keeper.stop();
+    keeper.wait_stopped();
+}
+
+#[test]
+fn 실제_claude_전체_화면_입력창의_nbsp_모양을_저장한다() {
+    // claude v2.1.352는 입력창 첫 줄을 `❯` + U+00A0 + 글로 그리고, 이어지는 줄은 보통 공백 두 칸으로 그린다(2026-12-19 #1806 실측)
+    let dir = tmp();
+    let setup = setup_in(dir.path());
+    let (keeper, _probe) = start(&setup, false, true);
+    keeper.feed(&fullscreen(usize::from(SIZE.cols), "❯\u{a0}첫째 줄 사과\r\n  둘째 줄 포도"));
+    wait_until("NBSP 입력창 저장", || file_of(&setup).live.map(|live| live.text) == Some("첫째 줄 사과\n둘째 줄 포도".to_owned()));
+    keeper.stop();
+    keeper.wait_stopped();
+}
+
 #[test]
 fn 입력창을_알아보지_못하면_저장_파일을_그대로_둔다() {
     let dir = tmp();

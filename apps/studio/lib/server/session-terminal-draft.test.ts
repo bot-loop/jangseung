@@ -10,6 +10,7 @@ import {
   MAX_RESTORE_CHARS,
   pasteBytes,
   readClaudeInput,
+  readScreenInput,
   readDraftFile,
   settleDraftStops,
   restoreRefusal,
@@ -88,6 +89,33 @@ describe('입력창 읽기(readClaudeInput)', () => {
   it('마지막 쌍을 읽는다: 앞의 대화에 같은 모양이 있어도 아래의 입력창이 이긴다', () => {
     const old = [RULE, '❯ 옛 글', RULE, '  상태'];
     expect(readClaudeInput([...old, ...realScreen([`❯ ${DRAFT}`])])).toEqual({ kind: 'text', text: DRAFT });
+  });
+});
+
+describe('지킴이의 화면 읽기(readScreenInput, #1955)', () => {
+  const full = (cols: number, box: string[]): string[] => [...REAL_ANSWER, '─'.repeat(cols), ...box, '─'.repeat(cols), ...REAL_STATUS];
+
+  it('일반 화면은 입력창 모양만 본다(가로줄 길이는 상관없다)', () => {
+    expect(readScreenInput(realScreen([`❯ ${DRAFT}`]), true, 200)).toEqual({ kind: 'text', text: DRAFT });
+  });
+
+  it('대체 화면(Claude Code 전체 화면 모드)은 위아래 가로줄이 너비를 꽉 채울 때만 읽는다', () => {
+    expect(readScreenInput(full(120, [`❯ ${DRAFT}`]), false, 120)).toEqual({ kind: 'text', text: DRAFT });
+    expect(readScreenInput(full(120, ['❯']), false, 120)).toEqual({ kind: 'empty' });
+    expect(readScreenInput(full(119, [`❯ ${DRAFT}`]), false, 120)).toMatchObject({ kind: 'unknown' });
+    expect(readScreenInput([...REAL_ANSWER, '─'.repeat(40), `❯ ${DRAFT}`, '─'.repeat(120), ...REAL_STATUS], false, 120)).toMatchObject({ kind: 'unknown' });
+    expect(readScreenInput(full(120, ['❯ 1. Yes', '  2. No']), false, 120)).toMatchObject({ kind: 'unknown' });
+  });
+
+  it('claude v2.1.352처럼 ❯ 뒤가 줄바꿈 없는 공백(U+00A0)이어도 입력창으로 읽는다. 이어지는 줄은 보통 공백 두 칸이다(#1806 실측)', () => {
+    const nb = '\u00a0';
+    expect(readScreenInput(realScreen([`❯${nb}${DRAFT}`]), true, 200)).toEqual({ kind: 'text', text: DRAFT });
+    expect(readScreenInput(full(120, [`❯${nb}첫째 줄 사과`, '  둘째 줄 포도', '  셋째 줄 키위']), false, 120)).toEqual({ kind: 'text', text: '첫째 줄 사과\n둘째 줄 포도\n셋째 줄 키위' });
+    // 떼는 것은 ❯ 바로 뒤의 한 칸뿐이다. 그 뒤의 NBSP는 글이다
+    expect(readScreenInput(realScreen([`❯${nb}${nb}a`]), true, 200)).toEqual({ kind: 'text', text: `${nb}a` });
+    // NBSP 뒤의 번호 선택지도 묻는 창이다. ❯ 뒤에 공백 없이 붙은 글은 입력창이 아니다
+    expect(readScreenInput(full(120, [`❯${nb}1. Yes`, '  2. No']), false, 120)).toMatchObject({ kind: 'unknown' });
+    expect(readScreenInput(realScreen([`❯${DRAFT}`]), true, 200)).toMatchObject({ kind: 'unknown' });
   });
 });
 
@@ -341,6 +369,47 @@ describe('저장(DraftKeeper.saveNow)', () => {
     keeper.feed(Buffer.from(bytes(realScreen(['❯']))));
     await keeper.saveNow();
     await expect(stat(file)).rejects.toThrow();
+    await keeper.stop();
+  });
+
+  it('화면 종류(일반·대체)는 쌓인 바이트를 다 해석한 뒤에 본다: 방금 들어온 대체 화면의 줄을 일반 화면 규칙으로 읽지 않는다(#1955)', async () => {
+    const { keeper, file } = harness({ resumed: false });
+    await keeper.start();
+    // 일반 화면의 입력창 다음, 같은 덩어리 안에서 대체 화면으로 바꾸고 짧은 가로줄(다른 프로그램)의 입력창 모양을 그린다
+    const short = '─'.repeat(60);
+    keeper.feed(Buffer.from(`${bytes(realScreen([`❯ ${DRAFT}`]))}\x1b[?1049h\x1b[2J\x1b[H${[short, '❯ 다른 프로그램의 글', short, '  s'].join('\r\n')}`));
+    await keeper.saveNow();
+    await expect(stat(file)).rejects.toThrow();
+    await keeper.stop();
+  });
+
+  it('Claude Code 전체 화면 모드(대체 화면)의 입력창도 저장한다. 가로줄이 너비를 채우지 않는 대체 화면은 모른다(#1955)', async () => {
+    const { keeper, file } = harness({ resumed: false });
+    await keeper.start();
+    const full = '─'.repeat(100);
+    // 대체 화면 전환을 먼저 해석시킨다(한 번 읽으면 쌓인 바이트를 다 해석한다). 그 뒤의 입력창은 대체 화면의 것이다
+    keeper.feed(Buffer.from('\x1b[?2004h\x1b[?1049h'));
+    await keeper.saveNow();
+    keeper.feed(Buffer.from(`\x1b[2J\x1b[H${[...REAL_ANSWER, full, `❯ ${DRAFT}`, full, ...REAL_STATUS].join('\r\n')}`));
+    await keeper.saveNow();
+    expect((await readDraftFile(file, sealFor(file))).live?.text).toBe(DRAFT);
+    // 너비를 채우지 않는 가로줄의 대체 화면(다른 전체 화면 프로그램)은 모른다: 저장해 둔 글을 바꾸지 않는다
+    const short = '─'.repeat(60);
+    keeper.feed(Buffer.from(`\x1b[2J\x1b[H${[short, '❯ 다른 프로그램의 글', short, '  s'].join('\r\n')}`));
+    await keeper.saveNow();
+    expect((await readDraftFile(file, sealFor(file))).live?.text).toBe(DRAFT);
+    await keeper.stop();
+  });
+
+  it('실제 claude(v2.1.352) 전체 화면 입력창 모양(❯ 뒤 NBSP)을 저장한다(#1806 실측)', async () => {
+    const { keeper, file } = harness({ resumed: false });
+    await keeper.start();
+    const full = '─'.repeat(100);
+    keeper.feed(Buffer.from('\x1b[?2004h\x1b[?1049h'));
+    await keeper.saveNow();
+    keeper.feed(Buffer.from(`\x1b[2J\x1b[H${[...REAL_ANSWER, full, '❯\u00a0첫째 줄 사과', '  둘째 줄 포도', full, ...REAL_STATUS].join('\r\n')}`));
+    await keeper.saveNow();
+    expect((await readDraftFile(file, sealFor(file))).live?.text).toBe('첫째 줄 사과\n둘째 줄 포도');
     await keeper.stop();
   });
 

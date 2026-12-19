@@ -32,6 +32,8 @@ const FILE_VERSION = 1;
 export type InputRead = { kind: 'text'; text: string } | { kind: 'empty' } | { kind: 'unknown'; reason: string };
 
 const RULE = /^─{10,}$/u;
+/** 입력창 첫 줄: `❯` 바로 뒤 한 칸이 보통 공백이거나 줄바꿈 없는 공백(U+00A0)이다. claude v2.1.352는 U+00A0을 그린다(2026-12-19 #1806 실측) */
+const MARK_GAP = /^❯[ \u00a0]/u;
 /** 입력창 아래로 이만큼 줄까지만 상태 줄로 본다(그보다 많으면 입력창이 아닌 화면이다) */
 const MAX_BELOW_RULE = 8;
 /** 입력창 안의 최대 줄 수 */
@@ -40,28 +42,30 @@ const MAX_BOX_LINES = 40;
 /**
  * Claude Code의 입력창을 화면 줄에서 읽는다. 기록한 실제 화면(2026-11, claude-code)의 모양:
  * 가로줄(`─` 열 개 이상만 있는 줄) → `❯ 글`(여러 줄이면 이어지는 줄은 두 칸 들여쓴다) → 가로줄 → 상태 줄들.
- * 이 모양이 아니면 모른다. 번호 선택지(`❯ 1. Yes`)는 입력창이 아니라 묻는 창이라 모른다.
+ * `❯` 뒤의 한 칸은 보통 공백이나 U+00A0이고 그 한 칸만 뗀다(MARK_GAP). 이 모양이 아니면 모른다. 번호 선택지(`❯ 1. Yes`)는 입력창이 아니라 묻는 창이라 모른다.
  * `lines`는 화면의 줄이고 흐린 글(자리 표시 문구)은 비워서 준다(DraftScreen.lines)
  */
-export function readClaudeInput(screen: readonly string[]): InputRead {
+export function readClaudeInput(screen: readonly string[], ruleWidth?: number): InputRead {
   // 화면 아래의 빈 줄은 뺀다(줄 수가 큰 화면에서 입력창 아래가 비어 있는 것은 이상한 것이 아니다)
   let end = screen.length;
   while (end > 0 && screen[end - 1]!.trim() === '') end -= 1;
   const lines = screen.slice(0, end);
+  // `ruleWidth`가 있으면 가로줄은 앞뒤 공백 없이 그 칸 수를 꽉 채운 줄만이다(전체 화면 모드, readScreenInput)
+  const full = ruleWidth === undefined ? undefined : '─'.repeat(ruleWidth);
   const rules: number[] = [];
   lines.forEach((line, index) => {
-    if (RULE.test(line.trim())) rules.push(index);
+    if (RULE.test(line.trim()) && (full === undefined || line === full)) rules.push(index);
   });
   // 마지막으로 보이는, 첫 줄이 ❯인 (위 가로줄, 아래 가로줄) 쌍
   for (let pair = rules.length - 2; pair >= 0; pair -= 1) {
     const top = rules[pair]!;
     const bottom = rules[pair + 1]!;
     const first = lines[top + 1];
-    if (bottom - top < 2 || first === undefined || !(first === '❯' || first.startsWith('❯ '))) continue;
+    if (bottom - top < 2 || first === undefined || !(first === '❯' || MARK_GAP.test(first))) continue;
     if (lines.length - 1 - bottom > MAX_BELOW_RULE) return { kind: 'unknown', reason: '입력창 아래에 상태 줄이 아닌 것이 많다' };
     if (bottom - top - 1 > MAX_BOX_LINES) return { kind: 'unknown', reason: '입력창이 너무 길다' };
     const body = lines.slice(top + 1, bottom);
-    const head = body[0]!.slice(1).replace(/^ /, '');
+    const head = body[0]!.slice(1).replace(/^[ \u00a0]/u, '');
     // 번호가 붙은 선택지는 입력창이 아니라 묻는 창이다
     if (/^\d+[.)]\s/.test(head)) return { kind: 'unknown', reason: '선택지를 고르는 창이다' };
     const rest: string[] = [];
@@ -79,6 +83,15 @@ export function readClaudeInput(screen: readonly string[]): InputRead {
     return { kind: 'text', text };
   }
   return { kind: 'unknown', reason: '입력창 모양을 찾지 못했다' };
+}
+
+/**
+ * 지킴이가 화면에서 입력창을 읽는다(#1955). 일반 화면은 입력창 모양(readClaudeInput)만 본다.
+ * 대체 화면(전체 화면 UI)은 Claude Code의 전체 화면 모드(`tui: fullscreen`)만 읽는다: 위아래 가로줄이 터미널 너비(`cols`)를 꽉 채워야 한다.
+ * claude는 입력창의 가로줄을 화면 끝까지 그린다(2026-12-19 v2.1.352 기록). 다른 전체 화면 프로그램(vim·less)의 화면은 그렇지 않으면 모른다
+ */
+export function readScreenInput(lines: readonly string[], normal: boolean, cols: number): InputRead {
+  return normal ? readClaudeInput(lines) : readClaudeInput(lines, cols);
 }
 
 /** 붙여 넣기 밖으로 새면 안 되는 문자: 제어 문자(ESC 포함), DEL, C1, 줄·문단 구분자. 탭은 공백으로 바꾼다 */
@@ -256,6 +269,11 @@ export class DraftScreen {
   /** 대체 화면(전체 화면 UI)이면 거짓이다. 입력창은 일반 화면에 있다 */
   isNormalScreen(): boolean {
     return this.#term.buffer.active.type === 'normal';
+  }
+
+  /** 지금 칸 수 */
+  get cols(): number {
+    return this.#term.cols;
   }
 
   /** 화면의 줄들(오른쪽 공백은 뺀다). 흐린 글(자리 표시 문구)은 공백으로 비운다 */
@@ -475,8 +493,9 @@ export class DraftKeeper {
   }
 
   async #read(): Promise<InputRead> {
-    if (!this.#screen.isNormalScreen()) return { kind: 'unknown', reason: '전체 화면이다' };
-    return readClaudeInput(await this.#screen.lines());
+    // 쌓인 바이트를 다 해석한 뒤(lines가 기다린다) 화면 종류를 본다. 먼저 보면 방금 들어온 대체 화면 전환을 놓친다(#1955)
+    const lines = await this.#screen.lines();
+    return readScreenInput(lines, this.#screen.isNormalScreen(), this.#screen.cols);
   }
 
   async #restore(text: string): Promise<RestoreOutcome> {
