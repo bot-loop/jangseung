@@ -260,9 +260,10 @@ fn truthy(text: &Option<String>) -> Option<&str> {
     text.as_deref().filter(|text| !text.is_empty())
 }
 
-/// 대화 id를 알리는 훅(Node: 텔레메트리·ping·상태 줄·시작 검사는 훅 입력이 아니다)
+/// 대화 id를 알리는 훅(Node: 텔레메트리·ping·상태 줄·시작 검사는 훅 입력이 아니다). 요청이 오간 뒤에만 오는 훅만이다(#1953):
+/// 시작·알림·종료만 오고 끝난 실행(요청 없이 나감)은 대화 기록 파일이 없어 이어 붙일 수 없는데, 그 id가 앞서 기억한 대화를 덮었다
 fn records_conversation(route: &str) -> bool {
-    matches!(route, "/session-start" | "/prompt" | "/pre-tool" | "/stop" | "/notification" | "/session-end" | "/stop-failure" | "/activity")
+    matches!(route, "/prompt" | "/pre-tool" | "/stop" | "/stop-failure" | "/activity")
 }
 
 /// 요청 하나의 처리. `route`는 `HOOK_ROUTES`의 번호다

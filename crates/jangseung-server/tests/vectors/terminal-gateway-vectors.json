@@ -3951,7 +3951,7 @@
   },
   {
    "route": "/session-start",
-   "seenAfter": 1,
+   "seenAfter": 0,
    "expect": {
     "status": 200,
     "text": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"안내\"}}"
@@ -3991,7 +3991,7 @@
   },
   {
    "route": "/notification",
-   "seenAfter": 1,
+   "seenAfter": 0,
    "expect": {
     "status": 200,
     "text": "{}"
@@ -3999,7 +3999,7 @@
   },
   {
    "route": "/session-end",
-   "seenAfter": 1,
+   "seenAfter": 0,
    "expect": {
     "status": 200,
     "text": "{}"

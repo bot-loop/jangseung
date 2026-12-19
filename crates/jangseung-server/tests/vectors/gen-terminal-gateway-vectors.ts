@@ -156,7 +156,7 @@ for (const [name, config] of Object.entries(handlerSets)) {
   }
 }
 
-// 대화 id: 텔레메트리·ping·statusline·startup-check 말고 모든 훅에서 알리고, 기록이 던져도 답은 그대로다
+// 대화 id: 요청이 오간 뒤에 오는 훅(요청·쓰기 직전·턴 끝·실패 끝·활동)에서만 알리고(#1953), 기록이 던져도 답은 그대로다
 const seen: string[] = [];
 const conversationRoutes = terminalHookRoutes(toHandlers(handlerSets.plain, seen));
 const conversation: Array<{ route: string; seenAfter: number; expect: Observed }> = [];

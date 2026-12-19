@@ -92,6 +92,8 @@ const SHELL_STARTED_EXPR: &str = "${JANGSEUNG_TERMINAL_STARTED-${BSTUDIO_TERMINA
 const FIRST_PROMPT_VAR: &str = "JANGSEUNG_FIRST_PROMPT_VALUE";
 const RESUME_CONVERSATION_VAR: &str = "JANGSEUNG_RESUME_ID_VALUE";
 const CLI_MODEL_VAR: &str = "JANGSEUNG_CLI_MODEL_VALUE";
+/// zsh의 `.zlogin`이 CLI를 처음 띄우는 동안만 두는 함수 이름(띄운 뒤 지운다)
+const FIRST_RUN_FN: &str = "_jangseung_first_run";
 /** 첫 요청 글의 길이 상한. 화면의 붙여 넣기 상한(8천 자)에 앞말이 붙어도 넘지 않게 잡는다 */
 const FIRST_PROMPT_MAX: usize = 10_000;
 
@@ -693,13 +695,27 @@ pub fn host_zsh_files(dir: &str, kind: CliKind) -> Vec<(String, String)> {
     let mut zlogin_after = vec![
         format!("if [[ -o interactive && -z \"{SHELL_STARTED_EXPR}\" ]]; then"),
         format!("  export {SHELL_STARTED_VAR}=1"),
+        // 사용자의 시작 파일이 입출력을 돌려 두었을 수 있다(p10k 즉시 프롬프트는 첫 프롬프트까지 입력을 /dev/null, 출력을 임시 파일로 돌린다).
+        // 그대로 띄우면 CLI가 터미널이 아닌 줄 알고 대화형으로 뜨지 않는다(claude는 `--print`로 빠져 끝난다). 터미널 장치(`$TTY`)에 다시 잇는다.
+        // `/dev/tty`는 쓰지 않는다: macOS에서 Bun(claude 실행기)이 그 장치를 kqueue로 지켜보지 못해 EINVAL로 끝난다(2026-12-19 잼)
+        "  # 시작 파일이 입출력을 돌려 두었어도(p10k 즉시 프롬프트 등) CLI는 터미널 장치에 붙여 띄운다".to_owned(),
+        format!("  {FIRST_RUN_FN}() {{"),
     ];
-    zlogin_after.extend(first_launch(kind.as_str(), kind, "  "));
+    zlogin_after.extend(first_launch(kind.as_str(), kind, "    "));
     zlogin_after.push(format!(
-        "  print -r -- {}",
+        "    print -r -- {}",
         shell_quote(&shell_started_notice(kind))
     ));
-    zlogin_after.push("fi".to_owned());
+    zlogin_after.extend([
+        "  }".to_owned(),
+        "  if [[ -n \"$TTY\" && -r \"$TTY\" && -w \"$TTY\" ]]; then".to_owned(),
+        format!("    {FIRST_RUN_FN} <\"$TTY\" >\"$TTY\" 2>&1"),
+        "  else".to_owned(),
+        format!("    {FIRST_RUN_FN}"),
+        "  fi".to_owned(),
+        format!("  unfunction {FIRST_RUN_FN}"),
+        "fi".to_owned(),
+    ]);
     vec![
         // 첫 요청은 사용자의 .zshenv보다 먼저 환경에서 지운다(#836)
         (
