@@ -131,6 +131,12 @@ jangseung update            # 설치 기록의 tap으로 brew upgrade --cask <ta
 - 끄기: `~/.config/jangseung/desk.json`에 `"updateCheck": false`, 또는 환경 변수 `JANGSEUNG_NO_UPDATE_CHECK=1`(환경 변수가 앞섭니다).
 - 저장소를 받아 쓰는 경우(개발 모드)는 기본으로 확인하지 않습니다(`"updateCheck": true`로 켭니다). `jangseung update`는 아무것도 바꾸지 않고 `git pull` 뒤 `pnpm install` 안내만 합니다.
 - 확인에 실패하면(네트워크·이상한 응답) 알림을 내지 않고 다음 실행에 다시 확인합니다. 마지막 확인 기록은 `~/.cache/jangseung/update-check.json`입니다.
+- 2026-12-23 전에 `dj258255/jangseung` tap으로 설치한 v0.5.0은 `jangseung update`로 올라가지 않습니다. 저장소가 `bot-loop`로 옮겨진 뒤 Homebrew가 갱신하면서 tap 이름을 `bot-loop/jangseung`으로 바꾸는데, 새 이름은 믿는 tap이 아니고 v0.5.0은 옛 이름으로 올리기 때문입니다. 한 번만 아래처럼 올리면 그 뒤로는 `jangseung update`가 됩니다(트러블슈팅 1240).
+
+```bash
+brew trust bot-loop/jangseung
+brew upgrade --cask bot-loop/jangseung/jangseung
+```
 
 ## 5. 첫 에이전트 요청
 
