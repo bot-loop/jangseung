@@ -4,6 +4,9 @@
 
 ## 아직 릴리스하지 않음
 
+### 바뀜
+- `jangseung update`가 떠 있는 스튜디오를 이 설치본이 띄운 것일 때만 멈춥니다. 저장소 체크아웃에서 띄운 개발용 스튜디오(같은 PID 파일을 씀)는 앞단 실행 파일의 실제 경로가 설치 폴더 밖임을 확인한 때만 그대로 두고 올리며, 명령줄·경로를 읽지 못하면 지금처럼 멈춰야 한다고 봅니다(#1972, ADR-307 덧붙임, 트러블슈팅 1241).
+
 ### 문서
 - 저장소를 옮긴 뒤 v0.5.0에서 올리는 법을 바로잡았습니다. Homebrew가 tap 이름을 `bot-loop/jangseung`으로 바꾸고 새 이름은 믿는 tap이 아니라 `jangseung update`가 실패하므로 `brew trust bot-loop/jangseung` 뒤 `brew upgrade --cask bot-loop/jangseung/jangseung`입니다(#1970, 트러블슈팅 1240).
 

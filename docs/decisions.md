@@ -17052,6 +17052,12 @@ Claude Code 훅 문서의 Stop 절은 "Runs when the main Claude Code agent has 
 - 그래서 v0.5.0 설치본은 새 판 알림을 받지 못함. 다음 판을 받은 뒤부터 알림이 돌아옴.
 - 정정(#1970): 처음에는 "`jangseung update`를 직접 치면 옛 tap 이름으로 올라감"이라 적었으나 틀림. Homebrew가 갱신 중에 로컬 tap을 `bot-loop/jangseung`으로 바꾸고 설치 기록도 고쳐 옛 이름 `dj258255/jangseung/jangseung`이 사라지고, 새 이름은 믿는 tap 목록에 없어 거절됨. v0.5.0은 `brew trust bot-loop/jangseung` 뒤 `brew upgrade --cask bot-loop/jangseung/jangseung`으로 한 번 올려야 함(트러블슈팅 1240). 0.6.0의 `update`는 설치 기록을 읽으므로 바뀐 이름을 따라감.
 
+### 덧붙임(2026-12-24, #1972): 멈출 스튜디오는 이 설치본의 것만
+- 8의 "스튜디오가 떠 있으면 멈춤"은 launch의 PID 파일만 봤는데, 저장소 체크아웃에서 띄운 개발용 스튜디오도 같은 파일을 씀. 올리기는 설치 폴더만 바꾸므로 그 스튜디오를 멈출 까닭이 없음.
+- PID 파일의 pid가 앞단 실행 파일이고, 그 절대 경로와 설치 폴더(`<Caskroom>/jangseung`, Homebrew가 아니면 앱 폴더)의 실제 경로를 모두 구했고, 실행 파일이 설치 폴더 밖일 때만 멈추지 않고 올림(한 줄 알림). 나머지는 모두 지금처럼 멈춰야 한다고 봄(확인 못 하면 닫힌 쪽).
+- 비교는 대소문자·유니코드 정규화를 접음. 접을수록 "설치 폴더 안"이 넓어져 멈추는 쪽으로 틀림.
+- 같은 잠금(ADR-308) 때문에 개발용 스튜디오가 떠 있는 동안 설치본 스튜디오는 뜰 수 없으므로, 그 경우 멈출 설치본 스튜디오는 없음.
+
 ## ADR-308 jangseung launch는 서버가 쥔 커널 잠금(flock)으로 서버가 있는지 판정하고, 잠금이 쥐어져 있으면 두 번째 서버를 띄우지 않으며, 낡은 소켓은 잠금을 잡은 뒤에만 지운다
 
 상태: 채택(#1671, 추적 [#1667](https://github.com/dj258255/jangseung/issues/1667)). 지원 범위(`docs/status.md`)의 "마지막 실제 확인" 날짜는 고치지 않는다(실제 `jangseung launch`를 돌려 보지 않았다)
