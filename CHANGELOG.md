@@ -4,6 +4,10 @@
 
 ## 아직 릴리스하지 않음
 
+## [0.6.0] - 2026-12-23
+
+저장소와 Homebrew tap이 `bot-loop` 조직으로 옮겨진 뒤의 첫 판입니다. 새 판 확인과 `jangseung update`가 새 주소를 보고, `update`는 설치 기록에 적힌 tap으로 올립니다. v0.5.0은 옛 주소를 보느라 이 판의 알림을 받지 못하니 `jangseung update`를 직접 쳐서 올리세요. 그 밖에 세션 터미널에서 claude를 쓸 때의 마찰(전체 화면 모드·p10k 즉시 프롬프트에서 쓰다 만 글과 대화 이어 붙이기, 세션 도중 CLI 자동 업데이트 끔)을 고쳤고, desk의 확인 필요 줄·같은 제목 세션 구분·사용량 화면을 다듬었고, 관문 토큰과 로컬 토큰 파일을 에이전트에게서 가렸고, 모델 자동 고르기가 Claude 한도 소모 속도를 봅니다. 데이터 폴더 이름은 `jangseung`으로 바뀌었지만 옛 `b-studio` 폴더도 계속 읽습니다. 시험용 Rust 엔진(`--engine rust`)은 여전히 실험이며 이번 판에서 받는 요청이 많이 늘었습니다. 묶음은 Apple 서명·공증을 하지 않았습니다.
+
 ### 바뀜
 - 저장소와 Homebrew tap을 `bot-loop` 조직으로 옮겼습니다. 새로 설치할 때는 `brew install --cask bot-loop/jangseung/jangseung`입니다. 이미 설치했으면 그대로 써도 됩니다(옛 주소는 GitHub가 넘겨 줍니다). v0.5.0은 새 판 알림을 받지 못하므로 `jangseung update`를 직접 치세요.
 - `jangseung update`가 설치한 tap의 이름(Homebrew 설치 기록)으로 올립니다. 모르는 tap에서 왔으면 올리지 않고 명령을 알립니다(#1964).
@@ -1114,6 +1118,7 @@ Homebrew로 설치하는 첫 릴리스입니다. `brew install --cask dj258255/j
 - README, 설계 결정 기록, 트러블슈팅을 추가했습니다 ([6d6dd8d](https://github.com/dj258255/jangseung/commit/6d6dd8d)).
 - 에이전트 루프 설계 결정, 검증 결과, 게이트 버그 트러블슈팅을 적었습니다 ([28b1e9f](https://github.com/dj258255/jangseung/commit/28b1e9f)).
 
+[0.6.0]: https://github.com/bot-loop/jangseung/releases/tag/v0.6.0
 [0.5.0]: https://github.com/dj258255/jangseung/releases/tag/v0.5.0
 [0.4.0]: https://github.com/dj258255/jangseung/releases/tag/v0.4.0
 [0.3.0]: https://github.com/dj258255/jangseung/releases/tag/v0.3.0
