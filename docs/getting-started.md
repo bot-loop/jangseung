@@ -7,7 +7,7 @@
 저장소를 받지 않고 쓰려면 Homebrew로 설치합니다. 아래 1~3절(Node·pnpm·Rust, 저장소 설치)은 건너뛰고 4절부터 읽습니다.
 
 ```bash
-brew install --cask dj258255/jangseung/jangseung
+brew install --cask bot-loop/jangseung/jangseung
 jangseung
 ```
 
@@ -35,7 +35,7 @@ jangseung
 ## 2. 저장소 설치
 
 ```bash
-git clone https://github.com/dj258255/jangseung.git
+git clone https://github.com/bot-loop/jangseung.git
 cd jangseung
 corepack enable
 pnpm install

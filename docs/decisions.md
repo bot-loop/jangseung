@@ -17046,6 +17046,11 @@ Claude Code 훅 문서의 Stop 절은 "Runs when the main Claude Code agent has 
 - 이 컴퓨터의 v0.5.0 설치본 기록에서 `dj258255/jangseung`을 읽는 것을 확인함.
 - 새 판 확인(`RELEASE_REPO`)은 옮긴 뒤에 새 주소로 바꿈. 옮긴 뒤 v0.5.0의 확인은 위 한계대로 "모름"이 되고(알림이 멈춤), `jangseung update`는 "모름"이어도 brew에 맡기므로 옛 tap 이름으로 계속 올라감.
 
+### 덧붙임(2026-12-23): bot-loop 조직으로 옮김
+- 2026-12-23에 저장소 jangseung과 tap homebrew-jangseung을 `bot-loop` 조직으로 옮김(GitHub Transfer). `RELEASE_REPO`를 `bot-loop/jangseung`으로 바꿈.
+- 같은 날 실제 GitHub에 한 번씩 물음: 새 주소는 `{"ok":true,"version":"0.5.0"}`, 옛 주소(`dj258255/jangseung`)는 301 넘김이라 `릴리스 태그로 가지 않음`(위 한계대로 "모름").
+- 그래서 v0.5.0 설치본은 새 판 알림을 받지 못함. `jangseung update`를 직접 치면 brew가 판단해 올림. 다음 판을 받은 뒤부터 알림이 돌아옴.
+
 ## ADR-308 jangseung launch는 서버가 쥔 커널 잠금(flock)으로 서버가 있는지 판정하고, 잠금이 쥐어져 있으면 두 번째 서버를 띄우지 않으며, 낡은 소켓은 잠금을 잡은 뒤에만 지운다
 
 상태: 채택(#1671, 추적 [#1667](https://github.com/dj258255/jangseung/issues/1667)). 지원 범위(`docs/status.md`)의 "마지막 실제 확인" 날짜는 고치지 않는다(실제 `jangseung launch`를 돌려 보지 않았다)

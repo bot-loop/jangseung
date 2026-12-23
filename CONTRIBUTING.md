@@ -41,11 +41,11 @@ CI도 이 순서로 돌립니다(`.github/workflows/ci.yml`의 `check`). `pnpm -
 
 ## 이슈와 PR 연결
 
-큰 일은 `tracking` 라벨 추적 이슈를 만들고 작업 단위는 GitHub 하위 이슈(Sub-issues)로 묶습니다. 예를 들어 추적 이슈 [#42](https://github.com/dj258255/jangseung/issues/42) 아래에 [#43](https://github.com/dj258255/jangseung/issues/43)·[#44](https://github.com/dj258255/jangseung/issues/44)·[#45](https://github.com/dj258255/jangseung/issues/45)·[#48](https://github.com/dj258255/jangseung/issues/48)·[#56](https://github.com/dj258255/jangseung/issues/56)·[#57](https://github.com/dj258255/jangseung/issues/57)·[#58](https://github.com/dj258255/jangseung/issues/58)가 있고, [#48](https://github.com/dj258255/jangseung/issues/48) 아래에 [#52](https://github.com/dj258255/jangseung/issues/52)~[#55](https://github.com/dj258255/jangseung/issues/55)가 있습니다.
+큰 일은 `tracking` 라벨 추적 이슈를 만들고 작업 단위는 GitHub 하위 이슈(Sub-issues)로 묶습니다. 예를 들어 추적 이슈 [#42](https://github.com/bot-loop/jangseung/issues/42) 아래에 [#43](https://github.com/bot-loop/jangseung/issues/43)·[#44](https://github.com/bot-loop/jangseung/issues/44)·[#45](https://github.com/bot-loop/jangseung/issues/45)·[#48](https://github.com/bot-loop/jangseung/issues/48)·[#56](https://github.com/bot-loop/jangseung/issues/56)·[#57](https://github.com/bot-loop/jangseung/issues/57)·[#58](https://github.com/bot-loop/jangseung/issues/58)가 있고, [#48](https://github.com/bot-loop/jangseung/issues/48) 아래에 [#52](https://github.com/bot-loop/jangseung/issues/52)~[#55](https://github.com/bot-loop/jangseung/issues/55)가 있습니다.
 
 - PR 하나는 하위 이슈를 하나 이상 `Closes`로 닫습니다. 이슈 일부만 끝내면 하위 이슈를 쪼갭니다. `Refs`만 적으면 GitHub가 Development 패널에 연결하지 않습니다.
 - 쌓인 PR(base가 기본 브랜치가 아닌 PR)은 `Closes`가 이슈와 연결되지 않습니다. 앞 PR이 병합된 뒤 base를 기본 브랜치로 바꿉니다.
-- 막힌 일은 `blocked` 라벨을 달고 이유와 재개 조건을 댓글로 남깁니다. 예: [#54](https://github.com/dj258255/jangseung/issues/54) "ChatGPT 계정 한도, 10-25 재설정".
+- 막힌 일은 `blocked` 라벨을 달고 이유와 재개 조건을 댓글로 남깁니다. 예: [#54](https://github.com/bot-loop/jangseung/issues/54) "ChatGPT 계정 한도, 10-25 재설정".
 - PR 본문 검사(`pr-body` 워크플로)가 닫는 키워드와 템플릿 필수 절(무엇을·검증·돌리지 않은 검증과 이유·예상과 실제)이 채워졌는지 확인합니다.
 - 저장소 md 파일에서는 `#43`이 링크가 되지 않으므로 위처럼 전체 URL 링크로 씁니다.
 
