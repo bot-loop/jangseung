@@ -12284,10 +12284,16 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 ## 1238. 저장소를 bot-loop 조직으로 옮긴 뒤 v0.5.0의 새 판 확인이 "모름"이 된다
 - 증상: 2026-12-23에 저장소를 `dj258255/jangseung`에서 `bot-loop/jangseung`으로 옮긴 뒤, v0.5.0 설치본의 `jangseung update --check`가 `새 판을 확인하지 못했습니다: 릴리스 태그로 가지 않음`이고 종료 11이다.
 - 원인: 새 판 확인은 `github.com/<저장소>/releases/latest`의 리다이렉트 Location이 그 저장소의 태그 주소일 때만 받는다(ADR-307). 옮긴 뒤 옛 주소는 새 저장소로 넘기는 301을 돌려주므로 받지 않는다(안전한 쪽).
-- 대응: 다음 판부터 `RELEASE_REPO`가 `bot-loop/jangseung`이다. v0.5.0에서는 `jangseung update`를 직접 치면 된다(확인이 "모름"이어도 brew에 맡기고, 옛 tap 주소는 GitHub가 넘겨 준다).
+- 대응: 다음 판(0.6.0)부터 `RELEASE_REPO`가 `bot-loop/jangseung`이다. v0.5.0에서 0.6.0으로 올리는 법은 1240(처음 적은 "`jangseung update`를 직접 치면 된다"는 틀렸다).
 
 ## 1239. tap의 자동 갱신 워크플로가 2026-12-08부터 시험 단계에서 매번 실패했다
 - 증상: `homebrew-jangseung`의 `bump.yml`이 한 시간마다 돌면서 `scripts/bump-cask.test.mjs`의 셋이 실패했다(`cask에서 version 줄을 찾지 못했습니다` 등). 2026-12-23에 저장소를 옮기며 갱신 워크플로를 돌려 보다가 찾았다. 다음 판이 나왔다면 cask가 올라가지 않았을 것이다.
 - 원인: 시험이 "0.5.0으로 올리면 새 판"을 고정해 적었는데, 12-08에 cask가 0.5.0이 되자 같은 판이라 바꾸지 않는 것이 맞는 동작이 됐다.
 - 고침: 시험이 cask의 지금 판을 읽어 그 다음 판·같은 판으로 확인한다. 내려가지 않기 줄을 지우면 시험 둘이 실패하는 것을 확인했다. 갱신 워크플로를 다시 돌려 성공했다.
 - 교훈: 자동으로 바뀌는 파일을 시험의 입력으로 쓰면 기대값을 그 파일에서 끌어낸다. 예약 실행의 실패는 알림이 없으면 아무도 보지 않는다.
+
+## 1240. 저장소를 옮긴 뒤 Homebrew가 tap 이름을 bot-loop로 바꾸고 신뢰가 풀려 v0.5.0의 jangseung update가 실패한다
+- 증상: 2026-12-23 v0.6.0을 낸 뒤 v0.5.0 설치본에서 `jangseung update`가 돌리는 `brew upgrade --cask dj258255/jangseung/jangseung`이 `Cask 'dj258255/jangseung/jangseung' is unavailable`로 실패했다(종료 1). 그 뒤 `brew info --cask jangseung`은 `Refusing to load cask bot-loop/jangseung/jangseung from untrusted tap bot-loop/jangseung`이다(#1970).
+- 원인: Homebrew가 자동 갱신(`Updated 1 tap (bot-loop/jangseung)`) 중에 tap 저장소가 옮겨진 것을 보고 로컬 tap을 `bot-loop/homebrew-jangseung`으로 바꾸고 설치 기록의 `source.tap`도 `bot-loop/jangseung`으로 고친다. 그러면 v0.5.0이 고정해 쓰는 옛 이름이 사라진다. Homebrew 7은 믿는 tap을 이름으로 적어 두는데(`~/.homebrew/trust.json`) 새 이름은 거기 없어서 새 이름으로도 거절한다. 1238에서는 GitHub의 301 넘김만 보고 tap 쪽도 그대로 될 것이라 짐작했고, 실제 brew로 돌려 보지 않았다.
+- 대응: 한 번만 `brew trust bot-loop/jangseung` 뒤 `brew upgrade --cask bot-loop/jangseung/jangseung`. 0.6.0부터는 `jangseung update`가 설치 기록의 tap 이름(`bot-loop/jangseung`)으로 올린다(#1964). 같은 일이 깨비 tap(`dj258255/homebrew-tap` → `bot-loop/homebrew-tap`)에도 일어나 `brew trust bot-loop/tap`이 필요하다.
+- 교훈: 저장소를 옮기면 GitHub의 넘김만이 아니라 받는 쪽 도구(brew의 tap 이름·신뢰 목록)가 그 넘김을 어떻게 다루는지를 실제로 돌려 보고 안내한다. 한 컴퓨터에서 한 번 봤다.

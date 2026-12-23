@@ -121,6 +121,7 @@ jangseung update      # 새 판으로 올리기(설치한 tap으로 brew upgrade
 ```
 
 - macOS 13 이상, Apple Silicon·Intel. 묶음에 Node가 들어 있어 Node·pnpm·Rust를 따로 설치하지 않습니다.
+- 2026-12-23 전에 `dj258255/jangseung` tap으로 설치했다면 한 번만 `brew trust bot-loop/jangseung` 뒤 `brew upgrade --cask bot-loop/jangseung/jangseung`으로 올리세요. 저장소가 `bot-loop`로 옮겨진 뒤 Homebrew가 tap 이름을 바꾸고, 새 이름은 믿는 tap이 아니라서 v0.5.0의 `jangseung update`가 실패합니다([트러블슈팅 1240](docs/troubleshooting.md#1240-저장소를-옮긴-뒤-homebrew가-tap-이름을-bot-loop로-바꾸고-신뢰가-풀려-v050의-jangseung-update가-실패한다)).
 - Docker Desktop 또는 Colima, 로그인된 Claude Code CLI가 필요합니다.
 - 묶음은 Apple 서명·공증을 하지 않았습니다. 설치 단계에서 받은 파일의 격리 표시를 지우고, 받은 파일은 cask의 sha256으로 확인합니다([ADR-305](docs/decisions.md)).
 - 하루 한 번 새 판을 확인해 알립니다. 끄려면 `JANGSEUNG_NO_UPDATE_CHECK=1` 또는 `~/.config/jangseung/desk.json`의 `"updateCheck": false`.
