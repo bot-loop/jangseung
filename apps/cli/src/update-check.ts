@@ -9,7 +9,7 @@ import path from 'node:path';
  * `/releases/tag/vX.Y.Z`로 넘기는 Location 헤더만 읽는다(리다이렉트를 따라가지 않는다). 응답 본문은 읽지 않는다.
  * 저장소 이름을 바꾸면(ADR-302 8단계) 이 상수 한 곳만 고친다
  */
-export const RELEASE_REPO = 'dj258255/jangseung';
+export const RELEASE_REPO = 'bot-loop/jangseung';
 export const RELEASE_ORIGIN = 'https://github.com';
 
 export const CHECK_TIMEOUT_MS = 3_000;
