@@ -48,6 +48,8 @@ function harness(
     env?: NodeJS.ProcessEnv;
     /** 잠금 확인이 차례로 돌려줄 상태. 다 쓰면 비었다(free) */
     lock?: LockState[];
+    /** 띄운 앞단(4242)이 준비 전에 끝난 상태. 생략하면 띄운 뒤 살아 있다 */
+    childExits?: boolean;
   } = {},
 ): Harness {
   const probes: string[] = [];
@@ -81,6 +83,7 @@ function harness(
     },
     spawn: (command, args, spawnOptions) => {
       spawns.push({ command, args: [...args], ...spawnOptions });
+      if (options.childExits !== true) alive.add(4242);
       return { pid: 4242 };
     },
     isAlive: (pid) => alive.has(pid),
@@ -653,6 +656,43 @@ describe('두 launch가 겹칠 때(#1671, ADR-308)', () => {
     expect(await runLaunch({ mode: 'local', port: 3000 }, h.deps)).toBe(0);
     expect(h.spawns).toHaveLength(1);
     expect(error.mock.calls.flat().join('\n')).toContain('서버 잠금을 판정하지 못해');
+  });
+
+  it('띄운 앞단이 준비 전에 끝났고 잠금도 비었으면 90초를 기다리지 않고 바로 로그 끝과 함께 실패한다(#1974)', async () => {
+    const h = harness({ probe: [down, down, down, down], childExits: true });
+    h.deps.readyTimeoutMs = 90_000;
+    h.deps.readyIntervalMs = 1_000;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await writeFile(h.deps.paths.log, '[b-studio 앞단] 소켓 경로가 너무 깁니다\n');
+
+    expect(await runLaunch({ mode: 'local', port: 3000 }, h.deps)).toBe(1);
+    const text = error.mock.calls.flat().join('\n');
+    expect(text).toContain('준비되기 전에 끝났습니다');
+    expect(text).toContain('소켓 경로가 너무 깁니다');
+    expect(text).not.toContain('90초 안에');
+    // 띄우기 전 확인 한 번 + 준비 확인 한 번. 앞단이 살아 있는지는 매 확인마다 보므로 바로 끝난다(전에는 91번)
+    expect(h.probes.filter((url) => url.endsWith('/api/health')).length).toBe(2);
+  });
+
+  it('띄운 앞단이 끝났어도 다른 서버가 잠금을 쥐었으면(같은 때 다른 launch가 이김) 그 서버를 기다린다', async () => {
+    const h = harness({ probe: [down, health], lock: [{ state: 'free' }, { state: 'free' }, { state: 'held', pid: 9001 }, { state: 'held', pid: 9001 }], childExits: true });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    expect(await runLaunch({ mode: 'local', port: 3000 }, h.deps)).toBe(0);
+    expect((JSON.parse(await readFile(h.deps.paths.pid, 'utf8')) as { pid: number }).pid).toBe(9001);
+  });
+
+  it('띄운 앞단이 끝났는데 잠금을 판정하지 못하면 지금처럼 끝까지 기다린다', async () => {
+    const unknown: LockState = { state: 'unknown', reason: '잠금 파일을 열지 못했습니다' };
+    const h = harness({ probe: [down, down, down, down, down], lock: [{ state: 'free' }, { state: 'free' }, unknown, unknown, unknown, unknown, unknown], childExits: true });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(await runLaunch({ mode: 'local', port: 3000 }, h.deps)).toBe(1);
+    expect(error.mock.calls.flat().join('\n')).toContain('초 안에 응답하지 않았습니다');
+    // 띄우기 전 확인 한 번 + 준비 확인 네 번(상한 3ms, 1ms 간격)
+    expect(h.probes.filter((url) => url.endsWith('/api/health')).length).toBe(5);
   });
 
   it('띄운 앞단이 잠금 경쟁에서 졌으면 이긴 서버의 pid로 PID 파일을 바로잡는다', async () => {

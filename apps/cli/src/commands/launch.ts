@@ -318,8 +318,23 @@ export async function runLaunch(options: LaunchOptions, deps: LaunchDeps): Promi
   // 5. 준비 확인 — 최대 90초, 1초 간격
   const timeoutMs = deps.readyTimeoutMs ?? READY_TIMEOUT_MS;
   const intervalMs = deps.readyIntervalMs ?? READY_INTERVAL_MS;
-  const ready = await waitForReady(deps, `${origin}${HEALTH_PATH}`, timeoutMs, intervalMs, options.onWaiting);
-  if (!ready) {
+  // 띄운 앞단이 준비 전에 끝나고 잠금도 비었으면(다른 launch가 이긴 것도 아님) 끝까지 기다리지 않는다(#1974)
+  const spawnedPid = child.pid;
+  const gaveUp =
+    spawnedPid === undefined
+      ? undefined
+      : async (): Promise<boolean> => {
+          if (deps.isAlive(spawnedPid)) return false;
+          return (await deps.probeLock(frontBinary, deps.paths.lock)).state === 'free';
+        };
+  const ready = await waitForReady(deps, `${origin}${HEALTH_PATH}`, timeoutMs, intervalMs, options.onWaiting, gaveUp);
+  if (ready === 'exited') {
+    console.error(`스튜디오 앞단(PID ${spawnedPid})이 준비되기 전에 끝났습니다. 로그 끝 ${LOG_TAIL_LINES}줄:`);
+    for (const line of await tailLog(deps.paths.log, LOG_TAIL_LINES)) console.error(`  ${line}`);
+    console.error(`전체 로그: ${deps.paths.log}`);
+    return 1;
+  }
+  if (ready !== 'ready') {
     console.error(`스튜디오가 ${Math.round(timeoutMs / 1_000)}초 안에 응답하지 않았습니다. 로그 끝 ${LOG_TAIL_LINES}줄:`);
     for (const line of await tailLog(deps.paths.log, LOG_TAIL_LINES)) console.error(`  ${line}`);
     console.error(`전체 로그: ${deps.paths.log}`);
@@ -365,7 +380,7 @@ async function attachToRunning(options: LaunchOptions, deps: LaunchDeps, holderP
   const timeoutMs = deps.readyTimeoutMs ?? READY_TIMEOUT_MS;
   const intervalMs = deps.readyIntervalMs ?? READY_INTERVAL_MS;
   const ready = await waitForReady(deps, `${origin}${HEALTH_PATH}`, timeoutMs, intervalMs, options.onWaiting);
-  if (!ready) {
+  if (ready !== 'ready') {
     console.error(`서버${who}가 ${Math.round(timeoutMs / 1_000)}초 안에 응답하지 않았습니다. 새로 띄우지 않았습니다. 로그: ${deps.paths.log}`);
     return 1;
   }
@@ -404,15 +419,26 @@ async function readPidFile(file: string, fallbackMode: string): Promise<{ pid: n
   }
 }
 
-/** 헬스가 200을 돌려줄 때까지 기다린다. 응답이 와도 200이 아니면(아직 컴파일 중인 오류 화면 등) 더 기다린다 */
-async function waitForReady(deps: LaunchDeps, url: string, timeoutMs: number, intervalMs: number, onWaiting?: (elapsedMs: number) => void): Promise<boolean> {
+/**
+ * 헬스가 200을 돌려줄 때까지 기다린다. 응답이 와도 200이 아니면(아직 컴파일 중인 오류 화면 등) 더 기다린다.
+ * `gaveUp`이 참이면(띄운 앞단이 끝났고 기다릴 서버도 없음) 상한 전에 'exited'로 끝낸다
+ */
+async function waitForReady(
+  deps: LaunchDeps,
+  url: string,
+  timeoutMs: number,
+  intervalMs: number,
+  onWaiting?: (elapsedMs: number) => void,
+  gaveUp?: () => Promise<boolean>,
+): Promise<'ready' | 'timeout' | 'exited'> {
   for (let waited = 0; waited <= timeoutMs; waited += intervalMs) {
     if (waited > 0) await deps.sleep(intervalMs);
     onWaiting?.(waited);
     const result = await deps.probe(url);
-    if (result.reachable && result.status === 200) return true;
+    if (result.reachable && result.status === 200) return 'ready';
+    if (gaveUp && (await gaveUp())) return 'exited';
   }
-  return false;
+  return 'timeout';
 }
 
 /** 스테일한 서버에 SIGTERM을 보낸 뒤 포트가 풀릴 때까지(프로세스가 죽을 때까지) 잠깐 기다린다 */
