@@ -125,7 +125,7 @@ pnpm studio stop
 
 ```bash
 jangseung update --check    # 새 판이 있는지만 본다. 종료 코드 0 최신 · 10 새 판 있음 · 11 확인 못 함(--json이면 한 줄 JSON)
-jangseung update            # 설치 기록의 tap으로 brew upgrade --cask <tap>/jangseung을 돌린다(모르는 tap이면 올리지 않고 명령을 알린다)(스튜디오가 떠 있으면 멈춰야 한다고 알리고 묻는다, --yes면 묻지 않는다)
+jangseung update            # 설치 기록의 tap으로 brew upgrade --cask <tap>/jangseung을 돌린다(모르는 tap이면 올리지 않고 명령을 알린다)(이 설치본의 스튜디오가 떠 있으면 멈춰야 한다고 알리고 묻는다, --yes면 묻지 않는다. 저장소 체크아웃에서 띄운 개발용 스튜디오는 건드리지 않는다)
 ```
 
 - 끄기: `~/.config/jangseung/desk.json`에 `"updateCheck": false`, 또는 환경 변수 `JANGSEUNG_NO_UPDATE_CHECK=1`(환경 변수가 앞섭니다).

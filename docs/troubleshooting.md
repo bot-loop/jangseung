@@ -12297,3 +12297,9 @@ SIGTERM을 무시하는 가짜 CLI(`ignoreSigterm`, 취소 신호가 CLI에 가�
 - 원인: Homebrew가 자동 갱신(`Updated 1 tap (bot-loop/jangseung)`) 중에 tap 저장소가 옮겨진 것을 보고 로컬 tap을 `bot-loop/homebrew-jangseung`으로 바꾸고 설치 기록의 `source.tap`도 `bot-loop/jangseung`으로 고친다. 그러면 v0.5.0이 고정해 쓰는 옛 이름이 사라진다. Homebrew 7은 믿는 tap을 이름으로 적어 두는데(`~/.homebrew/trust.json`) 새 이름은 거기 없어서 새 이름으로도 거절한다. 1238에서는 GitHub의 301 넘김만 보고 tap 쪽도 그대로 될 것이라 짐작했고, 실제 brew로 돌려 보지 않았다.
 - 대응: 한 번만 `brew trust bot-loop/jangseung` 뒤 `brew upgrade --cask bot-loop/jangseung/jangseung`. 0.6.0부터는 `jangseung update`가 설치 기록의 tap 이름(`bot-loop/jangseung`)으로 올린다(#1964). 같은 일이 깨비 tap(`dj258255/homebrew-tap` → `bot-loop/homebrew-tap`)에도 일어나 `brew trust bot-loop/tap`이 필요하다.
 - 교훈: 저장소를 옮기면 GitHub의 넘김만이 아니라 받는 쪽 도구(brew의 tap 이름·신뢰 목록)가 그 넘김을 어떻게 다루는지를 실제로 돌려 보고 안내한다. 한 컴퓨터에서 한 번 봤다.
+
+## 1241. 설치본의 jangseung update가 저장소 체크아웃에서 띄운 개발용 스튜디오를 보고 멈추라고 했다(#1972)
+- 증상: 2026-12-23 v0.5.0 설치본에서 `jangseung update`가 "스튜디오가 떠 있습니다 … 먼저 멈춰야 합니다"로 멈췄다. 떠 있던 것은 `~/Desktop/b-studio-run/target/release/jangseung-server`(포트 3000), 저장소 체크아웃에서 띄운 개발용 스튜디오였다. `--yes`였다면 그것과 그 세션의 CLI를 멈췄을 것이다.
+- 원인: 설치본과 체크아웃이 같은 launch 폴더의 PID 파일을 쓰고, `update`는 그 pid가 살아 있는지만 봤다.
+- 고침: PID 파일의 pid가 앞단 실행 파일(`…/jangseung-server`)이고 그 절대 경로의 실제 경로가 설치 폴더(`<Caskroom>/jangseung`, 모든 판) 밖일 때만 "다른 곳의 스튜디오"로 보고 멈추지 않고 올린다. 명령줄을 못 읽음·앞단이 아님·상대 경로·실제 경로를 못 구함(지워진 옛 판 포함)·설치 폴더를 모름은 모두 지금처럼 멈춰야 한다고 본다. 경로 비교는 대소문자와 유니코드 정규화를 접어 "안"을 넓게 본다. 고친 판정의 아홉 줄을 하나씩 되돌리면 시험이 모두 실패하는 것을 확인했고, 실제 개발용 스튜디오 pid로 `elsewhere`, 뿌리를 그 체크아웃으로 바꾸면 `install`인 것을 봤다.
+- 교훈: 두 실행 방식이 상태 파일을 함께 쓰면, 그 파일을 읽는 쪽은 "누가 썼나"를 확인할 수 있는 값(실행 파일의 실제 경로)으로 가린다. 확인하지 못하면 지금의 안전한 동작으로 둔다.

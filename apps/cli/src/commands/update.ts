@@ -1,11 +1,11 @@
-import { spawn } from 'node:child_process';
-import { accessSync, constants, lstatSync, readFileSync, statSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { readInstallMarker } from '../install-mode';
 import type { UpdateResult } from '../update-check';
 import { APP_ROOT, realCheckDeps } from '../update-runtime';
 import { checkUpdate } from '../update-check';
-import { createStopDeps, runStop } from './stop';
+import { createStopDeps, isFrontCommand, runStop } from './stop';
 
 /** `jangseung update --check`의 종료 코드. 0 최신 · 10 새 판 있음 · 11 확인 못 함(그 밖의 오류는 1·2) */
 export const CHECK_EXIT = { current: 0, newer: 10, unknown: 11 } as const;
@@ -31,9 +31,21 @@ const MAX_RECEIPT_BYTES = 1024 * 1024;
  * 앱 폴더는 `<Caskroom>/jangseung/<판>/jangseung/app`이다. 그 모양이 아니거나, 기록이 없거나·링크이거나·너무 크거나·깨졌으면 undefined.
  * 받을 수 있는 값인지는 부르는 쪽이 `KNOWN_TAPS`로 본다
  */
-export function readInstalledTap(appRoot: string): string | undefined {
+/** 설치본의 앱 폴더(`<Caskroom>/jangseung/<판>/jangseung/app`)에서 `<Caskroom>/jangseung`. 그 꼴이 아니면 undefined */
+function caskDirOf(appRoot: string): string | undefined {
   const caskDir = path.resolve(appRoot, '../../..');
   if (path.basename(caskDir) !== 'jangseung' || path.basename(path.dirname(caskDir)) !== 'Caskroom') return undefined;
+  return caskDir;
+}
+
+/** 설치본이 차지하는 폴더: Homebrew면 모든 판을 담은 `<Caskroom>/jangseung`, 아니면 앱 폴더 */
+export function installRootOf(appRoot: string): string {
+  return caskDirOf(appRoot) ?? path.resolve(appRoot);
+}
+
+export function readInstalledTap(appRoot: string): string | undefined {
+  const caskDir = caskDirOf(appRoot);
+  if (caskDir === undefined) return undefined;
   const file = path.join(caskDir, '.metadata', 'INSTALL_RECEIPT.json');
   try {
     const stat = lstatSync(file);
@@ -46,6 +58,51 @@ export function readInstalledTap(appRoot: string): string | undefined {
   }
 }
 
+/**
+ * launch의 PID 파일이 가리키는 스튜디오. 저장소 체크아웃에서 띄운 개발용 스튜디오도 같은 PID 파일을 쓴다(#1972).
+ * - none: 떠 있지 않음
+ * - install: 이 설치본의 것이거나 확인하지 못함(올리기 전에 멈춰야 함)
+ * - elsewhere: 설치 폴더 밖의 앞단 실행 파일임을 확인함(올려도 그 스튜디오의 파일은 바뀌지 않음)
+ */
+export type StudioState = { kind: 'none' } | { kind: 'install' } | { kind: 'elsewhere'; executable: string };
+
+export interface StudioProbe {
+  /** PID 파일의 pid. 파일이 없거나 읽지 못하면 undefined */
+  pid: number | undefined;
+  alive: (pid: number) => boolean;
+  /** `ps -o command=`. 읽지 못하면 undefined */
+  command: (pid: number) => string | undefined;
+  /** 링크를 푼 실제 경로. 구하지 못하면 undefined */
+  realpath: (p: string) => string | undefined;
+}
+
+/** 경로를 비교할 꼴: macOS 기본 볼륨은 대소문자와 유니코드 정규화를 구분하지 않으므로 둘 다 접는다(접을수록 "안"이 넓어져 멈추는 쪽) */
+function foldPath(p: string): string {
+  return p.normalize('NFC').toLowerCase();
+}
+
+/**
+ * 떠 있는 스튜디오가 이 설치본의 것인지 가린다. "설치 폴더 밖"은 확실할 때만이다: 명령줄이 앞단 실행 파일이고, 그 경로가 절대 경로이며,
+ * 실행 파일과 설치 폴더의 실제 경로를 모두 구했고, 실행 파일이 설치 폴더 안이 아닐 때. 그 밖은 모두 install(지금처럼 멈추고 올림)
+ */
+export function classifyStudio(installRoot: string | undefined, probe: StudioProbe): StudioState {
+  const { pid } = probe;
+  if (pid === undefined || !probe.alive(pid)) return { kind: 'none' };
+  const INSTALL: StudioState = { kind: 'install' };
+  if (installRoot === undefined) return INSTALL;
+  const command = probe.command(pid)?.trim();
+  if (!command || !isFrontCommand(command)) return INSTALL;
+  const executable = command.split(/\s+/)[0];
+  if (executable === undefined || !path.isAbsolute(executable)) return INSTALL;
+  const realExe = probe.realpath(executable);
+  const realRoot = probe.realpath(installRoot);
+  if (realExe === undefined || realRoot === undefined) return INSTALL;
+  const exe = foldPath(realExe);
+  const root = foldPath(realRoot);
+  if (exe === root || exe.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return INSTALL;
+  return { kind: 'elsewhere', executable };
+}
+
 export interface UpdateDeps {
   /** 묶음에서 실행 중인지(표지가 있는지) */
   installed: boolean;
@@ -55,8 +112,8 @@ export interface UpdateDeps {
   findBrew: () => string | undefined;
   /** 설치본이 온 tap(Homebrew 설치 기록). 모르면 undefined */
   installedTap: () => string | undefined;
-  /** launch가 띄운 스튜디오가 떠 있는지 */
-  isStudioRunning: () => boolean;
+  /** launch가 띄운 스튜디오가 떠 있는지, 이 설치본의 것인지 */
+  studio: () => StudioState;
   /** `jangseung stop`과 같은 로직. 종료 코드를 돌려준다 */
   stopStudio: () => Promise<number>;
   /** brew를 실행한다(출력은 그대로 이어 보인다). 종료 코드 */
@@ -118,7 +175,11 @@ export async function runUpdate(options: UpdateOptions, deps: UpdateDeps): Promi
   }
   const args = brewUpgradeArgs(tap);
 
-  if (deps.isStudioRunning()) {
+  const studio = deps.studio();
+  if (studio.kind === 'elsewhere') {
+    deps.out(`떠 있는 스튜디오는 이 설치본이 아니라 ${studio.executable}에서 띄운 것이라 멈추지 않고 올립니다.`);
+  }
+  if (studio.kind === 'install') {
     deps.err('스튜디오가 떠 있습니다. 올리는 동안 설치 폴더의 옛 판이 지워지므로 먼저 멈춰야 합니다(진행 중인 세션의 CLI도 함께 끝납니다. 열려 있는 desk가 있으면 닫으세요).');
     if (!options.yes) {
       if (!deps.ask) {
@@ -163,15 +224,41 @@ export function findInPath(name: string, envPath: string | undefined): string | 
   return undefined;
 }
 
-function pidAlive(file: string): boolean {
+function readPid(file: string): number | undefined {
   try {
     const pid = (JSON.parse(readFileSync(file, 'utf8')) as { pid?: unknown } | null)?.pid;
-    if (typeof pid !== 'number') return false;
-    process.kill(pid, 0);
-    return true;
+    return typeof pid === 'number' ? pid : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+function realStudioProbe(pidFile: string): StudioProbe {
+  return {
+    pid: readPid(pidFile),
+    alive: (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    command: (pid) => {
+      try {
+        return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 5_000 });
+      } catch {
+        return undefined;
+      }
+    },
+    realpath: (p) => {
+      try {
+        return realpathSync.native(p);
+      } catch {
+        return undefined;
+      }
+    },
+  };
 }
 
 async function askYesNo(question: string): Promise<boolean> {
@@ -193,7 +280,7 @@ export function createUpdateDeps(env: NodeJS.ProcessEnv = process.env): UpdateDe
     check: () => checkUpdate(check, { force: true }),
     findBrew: () => findInPath('brew', env.PATH),
     installedTap: () => readInstalledTap(APP_ROOT),
-    isStudioRunning: () => pidAlive(stopDeps.paths.pid),
+    studio: () => classifyStudio(installRootOf(APP_ROOT), realStudioProbe(stopDeps.paths.pid)),
     stopStudio: () => runStop(stopDeps),
     runBrew: (brew, args) =>
       new Promise((resolve) => {
