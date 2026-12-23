@@ -17039,6 +17039,13 @@ Claude Code 훅 문서의 Stop 절은 "Runs when the main Claude Code agent has 
 - desk 연결·`main.ts` 연결은 단위 시험이 없고 `desk()` 안의 `cachedNotice`·`autoNotice` 호출은 시험하지 않음(그 함수들과 `DeskApp` 표시는 시험함)
 - 확인 요청은 `User-Agent: jangseung-update-check` 하나만 보냄. 프록시 환경 변수는 따로 다루지 않음(Node `fetch`가 읽는 범위)
 
+### 덧붙임(2026-12-23, #1964): 올리는 tap은 설치 기록에서 읽음
+- 저장소와 tap을 bot-loop 조직으로 옮기기로 해서(GitHub Transfer), 설치한 때에 따라 로컬 tap 이름이 `dj258255/jangseung`이거나 `bot-loop/jangseung`이 됨. 8의 고정 이름 `dj258255/jangseung/jangseung`으로는 둘을 함께 맞출 수 없음.
+- `jangseung update`는 `<Caskroom>/jangseung/.metadata/INSTALL_RECEIPT.json`의 `source.tap`을 읽어 `<tap>/jangseung`으로 올림. 받는 값은 두 이름뿐(`KNOWN_TAPS`).
+- 기록이 없거나·링크이거나·1MiB를 넘거나·깨졌거나·모르는 tap이면 스튜디오를 멈추기 전에 끝내고 두 명령을 안내함(다른 tap의 같은 이름 cask를 올리거나 tap을 새로 받지 않게).
+- 이 컴퓨터의 v0.5.0 설치본 기록에서 `dj258255/jangseung`을 읽는 것을 확인함.
+- 새 판 확인(`RELEASE_REPO`)은 옮긴 뒤에 새 주소로 바꿈. 옮긴 뒤 v0.5.0의 확인은 위 한계대로 "모름"이 되고(알림이 멈춤), `jangseung update`는 "모름"이어도 brew에 맡기므로 옛 tap 이름으로 계속 올라감.
+
 ## ADR-308 jangseung launch는 서버가 쥔 커널 잠금(flock)으로 서버가 있는지 판정하고, 잠금이 쥐어져 있으면 두 번째 서버를 띄우지 않으며, 낡은 소켓은 잠금을 잡은 뒤에만 지운다
 
 상태: 채택(#1671, 추적 [#1667](https://github.com/dj258255/jangseung/issues/1667)). 지원 범위(`docs/status.md`)의 "마지막 실제 확인" 날짜는 고치지 않는다(실제 `jangseung launch`를 돌려 보지 않았다)

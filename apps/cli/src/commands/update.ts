@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { readInstallMarker } from '../install-mode';
 import type { UpdateResult } from '../update-check';
@@ -10,13 +10,41 @@ import { createStopDeps, runStop } from './stop';
 /** `jangseung update --check`의 종료 코드. 0 최신 · 10 새 판 있음 · 11 확인 못 함(그 밖의 오류는 1·2) */
 export const CHECK_EXIT = { current: 0, newer: 10, unknown: 11 } as const;
 
-/** 설치본을 올리는 명령(인자 배열로 넘긴다) */
 /**
- * tap까지 적은 완전한 이름으로 올린다. 공식 저장소에 같은 이름의 cask가 생겨도 다른 것을 올리지 않고,
- * Homebrew 6+의 tap 신뢰도 이 이름(설치 때 `brew install --cask dj258255/jangseung/jangseung`이 남긴 기록)과 맞는다
+ * 올릴 수 있는 tap(#1964). 저장소와 tap을 bot-loop 조직으로 옮긴 뒤 새로 설치하면 `bot-loop/jangseung`,
+ * 그 전에 설치했으면 로컬 tap 이름이 `dj258255/jangseung`으로 남는다(clone 주소는 GitHub가 넘겨 준다).
+ * tap까지 적은 완전한 이름으로 올려야 공식 저장소나 다른 tap에 같은 이름의 cask가 생겨도 다른 것을 올리지 않고,
+ * Homebrew 6+의 tap 신뢰도 설치 때 남은 이름과 맞는다
  */
-export const BREW_CASK = 'dj258255/jangseung/jangseung';
-export const BREW_UPGRADE_ARGS: readonly string[] = ['upgrade', '--cask', BREW_CASK];
+export const KNOWN_TAPS: readonly string[] = ['bot-loop/jangseung', 'dj258255/jangseung'];
+
+/** 설치본을 올리는 명령(인자 배열로 넘긴다) */
+export function brewUpgradeArgs(tap: string): readonly string[] {
+  return ['upgrade', '--cask', `${tap}/jangseung`];
+}
+
+/** 설치 기록은 수 KB다. 이보다 크면 읽지 않는다(크기는 읽기 전에 본다) */
+const MAX_RECEIPT_BYTES = 1024 * 1024;
+
+/**
+ * 설치본이 어느 tap에서 왔는지 Homebrew 설치 기록에서 읽는다(#1964). 기록은 `<Caskroom>/jangseung/.metadata/INSTALL_RECEIPT.json`이고
+ * 앱 폴더는 `<Caskroom>/jangseung/<판>/jangseung/app`이다. 그 모양이 아니거나, 기록이 없거나·링크이거나·너무 크거나·깨졌으면 undefined.
+ * 받을 수 있는 값인지는 부르는 쪽이 `KNOWN_TAPS`로 본다
+ */
+export function readInstalledTap(appRoot: string): string | undefined {
+  const caskDir = path.resolve(appRoot, '../../..');
+  if (path.basename(caskDir) !== 'jangseung' || path.basename(path.dirname(caskDir)) !== 'Caskroom') return undefined;
+  const file = path.join(caskDir, '.metadata', 'INSTALL_RECEIPT.json');
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > MAX_RECEIPT_BYTES) return undefined;
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { source?: { tap?: unknown } } | null;
+    const tap = parsed?.source?.tap;
+    return typeof tap === 'string' ? tap : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface UpdateDeps {
   /** 묶음에서 실행 중인지(표지가 있는지) */
@@ -25,6 +53,8 @@ export interface UpdateDeps {
   check: () => Promise<UpdateResult>;
   /** PATH에서 brew를 찾는다. 없으면 undefined */
   findBrew: () => string | undefined;
+  /** 설치본이 온 tap(Homebrew 설치 기록). 모르면 undefined */
+  installedTap: () => string | undefined;
   /** launch가 띄운 스튜디오가 떠 있는지 */
   isStudioRunning: () => boolean;
   /** `jangseung stop`과 같은 로직. 종료 코드를 돌려준다 */
@@ -74,9 +104,19 @@ export async function runUpdate(options: UpdateOptions, deps: UpdateDeps): Promi
   const brew = deps.findBrew();
   if (!brew) {
     deps.err('PATH에서 brew를 찾지 못했습니다. Homebrew를 설치했는지, 이 터미널의 PATH에 brew가 있는지 확인하세요.');
-    deps.err(`직접 올리려면: brew upgrade --cask ${BREW_CASK}`);
+    deps.err(`직접 올리려면: brew upgrade --cask ${KNOWN_TAPS[0]}/jangseung`);
     return 1;
   }
+
+  // 어느 tap에서 왔는지 모르면 올리지 않는다: 다른 tap의 같은 이름 cask를 올리거나 tap을 새로 받지 않게. 스튜디오도 멈추기 전에 본다
+  const tap = deps.installedTap();
+  if (tap === undefined || !KNOWN_TAPS.includes(tap)) {
+    deps.err(tap === undefined ? 'Homebrew 설치 기록에서 이 설치본이 온 tap을 찾지 못해 올리지 않았습니다.' : `이 설치본은 모르는 tap(${tap})에서 왔다고 기록돼 있어 올리지 않았습니다.`);
+    deps.err('brew tap으로 받은 tap을 확인한 뒤 맞는 쪽으로 직접 올리세요:');
+    for (const known of KNOWN_TAPS) deps.err(`  brew upgrade --cask ${known}/jangseung`);
+    return 1;
+  }
+  const args = brewUpgradeArgs(tap);
 
   if (deps.isStudioRunning()) {
     deps.err('스튜디오가 떠 있습니다. 올리는 동안 설치 폴더의 옛 판이 지워지므로 먼저 멈춰야 합니다(진행 중인 세션의 CLI도 함께 끝납니다. 열려 있는 desk가 있으면 닫으세요).');
@@ -97,8 +137,8 @@ export async function runUpdate(options: UpdateOptions, deps: UpdateDeps): Promi
     }
   }
 
-  deps.out(`${brew} ${BREW_UPGRADE_ARGS.join(' ')}`);
-  const code = await deps.runBrew(brew, BREW_UPGRADE_ARGS);
+  deps.out(`${brew} ${args.join(' ')}`);
+  const code = await deps.runBrew(brew, args);
   if (code !== 0) {
     deps.err(`brew가 종료 코드 ${code}로 끝났습니다. 위 출력을 확인하세요.`);
     return 1;
@@ -152,6 +192,7 @@ export function createUpdateDeps(env: NodeJS.ProcessEnv = process.env): UpdateDe
     installed: readInstallMarker(APP_ROOT) !== undefined,
     check: () => checkUpdate(check, { force: true }),
     findBrew: () => findInPath('brew', env.PATH),
+    installedTap: () => readInstalledTap(APP_ROOT),
     isStudioRunning: () => pidAlive(stopDeps.paths.pid),
     stopStudio: () => runStop(stopDeps),
     runBrew: (brew, args) =>

@@ -14,7 +14,7 @@ jangseung
 - macOS 13 이상(Apple Silicon·Intel). Docker Desktop 또는 Colima, 로그인된 Claude Code CLI가 필요합니다.
 - 묶음(`jangseung-<판>-darwin-<arm64|x64>.tar.gz`)에는 Node 22, 운영 의존성, 네이티브 모듈, Rust 앞단이 들어 있습니다. 서명·공증을 하지 않아 설치 단계에서 받은 파일의 격리 표시(`com.apple.quarantine`)를 지웁니다. 받은 파일은 cask의 sha256으로 확인합니다.
 - 예제 프로젝트는 설치 폴더가 아니라 `~/.cache/jangseung/examples`로 복사해 씁니다(이미 있으면 덮지 않습니다).
-- 새 판은 하루 한 번 확인해 알리고, `jangseung update`가 `brew upgrade --cask dj258255/jangseung/jangseung`을 부릅니다(아래 "새 판 확인과 업데이트").
+- 새 판은 하루 한 번 확인해 알리고, `jangseung update`가 설치한 tap의 이름으로 `brew upgrade --cask <tap>/jangseung`을 부릅니다(tap 이름은 Homebrew 설치 기록에서 읽습니다)(아래 "새 판 확인과 업데이트").
 - 한 번 잰 값(2026-12-08, Apple Silicon, Homebrew 7.0.19): v0.5.0 설치 13초, `jangseung --version` 0.5.0, 묶음 안 파일의 격리 표시 0개, 묶음 Node로 네이티브 모듈 불러오기 성공. Docker가 꺼져 있어 `jangseung` 전체 흐름(스튜디오 띄우기·desk)은 설치본으로 재지 않았습니다.
 - 지우기: `brew uninstall --cask jangseung`. 사용자 데이터(`~/.cache/jangseung`, `~/.config/jangseung`, 옛 이름의 `~/.cache/b-studio`·`~/.config/b-studio`)는 지우지 않습니다.
 - `jangseung`이 "네이티브 모듈을 불러오지 못했습니다"로 끝나면 격리 표시가 남은 것일 수 있습니다. `brew reinstall --cask jangseung`으로 다시 설치합니다.
@@ -125,7 +125,7 @@ pnpm studio stop
 
 ```bash
 jangseung update --check    # 새 판이 있는지만 본다. 종료 코드 0 최신 · 10 새 판 있음 · 11 확인 못 함(--json이면 한 줄 JSON)
-jangseung update            # brew upgrade --cask dj258255/jangseung/jangseung을 돌린다(스튜디오가 떠 있으면 멈춰야 한다고 알리고 묻는다, --yes면 묻지 않는다)
+jangseung update            # 설치 기록의 tap으로 brew upgrade --cask <tap>/jangseung을 돌린다(모르는 tap이면 올리지 않고 명령을 알린다)(스튜디오가 떠 있으면 멈춰야 한다고 알리고 묻는다, --yes면 묻지 않는다)
 ```
 
 - 끄기: `~/.config/jangseung/desk.json`에 `"updateCheck": false`, 또는 환경 변수 `JANGSEUNG_NO_UPDATE_CHECK=1`(환경 변수가 앞섭니다).

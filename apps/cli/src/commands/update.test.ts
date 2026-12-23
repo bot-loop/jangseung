@@ -1,9 +1,9 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { UpdateResult } from '../update-check';
-import { BREW_UPGRADE_ARGS, CHECK_EXIT, findInPath, runUpdate, type UpdateDeps, type UpdateOptions } from './update';
+import { brewUpgradeArgs, CHECK_EXIT, findInPath, KNOWN_TAPS, readInstalledTap, runUpdate, type UpdateDeps, type UpdateOptions } from './update';
 
 const NEWER: UpdateResult = { status: 'newer', current: '0.1.0', latest: '0.2.0', fromCache: false };
 const CURRENT: UpdateResult = { status: 'current', current: '0.2.0', latest: '0.2.0', fromCache: false };
@@ -22,6 +22,7 @@ function harness(over: Partial<UpdateDeps> & { result?: UpdateResult } = {}) {
       return result ?? NEWER;
     },
     findBrew: () => '/opt/homebrew/bin/brew',
+    installedTap: () => 'dj258255/jangseung',
     isStudioRunning: () => false,
     stopStudio: async () => {
       calls.push('stop');
@@ -77,8 +78,29 @@ describe('jangseung update', () => {
     const h = harness();
     expect(await runUpdate(opts(), h.deps)).toBe(0);
     expect(h.brewRuns).toEqual([{ brew: '/opt/homebrew/bin/brew', args: ['upgrade', '--cask', 'dj258255/jangseung/jangseung'] }]);
-    expect(BREW_UPGRADE_ARGS).toEqual(['upgrade', '--cask', 'dj258255/jangseung/jangseung']);
+    expect(brewUpgradeArgs('dj258255/jangseung')).toEqual(['upgrade', '--cask', 'dj258255/jangseung/jangseung']);
     expect(h.calls).toEqual(['check', 'brew']);
+  });
+
+  it('bot-loop tap에서 설치했으면 그 tap의 이름으로 올린다(#1964)', async () => {
+    const h = harness({ installedTap: () => 'bot-loop/jangseung' });
+    expect(await runUpdate(opts(), h.deps)).toBe(0);
+    expect(h.brewRuns).toEqual([{ brew: '/opt/homebrew/bin/brew', args: ['upgrade', '--cask', 'bot-loop/jangseung/jangseung'] }]);
+    expect(KNOWN_TAPS).toEqual(['bot-loop/jangseung', 'dj258255/jangseung']);
+  });
+
+  it.each([
+    ['기록 없음', undefined],
+    ['모르는 tap', 'someone/jangseung'],
+    ['공식 저장소', 'homebrew/cask'],
+    ['대소문자만 다름', 'Bot-Loop/jangseung'],
+  ])('설치한 tap을 모르면(%s) 스튜디오를 멈추지도 brew를 부르지도 않고 두 명령을 안내한다(#1964)', async (_name, tap) => {
+    const h = harness({ installedTap: () => tap, isStudioRunning: () => true });
+    expect(await runUpdate(opts({ yes: true }), h.deps)).toBe(1);
+    expect(h.calls).toEqual(['check']);
+    const text = h.err.join('\n');
+    expect(text).toContain('brew upgrade --cask bot-loop/jangseung/jangseung');
+    expect(text).toContain('brew upgrade --cask dj258255/jangseung/jangseung');
   });
 
   it('이미 최신이면 아무것도 멈추지도 올리지도 않는다', async () => {
@@ -169,5 +191,57 @@ describe('findInPath', () => {
     expect(findInPath('brew', undefined)).toBeUndefined();
     // 상대 경로 항목은 건너뛴다(작업 폴더의 brew를 부르지 않는다)
     expect(findInPath('brew', 'bin:.')).toBeUndefined();
+  });
+});
+
+describe('readInstalledTap: Homebrew 설치 기록의 tap 이름(#1964)', () => {
+  let root: string;
+  let appRoot: string;
+  let receipt: string;
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'jangseung-tap-'));
+    // 실제 설치본 모양(2026-12-23 v0.5.0): <Caskroom>/jangseung/<판>/jangseung/app, 기록은 <Caskroom>/jangseung/.metadata/INSTALL_RECEIPT.json
+    appRoot = path.join(root, 'Caskroom', 'jangseung', '0.5.0', 'jangseung', 'app');
+    await mkdir(appRoot, { recursive: true });
+    await mkdir(path.join(root, 'Caskroom', 'jangseung', '.metadata'), { recursive: true });
+    receipt = path.join(root, 'Caskroom', 'jangseung', '.metadata', 'INSTALL_RECEIPT.json');
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('기록의 source.tap을 돌려준다', async () => {
+    await writeFile(receipt, JSON.stringify({ source: { tap: 'dj258255/jangseung', version: '0.5.0' } }));
+    expect(readInstalledTap(appRoot)).toBe('dj258255/jangseung');
+  });
+
+  it('기록이 없거나 깨졌거나 tap이 글자가 아니면 undefined', async () => {
+    expect(readInstalledTap(appRoot)).toBeUndefined();
+    await writeFile(receipt, '{');
+    expect(readInstalledTap(appRoot)).toBeUndefined();
+    await writeFile(receipt, JSON.stringify({ source: { tap: 1 } }));
+    expect(readInstalledTap(appRoot)).toBeUndefined();
+    await writeFile(receipt, JSON.stringify(null));
+    expect(readInstalledTap(appRoot)).toBeUndefined();
+  });
+
+  it('기록이 링크면 따라가지 않는다', async () => {
+    const elsewhere = path.join(root, 'other.json');
+    await writeFile(elsewhere, JSON.stringify({ source: { tap: 'bot-loop/jangseung' } }));
+    await symlink(elsewhere, receipt);
+    expect(readInstalledTap(appRoot)).toBeUndefined();
+  });
+
+  it('너무 큰 기록은 읽지 않는다', async () => {
+    await writeFile(receipt, JSON.stringify({ source: { tap: 'bot-loop/jangseung' }, pad: 'x'.repeat(2 * 1024 * 1024) }));
+    expect(readInstalledTap(appRoot)).toBeUndefined();
+  });
+
+  it('Caskroom/jangseung 아래가 아니면(저장소 체크아웃 등) undefined', async () => {
+    const other = path.join(root, 'src', 'a', 'b', 'app');
+    await mkdir(other, { recursive: true });
+    await mkdir(path.join(root, 'src', '.metadata'), { recursive: true });
+    await writeFile(path.join(root, 'src', '.metadata', 'INSTALL_RECEIPT.json'), JSON.stringify({ source: { tap: 'bot-loop/jangseung' } }));
+    expect(readInstalledTap(other)).toBeUndefined();
   });
 });

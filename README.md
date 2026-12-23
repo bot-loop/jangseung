@@ -117,7 +117,7 @@
 brew install --cask dj258255/jangseung/jangseung
 jangseung             # 스튜디오를 뒤에서 띄우고 desk를 연다. Ctrl-b n 새 요청, Ctrl-b q 나가기
 jangseung stop        # 뒤에서 도는 스튜디오 끄기
-jangseung update      # 새 판으로 올리기(brew upgrade --cask dj258255/jangseung/jangseung)
+jangseung update      # 새 판으로 올리기(설치한 tap으로 brew upgrade --cask <tap>/jangseung)
 ```
 
 - macOS 13 이상, Apple Silicon·Intel. 묶음에 Node가 들어 있어 Node·pnpm·Rust를 따로 설치하지 않습니다.
