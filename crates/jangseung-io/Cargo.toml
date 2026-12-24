@@ -12,7 +12,7 @@ jangseung-guard = { path = "../jangseung-guard" }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["process", "fs", "io-util", "rt", "rt-multi-thread", "macros", "sync", "time", "net"] }
 # 화면 확인 러너(ADR-199): WHATWG URL 파싱(출처 판정·프록시가 같은 파싱 결과를 쓴다)과 프록시의 요청 머리 읽기
-url = "=2.5.8"
+url = "=2.5.9"
 httparse = "=1.10.1"
 # 단계 스크린샷(PNG)을 CDP의 base64 글에서 푼다(A6b). jangseung-server가 이미 쓰는 같은 버전이다
 base64 = "=0.23.1"
