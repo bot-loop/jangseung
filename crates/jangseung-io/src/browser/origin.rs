@@ -83,6 +83,15 @@ mod tests {
         items.iter().map(|item| (*item).to_owned()).collect()
     }
 
+    /// 페이지가 만든 주소가 판정 함수로 그대로 들어온다. `blob:`을 겹쳐 쌓은 주소의 출처를 재귀로 읽으면 스택이 넘쳐 프로세스가 통째로 끝난다
+    /// (RUSTSEC-2026-0592, `catch_unwind`로 잡지 못한다). 돌아오기만 하면 된다: 판정은 겹치지 않은 `blob:`과 같다
+    #[test]
+    fn deeply_nested_blob_url_does_not_overflow_the_stack() {
+        let url = format!("{}https://example.com/", "blob:".repeat(10_000));
+        let judged = std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || is_allowed_url(&url, &[])).unwrap().join().unwrap();
+        assert!(judged);
+    }
+
     #[test]
     fn allows_only_listed_origins_and_internal_schemes() {
         let list = allowed(&["http://127.0.0.1:5173"]);

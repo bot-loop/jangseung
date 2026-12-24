@@ -17,4 +17,4 @@ unicode-normalization = "0.1.26"
 # spec의 YAML 읽기(ADR-197). 이벤트 API만 쓰고 스칼라 해석·merge·중복 키는 yaml.rs가 직접 한다. 0.3.x는 짧은 기간에 여러 번 나왔으므로 판본을 고정한다
 saphyr-parser = "=0.3.3"
 # spec의 z.url()(3단계 (b)). Node WHATWG URL과 같은 판정을 위해 jangseung-io와 같은 판본을 쓴다
-url = "=2.5.8"
+url = "=2.5.9"
