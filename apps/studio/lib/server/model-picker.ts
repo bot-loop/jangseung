@@ -114,43 +114,44 @@ const NOT_SUPPORTED_REASON = '이 백엔드는 노력 단계를 지원하지 않
 /**
  * Claude Code 별칭 — 목록을 불러오지 못했을 때만 쓰는 대체 표(ADR-089). 평소에는 loadClaudeCodeModels()가
  * 로그인한 계정의 Claude Code에게 직접 물어본 값을 쓰고, 이 표는 CLI가 없거나 로그인이 안 됐거나 타임아웃일 때만 쓰인다.
- * E8에서 관측한 대로: opus → claude-opus-5, sonnet → claude-sonnet-5, haiku → claude-haiku-4-5.
- * fable → claude-fable-5-1은 2026-10-01 Claude Code 2.1.285에서 `claude -p --model fable`의 modelUsage로 확인했다.
- * 단가는 E8이 확인한 공식 단가다(입력/출력, 백만 토큰당 USD). fable은 공식 단가를 확인하지 못해 비워 둔다(지어내지 않는다) —
- * 같은 실행에서 캐시 쓰기 27,468토큰이 $0.55로 찍혀 opus보다 비싸다는 것만 안다.
+ * 공개 CLI 입출력에는 목록을 묻는 방법이 없어(ADR-194) 지금은 늘 이 표가 쓰인다. 새 세대가 나오면 사람이 고친다(#1977).
+ * resolvedId는 2026-12-24 Claude Code 2.1.357에서 `claude -p --model <별칭> --output-format json`의 modelUsage로 확인했다(Max 구독).
+ * Enterprise처럼 관리자가 새 세대를 켜야 하는 계정에서는 앞 세대로 풀릴 수 있다.
+ * 단가는 Claude Code 공식 변경 기록에 적힌 값이다(입력/출력, 백만 토큰당 USD). Haiku 5.5는 요청이 10만 토큰을 넘으면 $0.50/$2.50이다.
  * 이름에 버전을 붙여 보여준다 — "Opus"만으로는 어느 세대인지 알 수 없다는 피드백.
  */
 const CLAUDE_CODE_ALIASES: ModelPickerOption[] = [
   {
     id: 'fable',
-    label: 'Fable 5.1',
+    label: 'Fable 5.2',
     hint: '가장 새롭고 강한 모델입니다. Opus보다 비쌉니다',
     badges: ['최신'],
-    resolvedId: 'claude-fable-5-1',
+    resolvedId: 'claude-fable-5-2',
+    price: { inputPerMillion: 8, outputPerMillion: 40 },
   },
   {
     id: 'opus',
-    label: 'Opus 5',
+    label: 'Opus 5.6',
     hint: '어려운 설계·디버깅에 강합니다',
     badges: ['깊은 추론'],
-    resolvedId: 'claude-opus-5',
-    price: { inputPerMillion: 5, outputPerMillion: 25 },
+    resolvedId: 'claude-opus-5-6',
+    price: { inputPerMillion: 4, outputPerMillion: 20 },
   },
   {
     id: 'sonnet',
-    label: 'Sonnet 5',
+    label: 'Sonnet 5.6',
     hint: '대부분의 작업에 균형 잡힌 선택입니다',
     badges: ['권장'],
-    resolvedId: 'claude-sonnet-5',
+    resolvedId: 'claude-sonnet-5-6',
     price: { inputPerMillion: 2, outputPerMillion: 10 },
   },
   {
     id: 'haiku',
-    label: 'Haiku 4.5',
+    label: 'Haiku 5.5',
     hint: '가장 저렴하고 빠릅니다. 작은 수정에 적합합니다',
     badges: ['빠름', '저렴'],
-    resolvedId: 'claude-haiku-4-5',
-    price: { inputPerMillion: 1, outputPerMillion: 5 },
+    resolvedId: 'claude-haiku-5-5',
+    price: { inputPerMillion: 0.1, outputPerMillion: 0.5 },
   },
 ];
 

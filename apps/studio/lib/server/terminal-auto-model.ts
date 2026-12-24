@@ -19,7 +19,7 @@ export function isAutoModel(modelId: string | undefined): boolean {
   return modelId?.trim().toLowerCase() === AUTO_MODEL_ID;
 }
 
-const TIER_LABEL: Record<AutoTier, string> = { haiku: 'Haiku', sonnet: 'Sonnet 5', opus: 'Opus', fable: 'Fable' };
+const TIER_LABEL: Record<AutoTier, string> = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' };
 
 export interface TerminalAutoChoice {
   tier: AutoTier;
