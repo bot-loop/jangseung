@@ -126,6 +126,14 @@ describe('listSelectableModels', () => {
 
       expect(picker.options.map((option) => option.id)).toEqual(['', 'auto', 'fable', 'opus', 'sonnet', 'haiku']);
       expect(picker.note).toBeUndefined();
+      // 별칭이 지금 풀리는 모델과 공식 단가(2026-12-24 Claude Code 2.1.357에서 `claude -p --model <별칭>`의 modelUsage로 확인)
+      const shown = picker.options.filter((option) => option.resolvedId).map((option) => [option.label, option.resolvedId, option.price]);
+      expect(shown).toEqual([
+        ['Fable 5.2', 'claude-fable-5-2', { inputPerMillion: 8, outputPerMillion: 40 }],
+        ['Opus 5.6', 'claude-opus-5-6', { inputPerMillion: 4, outputPerMillion: 20 }],
+        ['Sonnet 5.6', 'claude-sonnet-5-6', { inputPerMillion: 2, outputPerMillion: 10 }],
+        ['Haiku 5.5', 'claude-haiku-5-5', { inputPerMillion: 0.1, outputPerMillion: 0.5 }],
+      ]);
     });
 
     it('예전에 저장된 세션 값이 옛 별칭(opus 등)이어도 지금 목록에서 선택된 값으로 바뀐다', async () => {
