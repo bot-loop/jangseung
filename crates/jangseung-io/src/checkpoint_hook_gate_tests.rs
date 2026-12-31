@@ -153,12 +153,12 @@ async fn 허용_목록의_명령은_훅이_있어도_부르고_훅은_돌지_않
     world.sh(&["remote", "add", "origin", &remote]);
     world.append(&world.root.join(".git/config"), &world.hook("evil"));
     std::fs::write(world.root.join("new.txt"), "n\n").unwrap();
-    let calls: [&[&str]; 27] = [
+    let calls: [&[&str]; 29] = [
         &["archive", "HEAD"], &["cat-file", "blob", "HEAD:a.txt"], &["check-ignore", "--no-index", "-v", "-n", "a.txt"], &["check-ref-format", "--branch", "x"], &["clone", "-q", &remote, &copy],
         &["config", "--get", "core.bare"], &["config", "b-studio.x", "1"], &["diff"], &["diff", "HEAD"], &["diff", "--cached", "HEAD"], &["diff-index", "--cached", "HEAD"], &["diff-index", "HEAD"],
         &["diff-tree", "HEAD"], &["for-each-ref"], &["hash-object", "-w", "a.txt"], &["init", "-q"], &["log", "-1", "-p"], &["ls-files", "-v"], &["ls-remote", "origin"], &["ls-tree", "-r", "HEAD"],
         &["merge-base", "HEAD", "HEAD~1"], &["rev-list", "--count", "HEAD"], &["rev-parse", "HEAD"], &["show", "HEAD"], &["status", "--porcelain=v1"], &["remote", "set-url", "origin", &remote],
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        &["symbolic-ref", "--quiet", "--short", "HEAD"], &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "x"], &["clean", "-q", "-fd"],
     ];
     for name in cg::HOOKLESS_COMMANDS {
         assert!(calls.iter().any(|call| call[0] == name), "{name}을 돌려 보지 않았다");

@@ -153,8 +153,8 @@ pub fn dangerous_local_config(output: &str, separate_git_dir: bool) -> Option<Ve
 
 /// 설정 훅을 돌리지 않는 것을 실제 git으로 확인한 하위 명령(git 2.54, `GIT_OPTIONAL_LOCKS=0`). `checkpoint_hook_gate`의 테스트가 하나씩 돌려 본다.
 /// 허용 목록이다: 여기 없는 명령은 훅을 돌릴 수 있는 것으로 본다(막는 쪽)
-pub const HOOKLESS_COMMANDS: [&str; 21] = [
-    "archive", "cat-file", "check-ignore", "check-ref-format", "clone", "config", "diff", "diff-index", "diff-tree", "for-each-ref", "hash-object", "init", "log", "ls-files", "ls-remote", "ls-tree", "merge-base",
+pub const HOOKLESS_COMMANDS: [&str; 23] = [
+    "archive", "cat-file", "check-ignore", "check-ref-format", "clean", "clone", "commit-tree", "config", "diff", "diff-index", "diff-tree", "for-each-ref", "hash-object", "init", "log", "ls-files", "ls-remote", "ls-tree", "merge-base",
     "rev-list", "rev-parse", "show", "status",
 ];
 
