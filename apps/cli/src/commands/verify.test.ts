@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -60,5 +60,47 @@ describe('changedFiles: ..로 시작하는 이름 (#1004)', () => {
     await writeFile(path.join(root, '..out/b.txt'), 'y');
 
     expect(await changedFiles(path.join(root, 'pkg'))).toEqual(['..in/a.txt']);
+  });
+});
+
+describe('changedFiles: 저장소 설정이 시키는 명령', () => {
+  let marks: string;
+  const mark = (name: string) => `touch '${path.join(marks, name)}'`;
+
+  beforeEach(async () => {
+    marks = await mkdtemp(path.join(tmpdir(), 'verify-marks-'));
+    await writeFile(path.join(root, '.gitattributes'), 'a.txt filter=x\n');
+    await writeFile(path.join(root, 'a.txt'), 'a\n');
+    await git('add', '-A');
+    await git('commit', '-qm', 'a');
+  });
+
+  afterEach(async () => {
+    await rm(marks, { recursive: true, force: true });
+  });
+
+  it('설정에 적힌 훅과 fsmonitor를 돌리지 않고 변경만 읽는다', async () => {
+    await writeFile(path.join(root, 'b.txt'), 'b');
+    await git('config', 'hook.x.event', 'post-index-change');
+    await git('config', 'hook.x.command', `${mark('hook')} #`);
+    await git('config', 'core.fsmonitor', `${mark('fsmonitor')} #`);
+    // 인덱스를 새로 고칠 거리를 만든다(고치면 post-index-change가 돈다)
+    await utimes(path.join(root, 'a.txt'), new Date(0), new Date(0));
+
+    expect(await changedFiles(root)).toEqual(['b.txt']);
+    expect(await readdir(marks)).toEqual([]);
+  });
+
+  it('저장소 설정의 필터를 돌리지 않고, 어느 설정 때문인지 알리며 거부한다', async () => {
+    await git('config', 'filter.x.clean', `${mark('clean')}; cat`);
+    await writeFile(path.join(root, 'a.txt'), 'b\n');
+
+    await expect(changedFiles(root)).rejects.toThrow(/저장소 설정에 filter\.x\.clean이\(가\) 있습니다/);
+    expect(await readdir(marks)).toEqual([]);
+  });
+
+  it('Git 저장소가 아니면 그렇다고 알린다', async () => {
+    await rm(path.join(root, '.git'), { recursive: true });
+    await expect(changedFiles(root)).rejects.toThrow(/not a git repository/);
   });
 });

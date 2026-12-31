@@ -511,6 +511,16 @@ export class CheckpointStore {
     return path.join(this.root, await this.#subdir());
   }
 
+  /**
+   * 세션 밖(`jangseung verify`)에서 프로젝트 폴더의 git을 읽을 때 쓴다. 저장소 설정을 먼저 확인하고, 하드닝을 붙여 부르는 함수를 돌려준다.
+   * 확인을 지나지 못하면 던지므로 확인 없이 git을 부를 길이 없다
+   */
+  static async openProjectGit(root: string): Promise<(args: string[]) => Promise<string>> {
+    const store = new CheckpointStore(root);
+    await store.#assertSafeLocalGit();
+    return (args) => store.#git(args);
+  }
+
   /** 저장소가 없으면 만들고, 지금 상태를 첫 체크포인트로 남긴다 */
   async init(message = '세션 시작'): Promise<Checkpoint> {
     // 폴더에 저장소(.git)가 이미 있으면(커밋 없는 저장소를 .git째 복사한 경우) 그 설정이 add에서 프로그램을 실행시킬 수 있다. 먼저 본다(이슈 #1534).
