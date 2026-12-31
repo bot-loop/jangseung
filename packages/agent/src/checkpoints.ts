@@ -524,6 +524,8 @@ export class CheckpointStore {
 
   /** 마지막 체크포인트 이후 바뀐 파일 (새 파일과 삭제 포함) */
   async pendingFiles(): Promise<string[]> {
+    // status·diff는 저장소 설정의 필터(프로그램)로 바뀐 파일을 다시 읽는다. git을 부르기 전에 커밋 앞과 같은 확인을 한다(Rust `checkpoint_pending`과 같은 순서)
+    await this.#assertSafeLocalGit();
     await this.#assertNoNestedRepos();
     await this.#assertNoHiddenIndexChanges();
     const output = await this.#git(['status', '--porcelain=v1', '-z', '--untracked-files=all', ...(await this.#scope())]);
@@ -548,6 +550,7 @@ export class CheckpointStore {
 
   /** 마지막 체크포인트 이후 바뀐 파일과 바뀐 종류. 코드 화면이 추가·수정·삭제를 구분해 보여 줄 때 쓴다 */
   async pendingChanges(): Promise<PendingChange[]> {
+    await this.#assertSafeLocalGit();
     await this.#assertNoNestedRepos();
     await this.#assertNoHiddenIndexChanges();
     const subdir = await this.#subdir();
@@ -564,6 +567,7 @@ export class CheckpointStore {
    * redact는 자르기 전에 적용한다. 자른 뒤에 가리면 경계에 걸친 시크릿의 앞부분이 남는다(#751)
    */
   async pendingPatch(file: string, redact: (text: string) => string = (text) => text): Promise<string> {
+    await this.#assertSafeLocalGit();
     await this.#assertNoNestedRepos();
     const subdir = await this.#subdir();
     const target = subdir ? `${subdir}/${file}` : file;

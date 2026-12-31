@@ -13,7 +13,7 @@
 //! ① 새 파일을 읽을 때 링크를 따라가지 않는다. Node는 `lstat` 뒤에 경로로 `open`해 그 사이에 파일을 링크로 바꾸면 링크 너머를 읽는다. 여기서는 열 때부터 `O_NOFOLLOW`이고 중간 폴더도 링크면 읽지 않는다(`unsupported`).
 //! ② 패치를 읽을 때 `GIT_LITERAL_PATHSPECS=1`이다. Node는 파일 이름을 git 경로 패턴으로 읽어(`*`·`?`·`[`·`:(`) 이름이 패턴 모양이면 다른 파일의 diff가 그 항목에 섞일 수 있다.
 //!    같은 이름의 파일만 읽으므로 평범한 이름에서는 Node와 같다.
-//! ③ 저장소 설정을 먼저 본다(`pending_changes`의 `assert_safe_local_git`). Node의 `pendingChanges`·`pendingPatch`는 보지 않고 `status`·`diff`를 부른다(트러블슈팅 474).
+//! ③ 저장소 설정을 목록 앞에서 한 번 본다(`pending_changes`의 `assert_safe_local_git`). Node는 `pendingPatch`가 파일마다 한 번 더 본다. 판정은 같다.
 //! ④ 체크포인트 목록(`head`)을 읽지 못하면 오류다. Node는 `head`만 빼고 답한다.
 //! ⑤ 목록 순서는 JS `localeCompare`가 아니라 UTF-16 코드 단위 순서다(`pending_changes`, ADR-289 ④).
 
