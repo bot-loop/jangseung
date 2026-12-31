@@ -362,6 +362,7 @@ describe('신뢰 확인: assertTrustedGit·#assertSafeLocalGit', () => {
     ['core.sshCommand', '/bin/false'],
     ['core.gitProxy', '/bin/false'],
     ['core.askPass', '/bin/false'],
+    ['core.alternateRefsCommand', '/bin/false'],
     ['http.extraHeader', 'Authorization: x'],
     ['http.proxy', 'http://127.0.0.1:9'],
     ['remote.origin.pushurl', '/evil.git'],

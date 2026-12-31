@@ -84,7 +84,7 @@ fn starts_ci(key: &str, prefix: &str) -> bool {
     key.len() >= prefix.len() && key.is_char_boundary(prefix.len()) && eq_ci(&key[..prefix.len()], prefix)
 }
 
-/// 저장소 설정(로컬·worktree 범위, include로 끌어온 것 포함)에 없어야 하는 키(이슈 #699·#706, 대소문자 무시): 원격 주소를 바꾸거나 자격 증명을 가로채는 값, b-studio의 git이 프로그램을 부르게 하는 값(필터, diff·병합 드라이버, 서명 프로그램, 프록시), 작업 폴더를 옮기는 값. include는 펼쳐 읽지만 키 자체도 막는다. 옛 `DANGEROUS_LOCAL_CONFIG`. 정규식의 `.*`는 모든 글자(줄 끝 글자 포함)를 맞춘다
+/// 저장소 설정(로컬·worktree 범위, include로 끌어온 것 포함)에 없어야 하는 키(이슈 #699·#706, 대소문자 무시): 원격 주소를 바꾸거나 자격 증명을 가로채는 값, b-studio의 git이 프로그램을 부르게 하는 값(필터, diff·병합 드라이버, 서명 프로그램, 프록시, 가져올 때 빌려 쓰는 저장소의 ref를 묻는 명령), 작업 폴더를 옮기는 값. include는 펼쳐 읽지만 키 자체도 막는다. 옛 `DANGEROUS_LOCAL_CONFIG`. 정규식의 `.*`는 모든 글자(줄 끝 글자 포함)를 맞춘다
 fn is_dangerous_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     let k = lower.as_str();
@@ -94,7 +94,7 @@ fn is_dangerous_key(key: &str) -> bool {
         // `^url\..*\.insteadof$`: "url." 뒤에 `.insteadof`로 끝나는 나머지가 있어야 한다
         || after("url.").is_some_and(|rest| rest.ends_with(".insteadof") || rest.ends_with(".pushinsteadof"))
         || k.starts_with("credential.")
-        || matches!(k, "core.sshcommand" | "core.gitproxy" | "core.askpass" | "core.worktree")
+        || matches!(k, "core.sshcommand" | "core.gitproxy" | "core.askpass" | "core.worktree" | "core.alternaterefscommand")
         // `^http\.(.*\.)?(extraheader|proxy|ssl|cookiefile)`(끝 앵커 없음): 바로 뒤, 또는 어느 `.` 바로 뒤
         || after("http.").is_some_and(|rest| {
             ["extraheader", "proxy", "ssl", "cookiefile"]
@@ -727,6 +727,7 @@ mod tests {
             "credential.helper",
             "core.sshCommand",
             "core.worktree",
+            "core.alternateRefsCommand",
             "http.extraHeader",
             "http.https://x/.proxy",
             "http.sslVerify",
