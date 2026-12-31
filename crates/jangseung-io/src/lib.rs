@@ -9,6 +9,7 @@ pub mod change_size;
 pub mod change_tracker;
 pub mod checkpoint_changes;
 pub mod checkpoint_clone;
+mod checkpoint_hook_gate;
 pub mod checkpoint_local;
 pub mod checkpoint_pending;
 pub mod checkpoint_remote;

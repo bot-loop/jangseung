@@ -4013,7 +4013,7 @@ pub fn read_stats(env: Env, input: StatsInputJs) -> Result<AsyncBlock<StatsResul
 use jangseung_io::checkpoint_remote as cr;
 use napi::bindgen_prelude::Promise;
 
-/// `op`: repository · headState · remoteUrl · uncommitTo · recordPullRequest · assertTrustedGit · assertSafeLocalGit · pullRequestTarget · push · integrateRemote · acceptRemote · baseStatus · integrateBase · restoreRememberedHead,
+/// `op`: repository · headState · remoteUrl · uncommitTo · recordPullRequest · assertTrustedGit · assertSafeLocalGit · assertNoConfigHooks · pullRequestTarget · push · integrateRemote · acceptRemote · baseStatus · integrateBase · restoreRememberedHead,
 /// 그리고 로컬 경로·사이드카(D1a): checkpoint · list · patch · fileAt · blobAt · listBlobs · sessionDiff · diffSince · commitBefore ·
 /// discardedBackups · refreshExcludedSnapshot · stageExcludedSnapshot · placeExcludedSnapshot · carryForwardExcludedSnapshot ·
 /// excludedDiff · applyExcludedDiff · pendingExcludedFiles · ignoredChangedSince · backupChanges · pruneBackups,

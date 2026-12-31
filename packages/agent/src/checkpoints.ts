@@ -1591,10 +1591,22 @@ export function isIndexLockFailure(stderr: string): boolean {
  * - 그래도 부딪히면(쓰기끼리, 또는 스튜디오 밖의 git과) 잠깐 기다렸다 다시 한다
  */
 async function runGit(gitBin: string, args: string[], { timeout, env }: { timeout?: number; env?: Record<string, string> } = {}): Promise<string> {
+  await assertNoConfigHooks(gitBin, args);
   return runGitWithRetry(args, async () => {
     const { stdout } = await execBytes(gitBin, [...GIT_HARDENING, ...args], { maxBuffer: GIT_MAX_BUFFER, timeoutMs: timeout, env: { ...gitEnv(), ...env } });
     return stdout.toString('utf8');
   });
+}
+
+/**
+ * 훅을 돌릴 수 있는 git이면 작업 복사본의 설정에 적힌 훅(`hook.<이름>.command`)이 없는지 먼저 본다. 있거나 확인하지 못하면 던진다.
+ * `core.hooksPath=/dev/null`은 이 훅을 끄지 못한다. 판정은 Rust가 부르는 git과 같은 함수 하나다(`checkpoint_hook_gate.rs`)
+ */
+async function assertNoConfigHooks(gitBin: string, args: readonly string[]): Promise<void> {
+  // root는 입력 형식이 요구할 뿐 쓰이지 않는다. 저장소 위치는 args의 -C·--git-dir이다
+  const input = JSON.stringify({ root: '', gitBin, args: args.map(encodeLoneSurrogates) });
+  const result = decodeNative<{ ok: boolean; message?: string }>(await native.checkpointRemote('assertNoConfigHooks', input, async () => JSON.stringify({ ok: false })));
+  if (!result.ok) throw new CheckpointError(result.message ?? '저장소 설정에 훅이 있는지 확인하지 못했습니다');
 }
 
 /** runGit과 같지만 stdout을 Buffer로 받는다(cat-file blob처럼 바이트를 그대로 옮겨야 하는 명령) */
