@@ -550,7 +550,7 @@ jangseung exec --json --timeout 60 -- pnpm test   # {"ok":true,"status":"done","
 
 인증:
 
-- 개인 PC: desk와 같은 로컬 토큰 파일(`~/.cache/jangseung/launch/local-token`)을 읽습니다. `--port`를 적으면 그 포트로, 아니면 유닉스 소켓으로, 소켓이 없으면(옛 판의 서버) `launch`가 남긴 포트로 붙습니다.
+- 개인 PC: desk와 같은 로컬 토큰 파일(`~/.cache/jangseung/launch/local-token`)을 읽습니다. `--port`를 적으면 그 포트로, 아니면 유닉스 소켓으로, 소켓이 없으면(옛 판의 서버) `launch`가 남긴 포트로 붙습니다. 셋 다 없으면 스튜디오가 꺼져 있다고 알리고 끝냅니다.
 - 인증을 켠 서버(token 방식): `JANGSEUNG_URL=http://서버:포트`, `JANGSEUNG_USER=이름`, `JANGSEUNG_TOKEN=토큰`(`jangseung auth token <이름>`이 내준 것)을 주면 로그인해 받은 세션 쿠키로 요청합니다(`--url`·`--user`·`--token` 옵션도 같습니다. 토큰은 프로세스 목록에 보이지 않게 환경 변수가 낫습니다). 평문 http로 서버에 붙으면 토큰이 평문으로 갑니다. 신뢰하는 사설망이나 터널 안에서만 쓰세요. 서버 방식에서 `send`·`keys`는 세션을 만든 사람만 됩니다(서버가 판정합니다).
 
 두 AI에 같은 일을 보내고 기다렸다가 결과를 읽는 예시입니다.

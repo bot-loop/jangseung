@@ -186,6 +186,11 @@ export class FakeStudio {
 
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://x');
+    // 상태 확인은 진짜 서버처럼 쿠키 없이 표지를 답한다. 부탁한 주소의 기록에는 넣지 않는다
+    if (req.method === 'GET' && req.url === '/api/health') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ app: 'b-studio' }));
+      return;
+    }
     this.calls.push(`${req.method} ${url.pathname}`);
     const json = (status: number, value: unknown): void => {
       res.writeHead(status, { 'content-type': 'application/json' });

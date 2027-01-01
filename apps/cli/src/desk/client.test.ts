@@ -47,23 +47,83 @@ describe('스튜디오 찾기', () => {
     await rm(home, { recursive: true, force: true });
   });
 
-  it('launch가 남긴 PID 파일의 포트와 로컬 토큰으로 이 컴퓨터 주소를 만든다', async () => {
+  const launchFile = async (name: string, text: string) => {
     const dir = path.join(home, '.cache', 'b-studio', 'launch');
     await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, 'studio.pid'), JSON.stringify({ pid: 1, port: 3456, mode: 'local' }));
-    await writeFile(path.join(dir, 'local-token'), 'tok\n');
-    expect(await findStudio({ HOME: home }, {})).toEqual({ origin: 'http://127.0.0.1:3456', token: 'tok' });
+    await writeFile(path.join(dir, name), text);
+  };
+  const port = () => Number(new URL(origin).port);
+  const asStudio = () => (handler = (_req, res) => res.end('{"app":"b-studio"}'));
+  /** 확인 요청은 상태 확인 하나뿐이고 쿠키가 없어야 한다 */
+  const expectOnlyHealthAsked = () => expect(seen.map((one) => [one.method, one.url, one.headers.cookie])).toEqual([['GET', '/api/health', undefined]]);
+
+  it('launch가 남긴 PID 파일의 포트와 로컬 토큰으로 이 컴퓨터 주소를 만든다', async () => {
+    asStudio();
+    await launchFile('studio.pid', JSON.stringify({ pid: 1, port: port(), mode: 'local' }));
+    await launchFile('local-token', 'tok\n');
+    expect(await findStudio({ HOME: home }, {})).toEqual({ origin, token: 'tok' });
+    expectOnlyHealthAsked();
   });
 
   it('포트를 주면 그것을 쓰고, 토큰 파일 자리는 스튜디오와 같은 환경 변수를 따른다', async () => {
+    asStudio();
     const file = path.join(home, 'token');
     await writeFile(file, 'abc');
-    expect(await findStudio({ HOME: home, JANGSEUNG_LOCAL_TOKEN_FILE: file }, { port: 3101 })).toEqual({ origin: 'http://127.0.0.1:3101', token: 'abc' });
+    // 토큰 파일을 따로 정했으면 launch가 띄운 서버의 토큰이 아니므로 그 포트와 견주지 않는다
+    await launchFile('studio.pid', JSON.stringify({ pid: process.pid, port: 1 }));
+    expect(await findStudio({ HOME: home, JANGSEUNG_LOCAL_TOKEN_FILE: file }, { port: port() })).toEqual({ origin, token: 'abc' });
   });
 
   it('토큰이 없으면 launch로 띄우라고 알린다', async () => {
     const found = await findStudio({ HOME: home }, { port: 3101 });
     expect('error' in found && found.error).toContain('jangseung launch');
+  });
+
+  it.each([['없으면', undefined], ['깨졌으면', '{'], ['포트가 없으면', '{"pid":1}']])('PID 파일이 %s 포트를 짐작하지 않고 꺼져 있다고 알린다', async (_name, text) => {
+    await launchFile('local-token', 'tok\n');
+    if (text !== undefined) await launchFile('studio.pid', text);
+    const found = await findStudio({ HOME: home }, {});
+    expect('error' in found && found.error).toContain('스튜디오가 꺼져 있습니다');
+  });
+
+  it.each([
+    ['404', (res: ServerResponse) => res.writeHead(404).end('{}')],
+    ['표지가 다른 JSON', (res: ServerResponse) => res.end('{"app":"other"}')],
+    ['HTML', (res: ServerResponse) => res.end('<html>b-studio</html>')],
+    ['다른 곳으로 보냄', (res: ServerResponse) => res.writeHead(302, { location: '/elsewhere' }).end()],
+  ])('그 포트가 스튜디오가 아니면(%s) 토큰을 싣지 않고 멈춘다', async (_name, answer) => {
+    handler = (req, res) => (req.url === '/elsewhere' ? res.end('{"app":"b-studio"}') : answer(res));
+    await launchFile('local-token', 'tok\n');
+    const found = await findStudio({ HOME: home }, { port: port() });
+    expect('error' in found && found.error).toContain(`포트 ${port()}에서 답하는 프로그램은 스튜디오가 아닙니다`);
+    expectOnlyHealthAsked();
+  });
+
+  it('launch가 띄운 스튜디오가 살아 있으면 그 토큰을 다른 포트에 보내지 않는다(표지는 흉내 낼 수 있다)', async () => {
+    asStudio();
+    await launchFile('local-token', 'tok\n');
+    await launchFile('studio.pid', JSON.stringify({ pid: process.pid, port: 1 }));
+    const found = await findStudio({ HOME: home }, { port: port() });
+    expect('error' in found && found.error).toContain('떠 있는 스튜디오는 포트 1입니다');
+    // 소켓으로만 듣는 스튜디오의 기록에는 포트가 0이다
+    await launchFile('studio.pid', JSON.stringify({ pid: process.pid, port: 0 }));
+    const socketOnly = await findStudio({ HOME: home }, { port: port() });
+    expect('error' in socketOnly && socketOnly.error).toContain('포트를 열지 않았습니다');
+    expect(seen).toEqual([]);
+  });
+
+  it('PID 파일의 프로세스가 끝났으면 --port로 준 스튜디오에 붙는다', async () => {
+    asStudio();
+    await launchFile('local-token', 'tok\n');
+    await launchFile('studio.pid', JSON.stringify({ pid: 2 ** 22 + 1, port: 1 }));
+    expect(await findStudio({ HOME: home }, { port: port() })).toEqual({ origin, token: 'tok' });
+  });
+
+  it('닿지 않으면 그 주소와 띄우는 법을 알린다', async () => {
+    await launchFile('local-token', 'tok\n');
+    handler = (req) => req.socket.destroy();
+    const found = await findStudio({ HOME: home }, { port: port() });
+    expect('error' in found && found.error).toMatch(new RegExp(`${origin}\\)에 닿지 못했습니다.*jangseung launch`));
   });
 });
 

@@ -14,6 +14,7 @@ import type { LiveChangesView } from './changes';
 import type { FolderListingView, FolderProposalView } from './folder';
 import type { DeskPlan } from './plans';
 import type { DeskAccount, DeskAccountLimits, DeskItem, DeskAccountStatus, DeskDocEntry, DeskFleet, DeskFleetCandidate, DeskLoginProgress, DeskLoginStart, DeskOverview, DeskPhonePairing, DeskPhoneView, DeskPreview, DeskProject, DeskProjectStatus, DeskRequirements, DeskRequirementsDraft, DeskRules, DeskRulesView, DeskSpend, DeskStartResult, DeskTerminalMessage, DeskTests } from './types';
+import { HEALTH_PATH, isAlive, isBStudioHealth, portInUse, probe, studioOrigin } from '../commands/launch';
 import { isSessionCookiePair } from './remote';
 import { isOwnSocket, socketFetch, studioSocketPath, type SocketRequest } from '../studio-socket';
 import { cleanText } from './screen';
@@ -51,26 +52,45 @@ export function launchDir(env: Record<string, string | undefined>): string {
   return pickCachePath(env.HOME ?? homedir(), 'launch');
 }
 
+export const STUDIO_OFF = '스튜디오가 꺼져 있습니다. 켭니다: jangseung';
+
+/** launch가 남긴 PID 파일. 없거나 깨졌거나 포트가 없으면 없다 */
+async function launchedStudio(env: Record<string, string | undefined>): Promise<{ pid?: number; port: number } | undefined> {
+  const raw = await readFile(path.join(launchDir(env), 'studio.pid'), 'utf8').catch(() => '');
+  try {
+    const { pid, port } = JSON.parse(raw) as { pid?: unknown; port?: unknown };
+    return typeof port === 'number' ? { port, ...(typeof pid === 'number' ? { pid } : {}) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * 띄워 둔 스튜디오를 찾는다: 포트를 적었으면 그 포트, 아니면 유닉스 소켓, 소켓에 듣는 서버가 없으면(옛 판) launch의 PID 파일 → 3000. 토큰은 스튜디오와 같은 자리(JANGSEUNG_LOCAL_TOKEN_FILE)
+ * 띄워 둔 스튜디오를 찾는다: 포트를 적었으면 그 포트, 아니면 유닉스 소켓, 소켓에 듣는 서버가 없으면(옛 판) launch의 PID 파일. 토큰은 스튜디오와 같은 자리(JANGSEUNG_LOCAL_TOKEN_FILE).
+ * 토큰을 실은 요청이 다른 프로그램에 가지 않게, 포트를 짐작하지 않고 상태 확인(토큰 없이 된다)의 표지를 먼저 본다.
+ * 표지는 흉내 낼 수 있으므로, launch가 띄운 스튜디오가 살아 있으면 그 토큰을 다른 포트에는 보내지 않는다
  */
 export async function findStudio(env: Record<string, string | undefined>, options: { port?: number }): Promise<StudioConnection | { error: string }> {
-  let port = options.port;
-  if (port === undefined) {
-    const raw = await readFile(path.join(launchDir(env), 'studio.pid'), 'utf8').catch(() => undefined);
-    try {
-      const parsed = raw ? (JSON.parse(raw) as { port?: unknown }) : undefined;
-      if (typeof parsed?.port === 'number') port = parsed.port;
-    } catch {
-      // 깨진 PID 파일이면 기본 포트
-    }
-  }
-  const tokenFile = readEnv(env, 'JANGSEUNG_LOCAL_TOKEN_FILE')?.trim() || path.join(launchDir(env), 'local-token');
-  const token = (await readFile(tokenFile, 'utf8').catch(() => ''))?.trim();
+  const launched = await launchedStudio(env);
+  const port = options.port ?? launched?.port;
+  const configured = readEnv(env, 'JANGSEUNG_LOCAL_TOKEN_FILE')?.trim();
+  const token = (await readFile(configured || path.join(launchDir(env), 'local-token'), 'utf8').catch(() => '')).trim();
   if (!token) return { error: '스튜디오의 로컬 토큰이 없습니다. 먼저 `jangseung launch`로 스튜디오를 띄우세요' };
   const socket = studioSocketPath(path.join(launchDir(env), 'run'));
-  if (options.port === undefined && (await answers(socket))) return { origin: port ? `http://127.0.0.1:${port}` : '', socket, token };
-  return { origin: `http://127.0.0.1:${port ?? 3000}`, token };
+  if (options.port === undefined && (await answers(socket))) return { origin: port ? studioOrigin(port) : '', socket, token };
+  if (port === undefined) return { error: STUDIO_OFF };
+  if (!configured && launched?.pid !== undefined && launched.port !== port && isAlive(launched.pid)) {
+    return { error: `떠 있는 스튜디오는 ${launched.port === 0 ? '포트를 열지 않았습니다' : `포트 ${launched.port}입니다`}. 그 로컬 토큰을 포트 ${port}에 보내지 않았습니다. --port를 빼고 다시 실행하세요` };
+  }
+  const origin = studioOrigin(port);
+  const health = await probe(`${origin}${HEALTH_PATH}`);
+  if (options.port === undefined && !isBStudioHealth(health.body)) {
+    // HTTP로 답하지 않는 프로그램일 수도 있어 포트가 쓰이는지 따로 본다
+    return { error: health.reachable || (await portInUse(port)) ? `스튜디오가 꺼져 있습니다. 그 포트(${port})는 다른 프로그램이 쓰고 있습니다. 켭니다: jangseung` : STUDIO_OFF };
+  }
+  if (!health.reachable) return { error: `스튜디오(${origin})에 닿지 못했습니다. \`jangseung launch\`로 띄운 뒤 다시 실행하세요. 다른 포트면 --port를 주세요` };
+  if (!isBStudioHealth(health.body)) return { error: `포트 ${port}에서 답하는 프로그램은 스튜디오가 아닙니다. 로컬 토큰을 보내지 않았습니다. \`jangseung launch --port <다른 포트>\`로 띄우세요` };
+  return { origin, token };
 }
 
 /** 이 소켓에서 듣는 서버가 있는가. 토큰은 싣지 않는다 */
