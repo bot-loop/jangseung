@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { LoadedProject } from '@jangseung/spec';
@@ -100,5 +100,41 @@ describe('syncSystemPackages(도그푸딩 마찰 113, ADR-137)', () => {
     const project = fakeProject(root, [['web', { source: 'managed', template: 'nextjs', path: '.', port: 3000, preview: 'browser', systemPackages: ['ffmpeg'] } as never]]);
 
     await expect(syncSystemPackages(project, ['web'])).rejects.toThrow(/패키지 계열/);
+  });
+
+  const webWithFfmpeg = ['web', { source: 'managed', template: 'nextjs', path: 'web', port: 3000, preview: 'browser', systemPackages: ['ffmpeg'] } as never] as LoadedProject['managed'][number];
+
+  it.each([
+    ['Dockerfile 자리', 'web/Dockerfile.b-studio', 'Dockerfile.b-studio'],
+    ['서비스 폴더', 'web', ''],
+  ])('%s가 프로젝트 밖을 가리키는 링크면 그 너머를 고치지 않고 예외를 던진다', async (_name, place, target) => {
+    const [root, outside] = [await tempProjectRoot(), await tempProjectRoot()];
+    const victim = path.join(outside, GENERATED_DOCKERFILE);
+    await writeFile(victim, NODE_DOCKERFILE);
+    await mkdir(path.dirname(path.join(root, place)), { recursive: true });
+    await symlink(path.join(outside, target), path.join(root, place));
+
+    await expect(syncSystemPackages(fakeProject(root, [webWithFfmpeg]), ['web'])).rejects.toThrow('web/Dockerfile.b-studio: 프로젝트 밖을 가리키는 링크라 고치지 않았습니다');
+    expect(await readFile(victim, 'utf8')).toBe(NODE_DOCKERFILE);
+  });
+
+  it('밖을 가리키는 링크여도 고칠 것이 없으면 그대로 지나간다', async () => {
+    const [root, outside] = [await tempProjectRoot(), await tempProjectRoot()];
+    await writeFile(path.join(outside, GENERATED_DOCKERFILE), NODE_DOCKERFILE);
+    await symlink(outside, path.join(root, 'web'));
+    const project = fakeProject(root, [['web', { source: 'managed', template: 'nextjs', path: 'web', port: 3000, preview: 'browser' } as never]]);
+
+    expect(await syncSystemPackages(project, ['web'])).toEqual([]);
+  });
+
+  it('프로젝트 안을 가리키는 상대 링크는 전처럼 그 파일을 고치고 링크는 남긴다', async () => {
+    const root = await tempProjectRoot();
+    for (const dir of ['web', 'shared']) await mkdir(path.join(root, dir));
+    await writeFile(path.join(root, 'shared', GENERATED_DOCKERFILE), NODE_DOCKERFILE);
+    await symlink(`../shared/${GENERATED_DOCKERFILE}`, path.join(root, 'web', GENERATED_DOCKERFILE));
+
+    expect(await syncSystemPackages(fakeProject(root, [webWithFfmpeg]), ['web'])).toEqual(['web/Dockerfile.b-studio']);
+    expect(await readFile(path.join(root, 'shared', GENERATED_DOCKERFILE), 'utf8')).toContain('ffmpeg');
+    expect((await lstat(path.join(root, 'web', GENERATED_DOCKERFILE))).isSymbolicLink()).toBe(true);
   });
 });
