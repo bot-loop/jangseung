@@ -1,14 +1,14 @@
 //! 작업 복사본 준비의 파일 쪽(⑤d-2, #1530, ADR-259): 복사본 방식에서 git 저장소가 아닌 프로젝트를 복사하는 일(`cp`), 생성 파일(studio.yaml 등)의 찾기와 덧씌우기.
-//! 옛 TS는 `sessions.ts`의 `cp(source.root, workDir, { recursive: true, filter })`와 `project-registry.ts`의 `generatedFilePaths`·`overlayGeneratedFiles`·`excludeFromGit`이다.
+//! 옛 TS는 `copy-project.ts`의 `copyProject`와 `project-registry.ts`의 `generatedFilePaths`·`overlayGeneratedFiles`·`excludeFromGit`이다.
 //!
 //! 이 모듈은 파일을 만든다. 지우지 않는다(되돌리기는 `workdir.rs`가 세션 폴더 하나만 지운다). 쓰는 자리는 부르는 쪽이 정한 폴더 아래뿐이다.
 //!
 //! Node `fs.cp`와 같게 한 것(Node 22.17에서 일회용 스크립트로 확인): 복사에서 뺄 이름은 **원본의 절대 경로 글자 전체**에 `[/\\](node_modules|\.next|build|\.gradle|\.venv)([/\\]|$)`가 맞는지 본다
 //! (원본 폴더 자신의 경로에 `/build/`가 있으면 아무것도 복사하지 않는다). 폴더는 만든 뒤 원본의 권한 비트를 그대로 적고(umask를 무시한다), 파일은 복사한 뒤 같은 비트를 적는다.
-//! **상대 링크는 `원본 경로의 폴더 + 대상`의 절대 링크로 바뀐다**(복사본의 링크가 원본 폴더를 가리킨다. Node가 그렇게 한다. 같게 두고 ADR-259에 적었다).
+//! 링크는 글자 그대로 옮기고, 원본 폴더 안을 가리키는 절대 링크만 복사본의 같은 자리로 바꾼다(`copyProject`와 같다. ADR-259 결정 4).
 //!
 //! Node와 다르게 하는 것(여는 쪽으로 틀리지 않으려고 모르면 `Unknown`): 파이프·소켓·장치 파일이 든 폴더, UTF-8이 아닌 이름, 원본 폴더 자신이 링크,
-//! 덧씌울 자리의 부모나 그 자리가 링크(Node는 링크를 따라 쓴다), 복사 도중 읽기·쓰기 오류의 글(Node는 errno 글).
+//! 복사 도중 읽기·쓰기 오류의 글(Node는 errno 글). 덧씌울 자리나 그 상위 폴더가 링크면 두 엔진 모두 400으로 거절한다.
 
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
