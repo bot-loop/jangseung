@@ -563,6 +563,26 @@ async fn 서브모듈의_저장소_설정도_호스트에서_프로그램을_실
 }
 
 #[tokio::test]
+async fn 커밋_없는_저장소의_무시_목록이_링크면_세션을_만들지_않고_치운다() {
+    world_home();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("srcs/unborn");
+    std::fs::create_dir_all(&project).unwrap();
+    git(&project, &["init", "-q", "-b", "main"]).unwrap();
+    let shared = dir.path().join("shared");
+    std::fs::write(&shared, "# 사용자\n").unwrap();
+    std::fs::create_dir_all(project.join(".git/info")).unwrap();
+    let _ = std::fs::remove_file(project.join(".git/info/exclude"));
+    symlink(&shared, project.join(".git/info/exclude")).unwrap();
+    let root = dir.path().join("sessions");
+    let err = run(&root, &project, false, false, "git", &Registry::new()).await.unwrap_err();
+    let WorkdirFailure::Failed { status, message, undo_errors } = err else { panic!("{err:?}") };
+    assert_eq!((status, message.starts_with(".git/info/exclude이(가) 링크라")), (400, true), "{message}");
+    assert!(undo_errors.is_empty() && names_in(&root).is_empty());
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), "# 사용자\n");
+}
+
+#[tokio::test]
 async fn 커밋_없는_사용자_저장소를_복사한_뒤_첫_커밋도_설정을_실행시키지_못한다() {
     world_home();
     let dir = tempfile::tempdir().unwrap();

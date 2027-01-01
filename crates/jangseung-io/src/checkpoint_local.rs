@@ -1102,6 +1102,17 @@ impl Repo {
         Ok(())
     }
 
+    /// 커밋이 없는 저장소는 `.git`째 복사해 온다. 그 안의 링크는 작업 폴더 밖을 가리킬 수 있으므로, 첫 설정이 쓸 자리가 링크면
+    /// git을 부르기 전에 거절한다. git을 먼저 부르면 `git init`과 `git config`가 링크 너머에 쓴다
+    fn refuse_linked_git_dir(&self) -> Res<()> {
+        for place in [".git", ".git/config", ".git/info", ".git/info/exclude"] {
+            if std::fs::symlink_metadata(node_path::join(&[&self.root, place])).is_ok_and(|meta| meta.is_symlink()) {
+                return Err(Fail::Checkpoint(format!("{place}이(가) 링크라 체크포인트를 만들지 않았습니다. 저장소 밖의 파일을 고치게 됩니다. 링크를 지운 뒤 다시 시작하세요")));
+            }
+        }
+        Ok(())
+    }
+
     /// 저장소가 없으면 만들고, 지금 상태를 첫 체크포인트로 남긴다(옛 `init`)
     async fn init(&mut self, message: &str) -> Res<Value> {
         if let Some(dir) = self.git_dir.clone() {
@@ -1115,6 +1126,7 @@ impl Repo {
                 self.git(g!["init", "-q", "-b", "main"]).await?;
             }
         } else {
+            self.refuse_linked_git_dir()?;
             let toplevel = match self.git(g!["rev-parse", "--show-toplevel"]).await {
                 Ok(output) => Some(resolve_real(&js::trim(&output)).await),
                 Err(_) => None,
@@ -2127,6 +2139,61 @@ mod tests {
         assert_eq!(unb64(blob["content"].as_str().unwrap()).unwrap(), vec![0u8, 1, 255, 65]);
         assert_eq!(repo.file_at("a.txt", &head).await.unwrap(), json!("a\n"));
         assert_eq!(repo.file_at("nope", &head).await.unwrap(), Value::Null);
+    }
+
+    /// 커밋이 없는 저장소는 `.git`째 복사되므로 그 안의 링크가 밖을 가리킬 수 있다
+    #[tokio::test]
+    async fn 첫_설정이_쓸_자리가_링크면_아무것도_쓰지_않고_거절한다() {
+        for place in [".git", ".git/config", ".git/info", ".git/info/exclude"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (dir, outside) = (temp.path().join("work"), temp.path().join("outside"));
+            std::fs::create_dir(&dir).unwrap();
+            sh(&dir, &["init", "-q", "-b", "main"]);
+            std::fs::create_dir_all(dir.join(".git/info")).unwrap();
+            std::fs::write(dir.join(".git/info/exclude"), "# 사용자\n").unwrap();
+            std::fs::rename(dir.join(place), &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join(place)).unwrap();
+            let snapshot = |root: &std::path::Path| {
+                let mut all = Vec::new();
+                let mut dirs = vec![root.to_path_buf()];
+                while let Some(at) = dirs.pop() {
+                    if at.is_dir() {
+                        dirs.extend(std::fs::read_dir(&at).unwrap().map(|entry| entry.unwrap().path()));
+                    } else {
+                        all.push((at.clone(), std::fs::read(&at).unwrap()));
+                    }
+                }
+                all.sort();
+                all
+            };
+            let before = snapshot(&outside);
+            let failure = repo(&dir).init("세션 시작").await.unwrap_err();
+            let Fail::Checkpoint(message) = failure else { panic!("{place}: {failure:?}") };
+            assert_eq!(message, format!("{place}이(가) 링크라 체크포인트를 만들지 않았습니다. 저장소 밖의 파일을 고치게 됩니다. 링크를 지운 뒤 다시 시작하세요"));
+            assert_eq!(snapshot(&outside), before, "{place}: 링크 너머가 바뀌었다");
+            assert!(!dir.join(".git/b-studio-hooks").exists(), "{place}: 거절하기 전에 썼다");
+        }
+    }
+
+    #[tokio::test]
+    async fn 저장소가_없거나_git이_파일이면_링크로_보지_않는다() {
+        for separate in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path().join("work");
+            std::fs::create_dir(&dir).unwrap();
+            if separate {
+                sh(&dir, &["init", "-q", "-b", "main", "--separate-git-dir", temp.path().join("real").to_str().unwrap()]);
+                assert!(dir.join(".git").is_file());
+            }
+            std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+            let mut repo = Repo { author_name: Some("t".into()), author_email: Some("t@e".into()), ..repo(&dir) };
+            match repo.init("세션 시작").await {
+                Ok(_) => assert!(!separate),
+                // 커밋이 없는 worktree를 복사한 경우다. 훅 폴더를 만들다 멈추는 것은 이 검사와 관계없는 지금의 동작이다
+                Err(Fail::Io(message)) => assert!(separate && message.starts_with("ENOTDIR"), "{message}"),
+                Err(other) => panic!("{separate}: {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]
