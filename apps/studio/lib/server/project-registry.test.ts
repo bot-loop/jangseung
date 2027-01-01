@@ -5,7 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { CheckpointStore } from '@jangseung/agent';
 import { afterEach, describe, expect, it } from 'vitest';
-import { generatedFilePaths, readRegistry, registerFolder, relinkFolder, unregisterProject, writeGeneratedFile } from './project-registry';
+import { excludeFromGit, generatedFilePaths, readRegistry, registerFolder, relinkFolder, unregisterProject, writeGeneratedFile } from './project-registry';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -154,5 +154,33 @@ describe('만들 파일의 자리(일반 파일이 아니면 쓰지 않는다)',
     await writeFile(path.join(shop, 'compose.b-studio.yaml'), '전에 만든 더 긴 글\n'.repeat(10));
     await writeGeneratedFile(shop, { path: 'compose.b-studio.yaml', content: '새 글\n' });
     expect(await readFile(path.join(shop, 'compose.b-studio.yaml'), 'utf8')).toBe('새 글\n');
+  });
+
+  // 압축 파일로 받은 폴더에는 `.git`도 들어올 수 있다. 무시 목록의 자리가 링크면 사용자의 다른 파일에 줄을 더하게 된다
+  it.each([
+    ['.git/info/exclude', 'rc'],
+    ['.git/info/exclude', 'none'],
+    ['.git/info', ''],
+    ['.git', ''],
+  ])('%s가 밖의 %j을(를) 가리키는 링크면 무시 목록을 쓰지 않고 등록한다', async (place, target) => {
+    const { root, shop, registry } = await world();
+    await mkdir(path.join(root, 'outside'));
+    await writeFile(path.join(root, 'outside/rc'), '사용자의 다른 파일\n');
+    await mkdir(path.dirname(path.join(shop, place)), { recursive: true });
+    await symlink(path.join(root, 'outside', target), path.join(shop, place));
+    const before = await tree(path.join(root, 'outside'));
+
+    expect(await registerFolder(shop, new Set(), registry)).toMatchObject({ created: true, excluded: false, written: ['studio.yaml', 'compose.b-studio.yaml', 'Dockerfile.b-studio'] });
+    expect(await tree(path.join(root, 'outside'))).toEqual(before);
+  });
+
+  it('무시 목록이 링크여도 줄이 이미 있으면 뺀 것으로 본다', async () => {
+    const { root, shop } = await world();
+    await writeFile(path.join(root, 'shared'), '/studio.yaml\n');
+    await mkdir(path.join(shop, '.git/info'), { recursive: true });
+    await symlink(path.join(root, 'shared'), path.join(shop, '.git/info/exclude'));
+
+    expect(await excludeFromGit(shop, ['studio.yaml'])).toBe(true);
+    expect(await readFile(path.join(root, 'shared'), 'utf8')).toBe('/studio.yaml\n');
   });
 });

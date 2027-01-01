@@ -2929,6 +2929,13 @@ pub async fn workspace_write_project_file(root: String, relative: String, data: 
     blocking(move || wio::write_project_file(std::path::Path::new(&root), &relative, &data, make_dirs)).await?.map_err(wio_error)
 }
 
+/// 파일 끝에 덧붙인다. 여는 방법은 `workspace_write_project_file`과 같다
+#[napi]
+pub async fn workspace_append_project_file(root: String, relative: String, data: Buffer, make_dirs: bool) -> Result<()> {
+    let data = data.to_vec();
+    blocking(move || wio::append_project_file(std::path::Path::new(&root), &relative, &data, make_dirs)).await?.map_err(wio_error)
+}
+
 #[napi]
 pub async fn workspace_remove_file(root: String, relative: String) -> Result<()> {
     blocking(move || wio::remove_file(std::path::Path::new(&root), &relative)).await?.map_err(wio_error)

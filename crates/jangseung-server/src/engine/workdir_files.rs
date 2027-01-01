@@ -17,6 +17,9 @@ use std::path::Path;
 use jangseung_guard::node_path;
 use jangseung_io::workspace_io;
 
+use super::project_fs::Halt;
+use super::project_registry::exclude_from_git;
+
 pub const SPEC_FILE: &str = "studio.yaml";
 pub const GENERATED_COMPOSE: &str = "compose.b-studio.yaml";
 pub const GENERATED_DOCKERFILE: &str = "Dockerfile.b-studio";
@@ -128,41 +131,12 @@ pub fn overlay_generated_files(source_root: &str, project_root: &str, git_root: 
         copied.push(relative);
     }
     if !copied.is_empty() {
-        exclude_from_git(git_root, &copied.iter().map(in_repo).collect::<Vec<_>>())?;
+        exclude_from_git(git_root, &copied.iter().map(in_repo).collect::<Vec<_>>()).map_err(|halt| match halt {
+            Halt::Unknown(reason) => FileFailure::Unknown(reason),
+            Halt::Studio(_, message) | Halt::Thrown(message) => FileFailure::Failed(message),
+        })?;
     }
     Ok(copied)
-}
-
-/// 만든 파일을 git 추적에서 뺀다(`excludeFromGit`): `.git/info/exclude`에 더한다. `.git`이 폴더가 아니면 빼지 않는다
-fn exclude_from_git(root: &str, files: &[String]) -> Result<bool, FileFailure> {
-    let git_dir = Path::new(root).join(".git");
-    if !fs::metadata(&git_dir).map(|meta| meta.is_dir()).unwrap_or(false) {
-        return Ok(false);
-    }
-    let exclude = git_dir.join("info").join("exclude");
-    if fs::symlink_metadata(&exclude).map(|meta| meta.file_type().is_symlink()).unwrap_or(false) {
-        return unknown("무시 목록 파일이 링크입니다");
-    }
-    let current = fs::read_to_string(&exclude).unwrap_or_default();
-    let lines: Vec<&str> = current.split('\n').map(jangseung_guard::js::trim).collect();
-    let mut wanted: Vec<String> = Vec::new();
-    for file in files {
-        let line = if file.ends_with(GENERATED_DOCKERFILE) { GENERATED_DOCKERFILE.to_owned() } else { format!("/{file}") };
-        if !wanted.contains(&line) {
-            wanted.push(line);
-        }
-    }
-    let missing: Vec<&String> = wanted.iter().filter(|line| !lines.contains(&line.as_str())).collect();
-    if missing.is_empty() {
-        return Ok(true);
-    }
-    fs::create_dir_all(git_dir.join("info")).map_err(|error| failed("폴더를 만들지 못했습니다", error))?;
-    let prefix = if !current.is_empty() && !current.ends_with('\n') { "\n" } else { "" };
-    let text = format!("{prefix}# jangseung이 만든 파일\n{}\n", missing.iter().map(|line| line.as_str()).collect::<Vec<_>>().join("\n"));
-    use std::io::Write;
-    let mut handle = fs::OpenOptions::new().append(true).create(true).open(&exclude).map_err(|error| failed("무시 목록을 열지 못했습니다", error))?;
-    handle.write_all(text.as_bytes()).map_err(|error| failed("무시 목록을 쓰지 못했습니다", error))?;
-    Ok(true)
 }
 
 /// Node `cp(source, dest, { recursive: true, filter: (file) => !GENERATED.test(file) })`. `dest`는 이미 있는 빈 폴더다(세션 폴더).

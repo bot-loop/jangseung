@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { appendFile, lstat, mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { native } from '@jangseung/sandbox';
@@ -287,7 +287,9 @@ export async function unregisterProject(id: string, file = registryPath()): Prom
 
 /**
  * 만든 파일을 git 추적에서 뺀다. `.git/info/exclude`는 저장소에 커밋되지 않는 개인 무시 목록이라 저장소 기록이 바뀌지 않는다.
- * git 저장소가 아니거나 워크트리(.git이 파일)면 빼지 않고 false를 돌려준다
+ * git 저장소가 아니거나 워크트리(.git이 파일)면 빼지 않고 false를 돌려준다.
+ * 압축 파일로 받은 폴더에는 `.git`도 들어올 수 있으므로 쓸 때는 링크를 따라가지 않는다. 링크면 그 너머를 고치지 않고 false다(등록은 막지 않는다).
+ * 줄이 이미 있는지는 git이 읽는 내용으로 보므로 링크를 따라가 읽는다
  */
 export async function excludeFromGit(root: string, files: readonly string[]): Promise<boolean> {
   const gitDir = path.join(root, '.git');
@@ -298,11 +300,16 @@ export async function excludeFromGit(root: string, files: readonly string[]): Pr
   const wanted = files.map((file) => (file.endsWith(GENERATED_DOCKERFILE) ? GENERATED_DOCKERFILE : `/${file}`));
   const missing = [...new Set(wanted)].filter((line) => !lines.has(line));
   if (missing.length === 0) return true;
-  await mkdir(path.dirname(excludeFile), { recursive: true });
   const prefix = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
   // 사용자 저장소에 남는 글이라 내부 문서 번호를 붙이지 않는다. 이 머리글을 찾아 읽는 코드는 없다(줄 단위로만 비교한다)
-  await appendFile(excludeFile, `${prefix}# jangseung이 만든 파일\n${missing.join('\n')}\n`);
-  return true;
+  const text = Buffer.from(`${prefix}# jangseung이 만든 파일\n${missing.join('\n')}\n`);
+  return native.workspaceAppendProjectFile(root, '.git/info/exclude', text, true).then(
+    () => true,
+    (error: Error) => {
+      if (error.message === 'LINK') return false;
+      throw new Error(`.git/info/exclude를 쓰지 못했습니다(${error.message})`);
+    },
+  );
 }
 
 /**

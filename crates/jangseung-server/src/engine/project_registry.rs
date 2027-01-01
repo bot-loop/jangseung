@@ -8,11 +8,13 @@
 use std::collections::HashSet;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 use jangseung_guard::js;
 use jangseung_guard::js_json::{object, stringify_indent, JsObject, JsValue};
 use jangseung_guard::node_path;
 use jangseung_io::spec_load::load_project;
+use jangseung_io::workspace_io;
 use jangseung_session::json_text::{parse_encoded, ReadFail};
 use sha2::{Digest, Sha256};
 
@@ -190,15 +192,16 @@ fn write_file(root: &str, file: &GeneratedFile) -> Result<(), Halt> {
     handle.write_all(file.content.as_bytes()).map_err(|error| Halt::Unknown(format!("{}을(를) 쓰다 멈췄습니다: {error}", file.path)))
 }
 
-/// `excludeFromGit(root, files)`: 만든 파일을 `.git/info/exclude`에 넣는다. git 저장소가 아니거나 워크트리(.git이 파일)면 거짓
-fn exclude_from_git(root: &str, files: &[String]) -> Result<bool, Halt> {
+/// `excludeFromGit(root, files)`: 만든 파일을 `.git/info/exclude`에 넣는다. git 저장소가 아니거나 워크트리(.git이 파일)면 거짓.
+/// 압축 파일로 받은 폴더에는 `.git`도 들어올 수 있으므로 쓸 때는 링크를 따라가지 않는다. 링크면 그 너머를 고치지 않고 거짓이다(등록은 막지 않는다).
+/// 줄이 이미 있는지는 git이 읽는 내용으로 보므로 링크를 따라가 읽는다
+pub(super) fn exclude_from_git(root: &str, files: &[String]) -> Result<bool, Halt> {
     let look = Look::default();
     let git_dir = node_path::join(&[root, ".git"]);
     if !look.is_dir(&git_dir) {
         return Ok(false);
     }
-    let info_dir = node_path::join(&[&git_dir, "info"]);
-    let exclude = node_path::join(&[&info_dir, "exclude"]);
+    let exclude = node_path::join(&[&git_dir, "info", "exclude"]);
     let current = look.read_text(&exclude).unwrap_or_default();
     if let Some(reason) = look.unknown() {
         return Err(Halt::Unknown(reason));
@@ -214,12 +217,13 @@ fn exclude_from_git(root: &str, files: &[String]) -> Result<bool, Halt> {
     if missing.is_empty() {
         return Ok(true);
     }
-    std::fs::create_dir_all(&info_dir).map_err(|error| node_error(&error, "mkdir", &info_dir))?;
     let prefix = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
     let text = format!("{prefix}# jangseung이 만든 파일\n{}\n", missing.join("\n"));
-    let mut handle = std::fs::OpenOptions::new().append(true).create(true).open(&exclude).map_err(|error| node_error(&error, "open", &exclude))?;
-    handle.write_all(text.as_bytes()).map_err(|error| Halt::Unknown(format!(".git/info/exclude를 쓰다 멈췄습니다: {error}")))?;
-    Ok(true)
+    match workspace_io::append_project_file(Path::new(root), ".git/info/exclude", text.as_bytes(), true) {
+        Ok(()) => Ok(true),
+        Err(workspace_io::Failure::Link) => Ok(false),
+        Err(other) => Err(Halt::Thrown(format!(".git/info/exclude를 쓰지 못했습니다({})", other.code()))),
+    }
 }
 
 /// `projectIdFor(folder, taken)`: 폴더 이름으로 id를 만든다. 겹치면 뒤에 번호를 붙인다
