@@ -273,6 +273,8 @@ mod tests {
             ("out-gone", "/outside/nope", "/outside/nope"),
             ("through", "/outside/current", "/outside/current"),
             ("sibling", "/src2/a.txt", "/src2/a.txt"),
+            ("linked", "/outside", "/outside"),
+            ("by-linked", "/src/linked/o.txt", "/dest/linked/o.txt"),
             ("escape", "/src/../outside/o.txt", "/src/../outside/o.txt"),
         ];
         for (name, target, _) in links {

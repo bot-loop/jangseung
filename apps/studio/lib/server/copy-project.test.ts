@@ -56,9 +56,11 @@ describe('git이 아닌 프로젝트 복사: 링크는 git으로 복제한 것�
     await rm(at('dest'), { recursive: true });
     await mkdir(at('dest'));
     await symlink(at('src/app/a.txt'), at('src/by-real'));
+    await symlink(at('outside'), at('src/linked'));
+    await symlink(at('src/linked/o.txt'), at('src/by-linked'));
     await symlink(base, at('up'));
     await copyProject(at('up/src'), at('dest'));
-    expect(await copied('by-real')).toBe(at('dest/app/a.txt'));
+    expect([await copied('by-real'), await copied('by-linked')]).toEqual([at('dest/app/a.txt'), at('dest/linked/o.txt')]);
   });
 
   it('복사본의 링크에 써도 원본은 그대로다', async () => {
