@@ -1,8 +1,9 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   appendPageCheckToYaml,
   buildPageCheckFromExploreQa,
+  rewriteProjectFile,
   runClaudeCodeExploreQa,
   runExploreQa,
   type ExploreQaEvent,
@@ -183,9 +184,7 @@ export async function saveExploreQaRun(sessionId: string, input: SaveExploreQaIn
 
   const { projectRoot } = exploreQaBackendFor(sessionId);
   const { check, skipped } = buildPageCheckFromExploreQa({ service: input.service, goal: run.goal, actions: run.actions, viewport: DEFAULT_VIEWPORT });
-  const yamlPath = path.join(projectRoot, SPEC_FILE);
-  const original = await readFile(yamlPath, 'utf8');
-  const next = appendPageCheckToYaml(original, check);
-  await writeFile(yamlPath, next, 'utf8');
+  const original = await readFile(path.join(projectRoot, SPEC_FILE), 'utf8');
+  await rewriteProjectFile(projectRoot, SPEC_FILE, appendPageCheckToYaml(original, check));
   return { path: SPEC_FILE, skipped };
 }
