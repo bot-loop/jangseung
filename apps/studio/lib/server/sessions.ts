@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import type { Server } from 'node:http';
-import { cp, lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -65,6 +65,7 @@ import { cleanSessionLabel, sessionLabelProblem } from '@/lib/session-label';
 import { authConfig, PREVIEW_COOKIE, signPreviewGrant, verifyPreviewGrant } from './auth';
 import { buildCheckpointEvidence, evidenceCleaner, evidencePlaces, type CheckpointEvidence } from './checkpoint-evidence';
 import { CHECKPOINT_SECRETS_UNKNOWN, GATE_SECRETS_UNKNOWN, resumeSecretFinder, SECRETS_UNREDACTED_NOTICE, secretSpecStamp, sessionSecretFinder, stampUnreadable, type SessionSecretFinder } from './checkpoint-secrets';
+import { copyProject } from './copy-project';
 import { readRevocations } from './auth-state';
 import { resolveArtifact, saveArtifact } from './artifacts';
 import { servicesWithPassedGateTests, type DeclaredGateTest } from './gate-test-evidence';
@@ -515,7 +516,6 @@ const USAGE_INTERVAL_MS = 5_000;
 /** 시작에 실패했을 때 서비스마다 읽어 둘 마지막 로그 줄 수와 그 읽기에 쓸 시간 */
 const FAILURE_LOG_TAIL = 100;
 const FAILURE_LOG_TIMEOUT_MS = 10_000;
-const GENERATED = /[/\\](node_modules|\.next|build|\.gradle|\.venv)([/\\]|$)/;
 const INTERRUPTED_BY_RESTART = '스튜디오 서버가 멈춰 끝내지 못했습니다';
 const INTERRUPTED_BY_STOP = '샌드박스를 중지해 끝내지 못했습니다';
 
@@ -803,7 +803,7 @@ async function startSession({
           await overlayGeneratedFiles(source.root, await checkpoints.projectRoot(), workDir);
           await checkpoints.refreshExcludedSnapshot(firstCheckpoint.sha);
         } else {
-          await cp(source.root, workDir, { recursive: true, filter: (file) => !GENERATED.test(file) });
+          await copyProject(source.root, workDir);
           checkpoints = new CheckpointStore(workDir, { author });
           firstCheckpoint = await checkpoints.init('세션 시작');
         }

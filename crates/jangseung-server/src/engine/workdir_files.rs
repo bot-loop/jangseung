@@ -139,8 +139,9 @@ pub fn overlay_generated_files(source_root: &str, project_root: &str, git_root: 
     Ok(copied)
 }
 
-/// Node `cp(source, dest, { recursive: true, filter: (file) => !GENERATED.test(file) })`. `dest`는 이미 있는 빈 폴더다(세션 폴더).
-/// `source`는 부르는 쪽이 준 글자 그대로 쓴다(상대 링크가 가리킬 절대 경로와 뺄 이름 판정이 그 글자를 쓴다)
+/// git 저장소가 아닌 프로젝트를 복사한다(`copy-project.ts`의 `copyProject`). `dest`는 이미 있는 빈 폴더다(세션 폴더).
+/// `source`는 부르는 쪽이 준 글자 그대로 쓴다(뺄 이름 판정이 그 글자를 쓴다).
+/// 링크는 git으로 복제한 세션과 같게 글자 그대로 옮긴다. 원본 폴더 안을 가리키는 절대 링크만 복사본의 같은 자리로 바꿔, 세션에서 링크에 쓴 것이 원본을 바꾸지 않게 한다
 pub fn copy_project(source: &str, dest: &str) -> Result<(), FileFailure> {
     if copy_skipped(source) {
         return Ok(());
@@ -149,33 +150,68 @@ pub fn copy_project(source: &str, dest: &str) -> Result<(), FileFailure> {
     if !meta.is_dir() {
         return unknown("원본이 폴더가 아닙니다");
     }
-    copy_dir(source, Path::new(dest))
+    let real = fs::canonicalize(source).map_err(|error| failed("원본 폴더를 읽지 못했습니다", error))?;
+    let Some(real_source) = real.to_str() else { return unknown("원본 폴더의 경로가 UTF-8이 아닙니다") };
+    ProjectCopy { source, real_source, dest }.dir(source, Path::new(dest))
 }
 
-fn copy_dir(src: &str, dest: &Path) -> Result<(), FileFailure> {
-    for (name, kind) in sorted_names(Path::new(src))? {
-        let child = node_path::join(&[src, &name]);
-        if copy_skipped(&child) {
-            continue;
+struct ProjectCopy<'a> {
+    source: &'a str,
+    real_source: &'a str,
+    dest: &'a str,
+}
+
+impl ProjectCopy<'_> {
+    fn dir(&self, src: &str, dest: &Path) -> Result<(), FileFailure> {
+        for (name, kind) in sorted_names(Path::new(src))? {
+            let child = node_path::join(&[src, &name]);
+            if copy_skipped(&child) {
+                continue;
+            }
+            let target = dest.join(&name);
+            if kind.is_dir() {
+                fs::create_dir(&target).map_err(|error| failed("폴더를 만들지 못했습니다", error))?;
+                self.dir(&child, &target)?;
+                set_mode(&child, &target)?;
+            } else if kind.is_file() {
+                fs::copy(&child, &target).map_err(|error| failed("파일을 복사하지 못했습니다", error))?;
+                set_mode(&child, &target)?;
+            } else if kind.is_symlink() {
+                let link = fs::read_link(&child).map_err(|error| failed("링크를 읽지 못했습니다", error))?;
+                let Some(link) = link.to_str() else { return unknown("UTF-8이 아닌 링크 대상이 있습니다") };
+                let inside = if node_path::is_absolute(link) { self.inside_source(link) } else { None };
+                let text = inside.map_or_else(|| link.to_owned(), |inside| node_path::join(&[self.dest, &inside]));
+                symlink(&text, &target).map_err(|error| failed("링크를 만들지 못했습니다", error))?;
+            } else {
+                return unknown(format!("파이프·소켓·장치 파일은 복사하지 않습니다: {child}"));
+            }
         }
-        let target = dest.join(&name);
-        if kind.is_dir() {
-            fs::create_dir(&target).map_err(|error| failed("폴더를 만들지 못했습니다", error))?;
-            copy_dir(&child, &target)?;
-            set_mode(&child, &target)?;
-        } else if kind.is_file() {
-            fs::copy(&child, &target).map_err(|error| failed("파일을 복사하지 못했습니다", error))?;
-            set_mode(&child, &target)?;
-        } else if kind.is_symlink() {
-            let link = fs::read_link(&child).map_err(|error| failed("링크를 읽지 못했습니다", error))?;
-            let Some(link) = link.to_str() else { return unknown("UTF-8이 아닌 링크 대상이 있습니다") };
-            let resolved = if node_path::is_absolute(link) { link.to_owned() } else { node_path::resolve("/", &[&node_path::dirname(&child), link]) };
-            symlink(&resolved, &target).map_err(|error| failed("링크를 만들지 못했습니다", error))?;
-        } else {
-            return unknown(format!("파이프·소켓·장치 파일은 복사하지 않습니다: {child}"));
+        Ok(())
+    }
+
+    /// 절대 경로가 원본 폴더 안이면 원본 기준 상대 경로. 원본을 다른 이름(`/tmp`처럼 상위 폴더가 링크)으로 적은 것도 알아보되, 가리키는 마지막 항목이 링크인지는 따라가 보지 않는다
+    fn inside_source(&self, target: &str) -> Option<String> {
+        if let Some(named) = relative_inside(self.source, target).or_else(|| relative_inside(self.real_source, target)) {
+            return Some(named);
+        }
+        let (mut parent, mut rest) = (node_path::dirname(target), node_path::basename(target));
+        loop {
+            if let Ok(real) = fs::canonicalize(&parent) {
+                return relative_inside(self.real_source, &node_path::join(&[real.to_str()?, &rest]));
+            }
+            let up = node_path::dirname(&parent);
+            if up == parent {
+                return None;
+            }
+            rest = node_path::join(&[&node_path::basename(&parent), &rest]);
+            parent = up;
         }
     }
-    Ok(())
+}
+
+fn relative_inside(root: &str, target: &str) -> Option<String> {
+    let relative = node_path::relative("/", root, target);
+    (relative != ".." && !relative.starts_with("../")).then_some(relative)
 }
 
 /// 원본의 권한 비트를 그대로 적는다(Node `setDestMode`)
@@ -187,6 +223,72 @@ fn set_mode(src: &str, dest: &Path) -> Result<(), FileFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `src`(app/a.txt, app/deep, node_modules/x)·`dest`(빈 폴더)·`outside/o.txt`. Node의 같은 시험: `copy-project.test.ts`
+    fn copy_world() -> (tempfile::TempDir, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(temp.path()).unwrap();
+        for dir in ["src/app/deep", "src/node_modules/x", "dest", "outside"] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        fs::write(base.join("src/app/a.txt"), "원본\n").unwrap();
+        fs::write(base.join("outside/o.txt"), "밖\n").unwrap();
+        (temp, base.to_str().unwrap().to_owned())
+    }
+
+    fn copied(base: &str, name: &str) -> String {
+        fs::read_link(format!("{base}/dest/{name}")).unwrap().to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn 상대_링크는_글자_그대로_옮긴다() {
+        let (_temp, base) = copy_world();
+        let links = [("rel", "app/a.txt"), ("dir", "app"), ("dangling", "nope"), ("out", "../outside/o.txt"), ("lib", "node_modules/x"), ("app/deep/up", "../a.txt")];
+        for (name, target) in links {
+            symlink(target, format!("{base}/src/{name}")).unwrap();
+        }
+        copy_project(&format!("{base}/src"), &format!("{base}/dest")).unwrap();
+        for (name, target) in links {
+            assert_eq!(copied(&base, name), target, "{name}");
+        }
+        fs::write(format!("{base}/dest/rel"), "세션\n").unwrap();
+        assert_eq!(fs::read_to_string(format!("{base}/dest/app/a.txt")).unwrap(), "세션\n");
+        assert_eq!(fs::read_to_string(format!("{base}/src/app/a.txt")).unwrap(), "원본\n");
+    }
+
+    #[test]
+    fn 원본_안을_가리키는_절대_링크만_복사본의_같은_자리로_바꾼다() {
+        let (_temp, base) = copy_world();
+        symlink(format!("{base}/src"), format!("{base}/alias")).unwrap();
+        symlink(format!("{base}/src/app"), format!("{base}/outside/current")).unwrap();
+        // (이름, 가리키는 곳, 복사본에서 가리킬 곳). 모두 `base` 뒤의 글자다
+        let links = [
+            ("abs", "/src/app/a.txt", "/dest/app/a.txt"),
+            ("root", "/src", "/dest"),
+            ("gone", "/src/nope/x", "/dest/nope/x"),
+            ("dots", "/outside/../src/app", "/dest/app"),
+            ("by-alias", "/alias/app/a.txt", "/dest/app/a.txt"),
+            ("by-alias-gone", "/alias/nope/x", "/dest/nope/x"),
+            ("out", "/outside/o.txt", "/outside/o.txt"),
+            ("out-gone", "/outside/nope", "/outside/nope"),
+            ("through", "/outside/current", "/outside/current"),
+            ("sibling", "/src2/a.txt", "/src2/a.txt"),
+            ("escape", "/src/../outside/o.txt", "/src/../outside/o.txt"),
+        ];
+        for (name, target, _) in links {
+            symlink(format!("{base}{target}"), format!("{base}/src/{name}")).unwrap();
+        }
+        symlink(&base, format!("{base}/up")).unwrap();
+        // 부르는 쪽이 준 원본 경로의 상위 폴더가 링크여도 같다
+        for source in ["src", "up/src"] {
+            copy_project(&format!("{base}/{source}"), &format!("{base}/dest")).unwrap();
+            for (name, _, want) in links {
+                assert_eq!(copied(&base, name), format!("{base}{want}"), "{source}: {name}");
+            }
+            fs::remove_dir_all(format!("{base}/dest")).unwrap();
+            fs::create_dir(format!("{base}/dest")).unwrap();
+        }
+    }
 
     #[test]
     fn 뺄_이름은_절대_경로_글자_전체에서_찾는다() {
