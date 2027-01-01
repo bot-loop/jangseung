@@ -15,6 +15,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 
 use jangseung_guard::node_path;
+use jangseung_io::workspace_io;
 
 pub const SPEC_FILE: &str = "studio.yaml";
 pub const GENERATED_COMPOSE: &str = "compose.b-studio.yaml";
@@ -29,6 +30,8 @@ const COPY_SKIP: [&str; 5] = ["node_modules", ".next", "build", ".gradle", ".ven
 pub enum FileFailure {
     /// Node와 같게 한다고 확신할 수 없다. 부르는 쪽이 501로 닫는다
     Unknown(String),
+    /// 프로젝트의 내용 때문에 쓰지 않는다(Node의 `StudioError(400)`과 같은 글)
+    Refused(String),
     /// 읽기·쓰기 오류(Node도 던진다)
     Failed(String),
 }
@@ -103,47 +106,29 @@ pub fn generated_file_paths(project_root: &str) -> Result<Vec<String>, FileFailu
     Ok(candidates(root)?.into_iter().filter(|file| exists(&root.join(file))).collect())
 }
 
-/// `to`의 부모가 링크를 지나지 않는지(있는 조각마다 `lstat`) 본다. 없는 조각은 아직 만들 것이다
-fn parents_without_links(base: &Path, to: &Path) -> Result<(), FileFailure> {
-    let Ok(relative) = to.parent().unwrap_or(to).strip_prefix(base) else { return unknown("덧씌울 자리가 프로젝트 폴더 밖입니다") };
-    let mut at = base.to_path_buf();
-    for part in relative.components() {
-        at.push(part);
-        match fs::symlink_metadata(&at) {
-            Ok(meta) if meta.file_type().is_symlink() => return unknown(format!("덧씌울 자리의 부모가 링크입니다: {}", at.display())),
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(failed("덧씌울 자리를 확인하지 못했습니다", error)),
-        }
-    }
-    Ok(())
-}
-
-/// 복사본에 원본의 생성 파일을 넣는다(`overlayGeneratedFiles`). 복사본에 없는 것만 넣고, 복사본 저장소의 무시 목록에도 넣는다. 돌려주는 것은 넣은 파일(원본 기준 상대 경로)
+/// 복사본에 원본의 생성 파일을 넣는다(`overlayGeneratedFiles`). 복사본에 없는 것만 넣고, 복사본 저장소의 무시 목록에도 넣는다. 돌려주는 것은 넣은 파일(원본 기준 상대 경로).
+/// 복사본의 내용은 커밋에서 오므로 넣을 자리나 그 상위 폴더가 밖을 가리키는 링크일 수 있다. `git_root`부터 조각마다 링크 없이 내려가 쓰고, 링크면 거절한다
 pub fn overlay_generated_files(source_root: &str, project_root: &str, git_root: &str) -> Result<Vec<String>, FileFailure> {
     let (source, project) = (Path::new(source_root), Path::new(project_root));
+    let prefix = node_path::relative("/", git_root, project_root).replace(std::path::MAIN_SEPARATOR, "/");
+    let in_repo = |relative: &String| if prefix.is_empty() { relative.clone() } else { format!("{prefix}/{relative}") };
     let mut copied = Vec::new();
     for relative in candidates(source)? {
-        let (from, to) = (source.join(&relative), project.join(&relative));
-        if !exists(&from) || exists(&to) {
-            // 끊어진 링크는 `stat`로는 없지만 자리는 차 있다. Node는 그 링크를 따라 링크 너머에 쓴다. 여기서는 쓰지 않고 모른다고 한다
-            if fs::symlink_metadata(&to).is_ok() && !exists(&to) {
-                return unknown(format!("덧씌울 자리에 끊어진 링크가 있습니다: {}", to.display()));
-            }
+        let from = source.join(&relative);
+        if !exists(&from) || exists(&project.join(&relative)) {
             continue;
         }
-        if fs::symlink_metadata(&to).is_ok() {
-            return unknown(format!("덧씌울 자리가 이미 있습니다: {}", to.display()));
-        }
-        parents_without_links(project, &to)?;
-        fs::create_dir_all(to.parent().unwrap_or(project)).map_err(|error| failed("폴더를 만들지 못했습니다", error))?;
-        fs::copy(&from, &to).map_err(|error| failed("생성 파일을 복사하지 못했습니다", error))?;
+        let content = fs::read(&from).map_err(|error| failed("생성 파일을 읽지 못했습니다", error))?;
+        workspace_io::write_project_file(Path::new(git_root), &in_repo(&relative), &content, true).map_err(|failure| match failure {
+            workspace_io::Failure::Link => {
+                FileFailure::Refused(format!("{relative}을(를) 세션 폴더에 넣지 않았습니다. 커밋된 내용에서 그 자리나 상위 폴더가 링크입니다. 링크를 지우고 커밋한 뒤 다시 시작하세요"))
+            }
+            other => FileFailure::Failed(format!("{relative}을(를) 세션 폴더에 넣지 못했습니다({})", other.code())),
+        })?;
         copied.push(relative);
     }
     if !copied.is_empty() {
-        let prefix = node_path::relative("/", git_root, project_root).replace(std::path::MAIN_SEPARATOR, "/");
-        let files: Vec<String> = copied.iter().map(|relative| if prefix.is_empty() { relative.clone() } else { format!("{prefix}/{relative}") }).collect();
-        exclude_from_git(git_root, &files)?;
+        exclude_from_git(git_root, &copied.iter().map(in_repo).collect::<Vec<_>>())?;
     }
     Ok(copied)
 }

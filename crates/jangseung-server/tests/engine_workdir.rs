@@ -380,6 +380,62 @@ async fn 모르는_입력은_아무것도_만들지_않고_모른다고_한다()
     assert!(names_in(&root).is_empty());
 }
 
+/// 커밋에는 `place`가 `target`을 가리키는 링크로 들어 있고, 사용자의 폴더에는 그 자리에 진짜 생성 파일 `file`이 있는 저장소
+fn repo_with_committed_link(base: &Path, place: &str, target: &Path, file: &str) -> PathBuf {
+    let project = base.join("srcs/linked");
+    std::fs::create_dir_all(project.join(place).parent().unwrap()).unwrap();
+    std::fs::write(project.join("README.md"), "x\n").unwrap();
+    symlink(target, project.join(place)).unwrap();
+    git(&project, &["init", "-q", "-b", "main"]).unwrap();
+    git(&project, &["add", "-A"]).unwrap();
+    git(&project, &["commit", "-q", "-m", "first"]).unwrap();
+    std::fs::remove_file(project.join(place)).unwrap();
+    std::fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+    std::fs::write(project.join(file), "x\n").unwrap();
+    project
+}
+
+#[tokio::test]
+async fn 커밋에_든_링크를_따라_생성_파일을_쓰지_않고_node와_같은_글로_거절한다() {
+    world_home();
+    for (file, place, target) in [("compose.b-studio.yaml", "compose.b-studio.yaml", "planted"), ("apps/web/Dockerfile.b-studio", "apps/web", ""), ("apps/web/Dockerfile.b-studio", "apps", "")] {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let project = repo_with_committed_link(dir.path(), place, &outside.join(target), file);
+        let root = dir.path().join("sessions");
+        let err = run(&root, &project, false, false, "git", &Registry::new()).await.unwrap_err();
+        let WorkdirFailure::Failed { status, message, undo_errors } = err else { panic!("[{place}] {err:?}") };
+        assert_eq!((status, message), (400, format!("{file}을(를) 세션 폴더에 넣지 않았습니다. 커밋된 내용에서 그 자리나 상위 폴더가 링크입니다. 링크를 지우고 커밋한 뒤 다시 시작하세요")));
+        assert!(undo_errors.is_empty() && names_in(&root).is_empty());
+        assert!(names_in(&outside).is_empty(), "[{place}] 링크 너머에 썼습니다");
+    }
+}
+
+#[tokio::test]
+async fn 모노레포의_프로젝트_폴더_자체가_링크여도_저장소_밖에_쓰지_않는다() {
+    world_home();
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let project = repo_with_committed_link(dir.path(), "web", &outside, "web/studio.yaml");
+    let root = dir.path().join("sessions");
+    let err = run(&root, &project.join("web"), false, true, "git", &Registry::new()).await.unwrap_err();
+    assert!(matches!(err, WorkdirFailure::Failed { .. }), "{err:?}");
+    assert!(names_in(&outside).is_empty(), "링크 너머에 썼습니다");
+}
+
+#[tokio::test]
+async fn 원본에_없는_생성_파일의_자리가_끊긴_링크여도_세션을_만든다() {
+    world_home();
+    let dir = tempfile::tempdir().unwrap();
+    let project = repo_with_committed_link(dir.path(), "compose.b-studio.yaml", &dir.path().join("none"), "studio.yaml");
+    symlink(dir.path().join("none"), project.join("compose.b-studio.yaml")).unwrap();
+    let root = dir.path().join("sessions");
+    let prepared = run(&root, &project, false, false, "git", &Registry::new()).await.unwrap();
+    assert!(Path::new(&prepared.work_dir).join("studio.yaml").is_file());
+}
+
 #[tokio::test]
 async fn 같은_폴더의_내_폴더_점유는_하나뿐이고_놓으면_풀린다() {
     let dir = tempfile::tempdir().unwrap();

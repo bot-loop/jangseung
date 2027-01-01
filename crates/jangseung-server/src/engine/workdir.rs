@@ -67,6 +67,7 @@ impl WorkdirFailure {
 fn from_files(failure: FileFailure) -> WorkdirFailure {
     match failure {
         FileFailure::Unknown(reason) => WorkdirFailure::unknown(reason),
+        FileFailure::Refused(message) => WorkdirFailure::failed(400, message),
         FileFailure::Failed(message) => WorkdirFailure::failed(500, message),
     }
 }

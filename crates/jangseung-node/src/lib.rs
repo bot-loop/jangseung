@@ -2922,6 +2922,13 @@ pub async fn workspace_write_file(root: String, relative: String, data: Buffer, 
     blocking(move || wio::write_file(std::path::Path::new(&root), &relative, &data, make_dirs)).await?.map_err(wio_error)
 }
 
+/// `workspace_write_file`과 같되 숨긴 이름을 거르지 않는다(프로젝트가 저장소의 `build/…` 같은 폴더 아래에 있을 수 있다)
+#[napi]
+pub async fn workspace_write_project_file(root: String, relative: String, data: Buffer, make_dirs: bool) -> Result<()> {
+    let data = data.to_vec();
+    blocking(move || wio::write_project_file(std::path::Path::new(&root), &relative, &data, make_dirs)).await?.map_err(wio_error)
+}
+
 #[napi]
 pub async fn workspace_remove_file(root: String, relative: String) -> Result<()> {
     blocking(move || wio::remove_file(std::path::Path::new(&root), &relative)).await?.map_err(wio_error)

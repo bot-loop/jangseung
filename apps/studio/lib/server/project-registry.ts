@@ -5,9 +5,10 @@
  */
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { appendFile, copyFile, lstat, mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { native } from '@jangseung/sandbox';
 import { pickDataPath } from '@jangseung/spec/data-dirs';
 import { loadProject } from '@jangseung/spec';
 import { StudioError } from './errors';
@@ -307,23 +308,28 @@ export async function excludeFromGit(root: string, files: readonly string[]): Pr
 /**
  * 세션 복사본에 b-studio가 만든 파일을 넣는다. 원본이 git 저장소면 세션은 커밋된 상태만 복제하므로, 추적에서 뺀 생성 파일이 빠진다.
  * 복사본에 없는 것만 넣고, 복사본 저장소의 무시 목록에도 넣어 세션 체크포인트·PR 커밋에 섞이지 않게 한다.
- * gitRoot는 복사본 저장소 폴더(모노레포 하위 폴더 프로젝트면 projectRoot의 상위)
+ * gitRoot는 복사본 저장소 폴더(모노레포 하위 폴더 프로젝트면 projectRoot의 상위).
+ * 복사본의 내용은 커밋에서 오므로 넣을 자리나 그 상위 폴더가 밖을 가리키는 링크일 수 있다. gitRoot부터 조각마다 링크 없이 내려가 쓰고, 링크면 거절한다.
+ * Rust 엔진의 `workdir_files.rs`와 같은 규칙이다
  */
 export async function overlayGeneratedFiles(sourceRoot: string, projectRoot: string, gitRoot: string): Promise<string[]> {
   const candidates = [SPEC_FILE, GENERATED_COMPOSE, ...(await generatedDockerfiles(sourceRoot))];
+  const prefix = path.relative(gitRoot, projectRoot).split(path.sep).join('/');
+  const inRepo = (relative: string) => (prefix ? `${prefix}/${relative}` : relative);
   const copied: string[] = [];
   for (const relative of candidates) {
     const from = path.join(sourceRoot, relative);
-    const to = path.join(projectRoot, relative);
-    if (!(await exists(from)) || (await exists(to))) continue;
-    await mkdir(path.dirname(to), { recursive: true });
-    await copyFile(from, to);
+    if (!(await exists(from)) || (await exists(path.join(projectRoot, relative)))) continue;
+    const content = await readFile(from);
+    await native.workspaceWriteProjectFile(gitRoot, inRepo(relative), content, true).catch((error: Error) => {
+      if (error.message === 'LINK') {
+        throw new StudioError(400, `${relative}을(를) 세션 폴더에 넣지 않았습니다. 커밋된 내용에서 그 자리나 상위 폴더가 링크입니다. 링크를 지우고 커밋한 뒤 다시 시작하세요`);
+      }
+      throw new Error(`${relative}을(를) 세션 폴더에 넣지 못했습니다(${error.message})`);
+    });
     copied.push(relative);
   }
-  if (copied.length > 0) {
-    const prefix = path.relative(gitRoot, projectRoot).split(path.sep).join('/');
-    await excludeFromGit(gitRoot, copied.map((relative) => (prefix ? `${prefix}/${relative}` : relative)));
-  }
+  if (copied.length > 0) await excludeFromGit(gitRoot, copied.map(inRepo));
   return copied;
 }
 
