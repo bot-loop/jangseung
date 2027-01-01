@@ -24,7 +24,7 @@ use super::create_reads::projects_state_dir;
 use super::json_out::write_str;
 use super::project_detect::{detect, text_of, with_workspace, Detection, GENERATED_DOCKERFILE, SPEC_FILE};
 use super::project_files::{generate, GeneratedFile};
-use super::project_fs::{ensure_plain, node_error, uv_error, Halt, Look};
+use super::project_fs::{ensure_plain, node_error, node_error_named, uv_error, Halt, Look};
 use super::projects::{self, project_id, read_registry, registry_path, spec_error_text};
 use super::serve::{locked, EngineApp, Shared, State};
 
@@ -177,19 +177,21 @@ fn write_generated(root: &str, files: &[GeneratedFile]) -> Result<(), Halt> {
     files.iter().try_for_each(|file| write_file(root, file))
 }
 
-/// 파일 하나를 쓴다. 자리를 본 뒤에 바뀌었을 수 있으므로 여는 순간에도 링크를 따라가지 않는다
+/// 파일 하나를 쓴다. 자리를 본 뒤에 바뀌었을 수 있으므로 studio.yaml은 없을 때만 만들고(늘 폴더 맨 위다), 나머지는 상위 폴더부터 링크 없이 내려가 쓴다
 fn write_file(root: &str, file: &GeneratedFile) -> Result<(), Halt> {
     let target = node_path::join(&[root, &file.path]);
-    let mut options = std::fs::OpenOptions::new();
-    // studio.yaml은 없을 때만 만든다: 본 뒤에 생긴 사용자 파일을 덮어쓰지 않는다
-    let spec = file.path == SPEC_FILE;
-    options.write(true).create(!spec).create_new(spec).truncate(!spec).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut handle = options.open(&target).map_err(|error| match error.raw_os_error() {
-        Some(libc::ELOOP | libc::ENXIO) => place_refusal(&file.path),
-        Some(libc::EEXIST) => Halt::Thrown(format!("{SPEC_FILE}이 이미 있습니다. 새로 고침한 뒤 다시 여세요")),
-        _ => node_error(&error, "open", &target),
-    })?;
-    handle.write_all(file.content.as_bytes()).map_err(|error| Halt::Unknown(format!("{}을(를) 쓰다 멈췄습니다: {error}", file.path)))
+    if file.path == SPEC_FILE {
+        let mut handle = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => Halt::Thrown(format!("{SPEC_FILE}이 이미 있습니다. 새로 고침한 뒤 다시 여세요")),
+            _ => node_error(&error, "open", &target),
+        })?;
+        return handle.write_all(file.content.as_bytes()).map_err(|error| Halt::Unknown(format!("{}을(를) 쓰다 멈췄습니다: {error}", file.path)));
+    }
+    workspace_io::write_project_file(Path::new(root), &file.path, file.content.as_bytes(), false).map_err(|failure| match failure {
+        workspace_io::Failure::Link | workspace_io::Failure::NotRegular | workspace_io::Failure::Os("ENXIO") => place_refusal(&file.path),
+        workspace_io::Failure::Os(name) => node_error_named(name, "open", &target),
+        other => Halt::Unknown(format!("{}을(를) 쓰지 못했습니다({})", file.path, other.code())),
+    })
 }
 
 /// `excludeFromGit(root, files)`: 만든 파일을 `.git/info/exclude`에 넣는다. git 저장소가 아니거나 워크트리(.git이 파일)면 거짓.
@@ -527,6 +529,39 @@ fn moved(entry: &JsValue, root: &str, files: &[GeneratedFile]) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 본_뒤에_상위_폴더가_링크로_바뀌어도_그_너머에_쓰지_않는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, outside) = (dir.path().join("shop"), dir.path().join("outside"));
+        for made in [root.join("apps"), outside.join("web")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, root.join("web")).unwrap();
+        std::os::unix::fs::symlink(outside.join("web"), root.join("apps/web")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        for path in ["web/Dockerfile.b-studio", "apps/web/Dockerfile.b-studio", "linked/web/Dockerfile.b-studio"] {
+            let file = GeneratedFile { path: path.to_owned(), content: "만든 글".to_owned() };
+            let Err(Halt::Studio(400, message)) = write_file(root.to_str().unwrap(), &file) else { panic!("{path}: 거절해야 한다") };
+            assert!(message.starts_with(&format!("{path}이(가) 링크이거나")), "{message}");
+        }
+        assert!(!outside.join("Dockerfile.b-studio").exists() && !outside.join("web/Dockerfile.b-studio").exists());
+    }
+
+    #[test]
+    fn 쓸_수_없는_폴더의_오류_글은_node의_fs와_같다() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (root, api) = (dir.path().to_str().unwrap(), dir.path().join("api"));
+        std::fs::create_dir(&api).unwrap();
+        std::fs::set_permissions(&api, std::fs::Permissions::from_mode(0o555)).unwrap();
+        for (path, want) in [("api/Dockerfile.b-studio", "EACCES: permission denied"), ("gone/Dockerfile.b-studio", "ENOENT: no such file or directory")] {
+            let file = GeneratedFile { path: path.to_owned(), content: "만든 글".to_owned() };
+            let Err(Halt::Thrown(message)) = write_file(root, &file) else { panic!("{path}: 실패해야 한다") };
+            assert_eq!(message, format!("{want}, open '{root}/{path}'"));
+        }
+        std::fs::set_permissions(&api, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     #[test]
     fn 본_뒤에_바뀐_자리에도_링크를_따라_쓰거나_사용자_파일을_덮어쓰지_않는다() {

@@ -4,10 +4,10 @@
  * (저장소의 기록·상태는 바뀌지 않는다). 개인 PC 전용이다 — 서버가 아무 경로나 읽고 쓰게 되므로 로컬 폴더를 허용한 모드에서만 쓴다.
  */
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { getSystemErrorMap } from 'node:util';
 import { native } from '@jangseung/sandbox';
 import { pickDataPath } from '@jangseung/spec/data-dirs';
 import { loadProject } from '@jangseung/spec';
@@ -227,21 +227,21 @@ async function assertPlacesWritable(root: string, files: readonly GeneratedFile[
 }
 
 /**
- * 만들 파일 하나를 쓴다. 자리를 본 뒤에 바뀌었을 수 있으므로 여는 순간에도 링크를 따라가지 않고, studio.yaml은 없을 때만 만든다.
+ * 만들 파일 하나를 쓴다. 자리를 본 뒤에 바뀌었을 수 있으므로 studio.yaml은 없을 때만 만들고(늘 폴더 맨 위다), 나머지는 상위 폴더부터 링크 없이 내려가 쓴다.
  * Rust 엔진의 `project_registry.rs`와 같은 규칙이다
  */
-export async function writeGeneratedFile(root: string, generated: GeneratedFile): Promise<void> {
-  const { O_WRONLY, O_CREAT, O_EXCL, O_TRUNC, O_NOFOLLOW, O_NONBLOCK } = constants;
-  const mode = generated.path === SPEC_FILE ? O_EXCL : O_TRUNC;
-  const handle = await open(path.join(root, generated.path), O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | mode).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ELOOP' || error.code === 'ENXIO') throw placeRefusal(generated.path);
-    throw error.code === 'EEXIST' ? specExists() : error;
-  });
-  try {
-    await handle.writeFile(generated.content);
-  } finally {
-    await handle.close();
+export async function writeGeneratedFile(root: string, { path: file, content }: GeneratedFile): Promise<void> {
+  const target = path.join(root, file);
+  if (file === SPEC_FILE) {
+    return writeFile(target, content, { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      throw error.code === 'EEXIST' ? specExists() : error;
+    });
   }
+  await native.workspaceWriteProjectFile(root, file, Buffer.from(content), false).catch(({ message }: Error) => {
+    if (message === 'LINK' || message === 'NOT_REGULAR' || message === 'OS:ENXIO') throw placeRefusal(file);
+    const [code, text] = [...getSystemErrorMap().values()].find(([name]) => message === `OS:${name}`) ?? [message, '쓰지 못했습니다'];
+    throw new Error(`${code}: ${text}, open '${target}'`);
+  });
 }
 
 /**

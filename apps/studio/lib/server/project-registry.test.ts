@@ -147,6 +147,28 @@ describe('만들 파일의 자리(일반 파일이 아니면 쓰지 않는다)',
     expect(await tree(root)).toEqual(before);
   });
 
+  it.each([
+    ['web', 'web/Dockerfile.b-studio'],
+    ['apps/web', 'apps/web/Dockerfile.b-studio'],
+    ['linked', 'linked/web/Dockerfile.b-studio'],
+  ])('본 뒤에 상위 폴더 %s가 링크로 바뀌어도 그 너머에 쓰지 않는다', async (link, file) => {
+    const { root, shop } = await world();
+    await mkdir(path.join(root, 'outside/web'), { recursive: true });
+    await mkdir(path.join(shop, 'apps'));
+    await symlink(path.join(root, 'outside'), path.join(shop, link));
+    const before = await tree(root);
+    await expect(writeGeneratedFile(shop, { path: file, content: 'x' })).rejects.toMatchObject(refusal(file));
+    expect(await tree(root)).toEqual(before);
+  });
+
+  it('쓸 수 없는 폴더의 오류 글은 fs의 것과 같다', async () => {
+    const { shop } = await world();
+    await mkdir(path.join(shop, 'locked'), { mode: 0o555 });
+    for (const [file, want] of [['locked/Dockerfile.b-studio', 'EACCES: permission denied'], ['gone/Dockerfile.b-studio', 'ENOENT: no such file or directory']] as const) {
+      await expect(writeGeneratedFile(shop, { path: file, content: 'x' })).rejects.toThrow(`${want}, open '${path.join(shop, file)}'`);
+    }
+  });
+
   it('본 뒤에 파이프로 바뀐 자리에서 멈추지 않고, 전에 만든 파일은 통째로 바꾼다', async () => {
     const { shop } = await world();
     await promisify(execFile)('mkfifo', [path.join(shop, 'Dockerfile.b-studio')]);
