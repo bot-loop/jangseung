@@ -657,7 +657,7 @@ export async function rewriteProjectFile(root: string, file: string, content: st
 }
 
 /** 지우기. 부모 폴더는 링크 없이 내려가고 그 이름의 항목 하나만 지운다(unlinkat). 링크면 링크만 지우고 너머를 따라가지 않으며 폴더는 지우지 못한다 */
-async function removeNoFollowInside(root: string, absolute: string, label: string): Promise<void> {
+export async function removeNoFollowInside(root: string, absolute: string, label: string): Promise<void> {
   const relative = insideRelative(root, absolute, label);
   try {
     await guard.workspaceRemoveFile(root, relative);

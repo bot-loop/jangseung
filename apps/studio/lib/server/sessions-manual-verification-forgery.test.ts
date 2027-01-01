@@ -1,6 +1,7 @@
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { CheckpointStore } from '@jangseung/agent';
 import type { Sandbox } from '@jangseung/sandbox';
 import type { StudioEvent } from '@/lib/studio-events';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -532,6 +533,43 @@ describe('게이트 밖 경로로 위조 기록이 살아남지 못한다', () =
 
     unsubscribe();
     await stopSession(id).catch(() => {});
+  }, 30_000);
+
+  // 문서를 읽은 뒤 커밋된 문서를 꺼내는(git) 사이에 자리가 바뀌는 경우. 그 순간에 바꿔 시점을 고정한다
+  it.each([
+    ['일반 파일이 링크로', 'docs/requirements.md', false],
+    ['문서 폴더가 링크로', 'docs', false],
+    ['링크로 바뀐 문서의 폴더가 링크로', 'docs', true],
+  ])('되돌려 적는 사이 %s 바뀌어도 링크 너머를 고치거나 지우지 않고, 위조 기록을 커밋하지 않는다', async (_name, place, irregular) => {
+    const { id, workDir, unsubscribe } = await startedSession();
+    const file = path.join(workDir, 'docs/requirements.md');
+    const original = await readFile(file, 'utf8');
+    const outside = await mkdtemp(path.join(tmpdir(), 'b-studio-outside-'));
+    const victim = path.join(outside, 'requirements.md');
+    await writeFile(victim, '밖의 파일\n');
+    await writeFile(file, withForgedLine(original));
+    if (irregular) {
+      await rm(file);
+      await symlink(victim, file);
+    }
+    const fileAt = CheckpointStore.prototype.fileAt;
+    const spy = vi.spyOn(CheckpointStore.prototype, 'fileAt').mockImplementationOnce(async function (this: CheckpointStore, ...args) {
+      const content = await fileAt.apply(this, args);
+      await rm(path.join(workDir, place), { recursive: true });
+      await symlink(place === 'docs' ? outside : victim, path.join(workDir, place));
+      return content;
+    });
+    try {
+      const checkpoint = await commitPendingWorkingCopyDocs(id, '문서: 안전망').catch(() => undefined);
+      expect(spy).toHaveBeenCalled();
+      expect(checkpoint).toBeUndefined();
+      expect(await readFile(victim, 'utf8')).toBe('밖의 파일\n');
+    } finally {
+      spy.mockRestore();
+      unsubscribe();
+      await stopSession(id).catch(() => {});
+      await rm(outside, { recursive: true, force: true });
+    }
   }, 30_000);
 
   it('화면에서 남긴 사람 확인(이미 체크포인트에 있는 값)은 안전망이 건드리지 않는다', async () => {
