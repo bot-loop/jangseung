@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -143,7 +143,11 @@ describe('작업 복사본의 설정 훅', () => {
   });
 });
 
-describe('사용자의 훅', () => {
+/** 설정에 적는 훅은 git 2.54부터다. 그보다 낮으면 사용자의 훅도 돌지 않는다 */
+const [major = 0, minor = 0] = /(\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' }))!.slice(1).map(Number);
+const configHooks = major > 2 || (major === 2 && minor >= 54);
+
+describe.skipIf(!configHooks)('사용자의 훅', () => {
   it('전역 설정의 훅은 그대로 돈다', async () => {
     await writeFile(globalConfig, hookText('guard', 'guard', ['reference-transaction']));
     await expect(new CheckpointStore(root).commit('요청: b')).resolves.toBeDefined();
