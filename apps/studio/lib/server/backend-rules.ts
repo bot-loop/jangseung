@@ -8,7 +8,7 @@
  * 다음으로 간다. 규칙도 기본값도 없으면 서버의 기본 백엔드(JANGSEUNG_MODE)다. 파일이 없으면 규칙이 없는 것이다.
  * 파일을 쓸 수 없으면(읽지 못함, 깨진 JSON, 형식 오류, 이제 허용하지 않는 백엔드) 규칙 없이 고르지 않고 요청을 409로 거절한다(#1866).
  */
-import { lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, statSync, type BigIntStats } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { classifyTask } from '@jangseung/agent';
@@ -20,6 +20,7 @@ import { StudioError } from './errors';
 import { allowedBackends, assertBackendReady, resolveSessionBackend } from './sessions';
 import { readEnv } from '@jangseung/spec/env';
 import { pickCachePath } from '@jangseung/spec/data-dirs';
+import { writeDurableSync } from '@jangseung/spec/durable-write';
 
 export interface RoutingDeps {
   /** 지금 서버가 허용하는 백엔드(JANGSEUNG_MODE + JANGSEUNG_BACKENDS) */
@@ -139,9 +140,7 @@ export function saveBackendRules(value: unknown, deps: RoutingDeps = defaultDeps
   }
   const file = filePath();
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(rules, null, 2), { mode: 0o600 });
-  renameSync(temp, file);
+  writeDurableSync(file, JSON.stringify(rules, null, 2), { mode: 0o600 });
   // 다음 읽기가 새 파일의 지문으로 다시 읽는다
   cache = undefined;
   return rules;

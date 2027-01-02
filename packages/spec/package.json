@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./env": "./src/env.ts",
-    "./data-dirs": "./src/data-dirs.ts"
+    "./data-dirs": "./src/data-dirs.ts",
+    "./durable-write": "./src/durable-write.ts"
   },
   "scripts": {
     "test": "vitest run",

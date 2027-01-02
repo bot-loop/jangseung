@@ -1,9 +1,10 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fromBase64, KEY_BYTES, newKeyPair, randomHex, safeEqual, toBase64 } from './crypto';
 import { pickDataPath } from '@jangseung/spec/data-dirs';
 import { readEnv } from '@jangseung/spec/env';
+import { writeDurableSync } from '@jangseung/spec/durable-write';
 
 /**
  * 휴대폰 짝짓기의 저장 상태: 서버의 장기 키, 기기 목록, 켜짐 스위치, 짝 코드(메모리).
@@ -84,12 +85,7 @@ function ensureDir(env: Record<string, string | undefined>): string {
   return dir;
 }
 
-function writeSecretFile(file: string, content: string): void {
-  const staged = `${file}.${randomHex(8)}.tmp`;
-  writeFileSync(staged, content, { mode: 0o600, flag: 'wx' });
-  renameSync(staged, file);
-  chmodSync(file, 0o600);
-}
+const writeSecretFile = (file: string, content: string): void => writeDurableSync(file, content, { mode: 0o600 });
 
 /** 파일을 읽는다. 링크이거나 그룹·다른 사용자가 읽을 수 있으면 쓰지 않는다(없으면 undefined) */
 function readSecretFile(file: string): string | undefined {

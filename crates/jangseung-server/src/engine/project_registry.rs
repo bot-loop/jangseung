@@ -16,6 +16,7 @@ use jangseung_io::spec_load::load_project;
 use jangseung_session::json_text::{parse_encoded, ReadFail};
 use sha2::{Digest, Sha256};
 
+use jangseung_session::store::sync_content;
 use super::cleanup::iso_now;
 use super::create_reads::projects_state_dir;
 use super::json_out::write_str;
@@ -328,7 +329,7 @@ fn update_registry(file: &str, change: impl FnOnce(&[JsValue]) -> Result<Option<
     replace_json(file, &JsValue::Obj(data))
 }
 
-/// 임시 파일에 쓰고 이름을 바꾼다. 실패하면 임시 파일을 지운다
+/// 임시 파일에 써서 디스크에 내리고 이름을 바꾼다. 실패하면 임시 파일을 지운다
 fn replace_json(file: &str, value: &JsValue) -> Result<(), Halt> {
     let quote = |text: &str| {
         let mut out = String::new();
@@ -344,7 +345,7 @@ fn replace_json(file: &str, value: &JsValue) -> Result<(), Halt> {
         .create_new(true)
         .open(&temporary)
         .map_err(|error| node_error(&error, "open", &temporary))
-        .and_then(|mut handle| handle.write_all(text.as_bytes()).map_err(|error| Halt::Unknown(format!("{file}을(를) 쓰지 못했습니다: {error}"))))
+        .and_then(|mut handle| handle.write_all(text.as_bytes()).and_then(|()| sync_content(&handle)).map_err(|error| Halt::Unknown(format!("{file}을(를) 쓰지 못했습니다: {error}"))))
         .and_then(|()| {
             std::fs::rename(&temporary, file).map_err(|error| match uv_error(&error) {
                 Some((code, text)) => Halt::Thrown(format!("{code}: {text}, rename '{temporary}' -> '{file}'")),

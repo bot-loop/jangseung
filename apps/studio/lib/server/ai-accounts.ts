@@ -12,13 +12,14 @@
  * 목록에 늘 있고, 이름·그림만 붙일 수 있다.
  */
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { ACCOUNT_DIR_ENV } from '@jangseung/sandbox';
 import { CLI_ACCOUNT_BACKENDS, isCliAccountBackend, type CliAccountBackend } from './cli-accounts';
 import { StudioError } from './errors';
 import { pickDataPath } from '@jangseung/spec/data-dirs';
+import { writeDurable } from '@jangseung/spec/durable-write';
 
 export interface AiAccount {
   id: string;
@@ -115,15 +116,7 @@ function storedShape(account: AiAccount): AiAccount {
 async function writeStored(accounts: readonly AiAccount[], env: Env): Promise<void> {
   const file = accountsFile(env);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  const body = { accounts: accounts.map(storedShape) };
-  try {
-    await writeFile(temp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
-    await rename(temp, file);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => {});
-    throw error;
-  }
+  await writeDurable(file, `${JSON.stringify({ accounts: accounts.map(storedShape) }, null, 2)}\n`, { mode: 0o600 });
 }
 
 /** 읽고 고쳐 쓰는 일을 하나씩 한다(동시에 더해도 서로 덮어쓰지 않게) */

@@ -4,12 +4,13 @@
  *
  * 스튜디오 상태 폴더(홈 아래 캐시)에 두므로 사용자의 저장소에는 아무것도 남기지 않는다.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { SessionMode } from '../studio-events';
 import { readEnv } from '@jangseung/spec/env';
 import { pickCachePath } from '@jangseung/spec/data-dirs';
+import { writeDurableSync } from '@jangseung/spec/durable-write';
 
 type Store = Record<string, string>;
 
@@ -45,9 +46,7 @@ function write(storeKey: string, value: string | undefined): void {
   cache = next;
   const file = filePath();
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
-  renameSync(temp, file);
+  writeDurableSync(file, JSON.stringify(next, null, 2), { mode: 0o600 });
 }
 
 function key(projectId: string, backend: SessionMode): string {

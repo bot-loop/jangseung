@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
@@ -77,6 +77,7 @@ import { changedContracts, type PlanTaskChecks } from './plan-task-checks';
 import { findAiAccount } from './ai-accounts';
 import { pickCachePath } from '@jangseung/spec/data-dirs';
 import { readEnv } from '@jangseung/spec/env';
+import { writeDurableSync } from '@jangseung/spec/durable-write';
 
 /**
  * 한 요청을 작업 계획으로 나눠 실행한다.
@@ -2012,10 +2013,7 @@ function ensureLoaded(): void {
 function persist(plan: TaskPlanView): void {
   const directory = root();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = path.join(directory, `${plan.id}.json`);
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(plan, null, 2), { mode: 0o600 });
-  renameSync(temp, file);
+  writeDurableSync(path.join(directory, `${plan.id}.json`), JSON.stringify(plan, null, 2), { mode: 0o600 });
 }
 
 function root(): string {

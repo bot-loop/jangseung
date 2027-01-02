@@ -100,6 +100,25 @@ const result = loadDrafts(${JSON.stringify(file)}); console.log(result.warning ?
     expect(loadDrafts(file).warning).toMatch(/꼴이 맞지 않습니다/);
   });
 
+  it('깨진 파일은 옆으로 옮겨, 다음 저장이 덮거나 지우지 않는다', () => {
+    for (const broken of ['{"version":1,"drafts":{"prompt:p1":"한 시간 쓴 요청', '{"drafts":["a"]}']) {
+      for (const next of [new Map([['k', 'v']]), new Map<string, string>()]) {
+        write(broken);
+        const store = createDraftStore(dir);
+        expect(store.load().warning).toMatch(/desk-drafts\.json\.broken/);
+        store.save(next);
+        expect(readFileSync(`${file}.broken`, 'utf8')).toBe(broken);
+        expect(statSync(`${file}.broken`).mode & 0o777).toBe(0o600);
+      }
+    }
+  });
+
+  it('믿지 못하는 파일(링크, 넓은 권한)은 옮기지 않는다', () => {
+    write('{ 깨짐', 0o644);
+    expect(loadDrafts(file).warning).toMatch(/권한/);
+    expect(readdirSync(dir)).toEqual([DRAFT_FILE]);
+  });
+
   it('글이 아닌 값·빈 글·너무 긴 이름은 그것만 버린다', () => {
     write({ version: 1, drafts: { ok: '남김', num: 3, empty: '', ['x'.repeat(300)]: 'v' } });
     expect([...loadDrafts(file).drafts]).toEqual([['ok', '남김']]);

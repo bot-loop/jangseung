@@ -186,3 +186,18 @@ fn 이름은_바이트_순서로_정렬한다() {
     let sorted: Vec<_> = names.iter().map(|n| n.to_string_lossy().into_owned()).collect();
     assert_eq!(sorted, ["Z", "a", "a-", "a1", "b", "한글"]);
 }
+
+#[test]
+fn fsync를_받지_않는_파일_시스템의_답만_넘긴다() {
+    use std::io::{Error, ErrorKind};
+    // EINVAL, ENOTSUP(EOPNOTSUPP), ENOSYS의 번호는 운영체제마다 다르다
+    let unsupported: &[i32] = if cfg!(target_os = "macos") { &[22, 45, 102, 78] } else { &[22, 95, 38] };
+    for code in unsupported {
+        assert!(pass_no_sync(Err(Error::from_raw_os_error(*code))).is_ok(), "{code}");
+    }
+    // 디스크 오류(EIO 5)와 공간 부족(ENOSPC 28)은 저장 실패다
+    for error in [Error::from_raw_os_error(5), Error::from_raw_os_error(28), Error::from(ErrorKind::Other)] {
+        assert!(pass_no_sync(Err(error)).is_err());
+    }
+    assert!(pass_no_sync(Ok(())).is_ok());
+}

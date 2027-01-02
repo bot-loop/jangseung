@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { lstat, mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { writeDurable } from '@jangseung/spec/durable-write';
 import type { Unicode11Addon as Unicode11AddonType } from '@xterm/addon-unicode11';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 
@@ -206,7 +207,7 @@ export async function readDraftFile(file: string, seal: DraftSeal): Promise<Draf
 }
 
 /**
- * 저장 파일을 쓴다(600, 예측할 수 없는 이름의 임시 파일을 `wx`로 새로 만들고 rename). 둘 다 비면 지운다.
+ * 저장 파일을 쓴다(600). 둘 다 비면 지운다.
  * 자리(파일·폴더)가 링크면 쓰지 않고 던진다. 경로로 chmod하지 않는다 — 링크를 따라가 다른 파일의 권한을 바꾸지 않게
  */
 export async function writeDraftFile(file: string, data: DraftFile, seal: DraftSeal): Promise<void> {
@@ -222,19 +223,7 @@ export async function writeDraftFile(file: string, data: DraftFile, seal: DraftS
     ...(data.live ? { live: { ...data.live, mac: macOf(seal, 'live', data.live.text) } } : {}),
     ...(data.leftover ? { leftover: { ...data.leftover, mac: macOf(seal, 'leftover', data.leftover.text) } } : {}),
   };
-  const temp = `${file}.${randomBytes(8).toString('hex')}.tmp`;
-  const handle = await open(temp, 'wx', 0o600);
-  try {
-    await handle.writeFile(`${JSON.stringify(body)}\n`);
-  } finally {
-    await handle.close();
-  }
-  try {
-    await rename(temp, file);
-  } catch (error) {
-    await rm(temp, { force: true });
-    throw error;
-  }
+  await writeDurable(file, `${JSON.stringify(body)}\n`, { mode: 0o600 });
 }
 
 /** 터미널 출력을 먹여 화면을 유지하는 헤드리스 터미널. 입력창을 읽는 데만 쓴다 */

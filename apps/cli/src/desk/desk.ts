@@ -304,7 +304,8 @@ export function shellEnvOf(env: Record<string, string | undefined>): Record<stri
 /** 지금 변경 화면의 의견을 읽고 쓰는 곳(#924, 실제로는 desk-comments.json, 없으면 desk를 띄운 동안만 메모리에 둔다) */
 export interface DeskCommentStore {
   load(sessionId: string): DeskComment[];
-  save(sessionId: string, comments: readonly DeskComment[]): void;
+  /** 사람에게 알릴 것이 있으면 그 글을 준다 */
+  save(sessionId: string, comments: readonly DeskComment[]): string | void;
 }
 
 /** 파일 없이 desk를 띄운 동안만 의견을 든다(테스트와 설정 폴더가 없는 손님) */
@@ -1613,7 +1614,8 @@ export class DeskApp {
         return;
       case 'save-comments':
         try {
-          this.#commentStore.save(effect.id, effect.comments);
+          const note = this.#commentStore.save(effect.id, effect.comments);
+          if (note) this.#patchChanges(effect.id, (state) => ({ ...state, note }));
         } catch (error) {
           this.#patchChanges(effect.id, (state) => ({ ...state, note: `의견을 저장하지 못했습니다: ${messageOf(error)}` }));
         }

@@ -1,10 +1,11 @@
 import { readFileSync, statSync } from 'node:fs';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { NO_REVOCATIONS, type Revocations, type SessionClaims } from './auth';
 import { readEnv } from '@jangseung/spec/env';
 import { dataPathCandidates, pickDataPath } from '@jangseung/spec/data-dirs';
+import { writeDurable } from '@jangseung/spec/durable-write';
 
 /**
  * 로그인 무효화 기록. 서명 쿠키는 서버에 세션을 두지 않으므로, 로그아웃한 세션 ID와 운영자가 무효화한 사용자만 파일에 남긴다.
@@ -107,7 +108,7 @@ export function revokeUser(user: string, now = Date.now(), dir?: string): Promis
   });
 }
 
-/** 같은 프로세스의 쓰기는 차례로 하고, 다른 프로세스가 반쯤 쓴 파일을 읽지 않게 임시 파일을 옮겨 바꾼다 */
+/** 같은 프로세스의 쓰기는 차례로 하고, 다른 프로세스가 반쯤 쓴 파일을 읽지 않게 통째로 바꾼다 */
 function update(dir: string | undefined, now: number, change: (draft: { sessions: Record<string, number>; users: Record<string, number> }) => void): Promise<Revocations> {
   const run = async (): Promise<Revocations> => {
     // 쓸 폴더(`dir`)를 고르는 일과 읽을 폴더들은 따로다: 합친 값을 쓸 폴더에 쓰므로 다른 쪽 자리의 무효화도 같이 남는다
@@ -117,10 +118,7 @@ function update(dir: string | undefined, now: number, change: (draft: { sessions
     const draft = { sessions: Object.fromEntries(Object.entries(current.sessions).filter(([, expiresAt]) => expiresAt > now)), users: { ...current.users } };
     change(draft);
     await mkdir(writeDir, { recursive: true, mode: 0o700 });
-    const file = path.join(writeDir, FILE);
-    const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(temp, JSON.stringify({ version: 1, ...draft }, null, 2), { mode: 0o600 });
-    await rename(temp, file);
+    await writeDurable(path.join(writeDir, FILE), JSON.stringify({ version: 1, ...draft }, null, 2), { mode: 0o600 });
     return draft;
   };
   const result = (globalState.__bStudioRevocationWrites ?? Promise.resolve()).then(run, run);

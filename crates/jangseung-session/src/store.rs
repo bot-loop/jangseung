@@ -1,6 +1,6 @@
 //! 세션 파일을 쓰고 읽는다(ADR-203, 4f B1b). 옛 `session-store.ts`의 `writeSession`·`writeSessionSync`·`readSessions`와 같은 결과를 낸다.
 //!
-//! 쓰기: 폴더 만들기 → 임시 파일 → rename. 쓰는 도중 멈춰도 이전 파일이 남는다. 임시 파일 이름은 호출마다 달라야 한다
+//! 쓰기: 폴더 만들기 → 임시 파일 → fsync → rename. 쓰는 도중 멈추거나 갑자기 꺼져도(ADR-388) 이전 파일이 남는다. 임시 파일 이름은 호출마다 달라야 한다
 //! (같으면 같은 세션 파일에 동시에 쓰는 두 저장이 서로의 임시 파일을 지우고 rename이 깨진다).
 //! 파일의 글자는 옛 `JSON.stringify(toPersisted(session))`와 바이트까지 같다: TS가 `head`(`version`~`snapshot`)와 `tail`(`history` 뒤의 키들)을 주고
 //! 가운데에 기록의 저장용 history를 끼운다.
@@ -48,7 +48,21 @@ fn temp_path(file: &Path, name: TempName) -> PathBuf {
     PathBuf::from(text)
 }
 
-/// 폴더를 만들고 임시 파일에 쓴 뒤 이름을 바꾼다. 실패하면 우리가 만든 임시 파일만 지운다(그 이름은 이번 호출이 새로 만든 일반 파일이다)
+/// 쓴 내용을 디스크에 내린다. 그 전에 이름을 바꾸면, 갑자기 꺼졌을 때 이름만 바뀌고 내용이 사라질 수 있다(ADR-388).
+/// fsync를 받지 않는 파일 시스템(일부 네트워크 폴더)에서는 저장을 막지 않는다. TS의 `durable-write.ts`와 같다
+pub fn sync_content(handle: &fs::File) -> std::io::Result<()> {
+    pass_no_sync(handle.sync_all())
+}
+
+fn pass_no_sync(result: std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    match result {
+        Err(error) if matches!(error.kind(), InvalidInput | Unsupported) => Ok(()),
+        result => result,
+    }
+}
+
+/// 폴더를 만들고 임시 파일에 써서 디스크에 내린 뒤 이름을 바꾼다. 실패하면 우리가 만든 임시 파일만 지운다(그 이름은 이번 호출이 새로 만든 일반 파일이다)
 pub fn write_file_atomic(file: &Path, bytes: &[u8], mode: Option<u32>, name: TempName) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|error| format!("폴더를 만들지 못했습니다({}): {error}", dir.display()))?;
@@ -76,7 +90,7 @@ pub fn write_file_atomic(file: &Path, bytes: &[u8], mode: Option<u32>, name: Tem
             Err(error) => return Err(format!("임시 파일을 만들지 못했습니다({}): {error}", temp.display())),
         }
     };
-    let written = handle.write_all(bytes).and_then(|()| handle.flush());
+    let written = handle.write_all(bytes).and_then(|()| sync_content(&handle));
     drop(handle);
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);

@@ -168,6 +168,18 @@ describe('설정 저장(#890)', () => {
     saveDeskConfig(dir, { mouse: false });
     expect(JSON.parse(readFileSync(join(dir, 'desk.json'), 'utf8'))).toEqual({ mouse: false });
   });
+
+  it('깨진 설정은 새로 쓰기 전에 옆으로 옮겨 둔다(손으로 적은 값을 되찾을 수 있게)', () => {
+    const file = join(dir, 'desk.json');
+    for (const broken of ['{ "prefix": "C-a", "theme": "light",, }', '[1]']) {
+      writeFileSync(file, broken);
+      saveDeskConfig(dir, { mouse: false });
+      expect(readFileSync(`${file}.broken`, 'utf8')).toBe(broken);
+    }
+    rmSync(`${file}.broken`);
+    saveDeskConfig(dir, { mouse: true });
+    expect(existsSync(`${file}.broken`)).toBe(false);
+  });
 });
 
 describe('봐야 할 것 먼저(#922)', () => {
