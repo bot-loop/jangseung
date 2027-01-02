@@ -9464,8 +9464,9 @@ function terminalNotification(id: string, input: HookInput): void {
   }
   // 무엇을 묻는지는 PermissionRequest가 안다(도구와 대상, #942). 같은 권한 창을 몇 초 뒤 알리는 Notification의 일반 문구로 덮지 않는다
   if (input.hook_event_name === 'PermissionRequest') {
-    const at = setTerminalAttention(session, kind, permissionMessage(input));
-    notePermission((session.terminalActivity ??= newTerminalActivity()), input, at, activityRedactor(session));
+    const redact = activityRedactor(session);
+    const at = setTerminalAttention(session, kind, permissionMessage(input, redact));
+    notePermission((session.terminalActivity ??= newTerminalActivity()), input, at, redact);
     return;
   }
   const current = session.snapshot.terminalAttention;

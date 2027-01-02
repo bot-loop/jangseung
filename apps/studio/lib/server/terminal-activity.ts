@@ -636,15 +636,25 @@ function todoSummary(todos: readonly TodoItem[]): ActivityTodos {
 
 /**
  * 권한을 묻는 문구(PermissionRequest, #942): 무엇을 묻는지(도구와 대상)를 적는다. 도구 이름이 없으면 빈 글
- * 예: "Bash 허락 필요: rm -rf build". 명령이 여러 줄이면 첫 줄 뒤에 …를 붙인다
+ * 예: "Bash 허락 필요: rm -rf build". 명령이 여러 줄이면 첫 줄 뒤에 …를 붙인다. 가리지 못하면 대상을 적지 않는다
  */
-export function permissionMessage(input: Input): string {
+export function permissionMessage(input: Input, redact?: Redact): string {
   const tool = clean(text(input.tool_name), LABEL_CHARS);
   if (!tool) return '';
-  const target = toolTarget(tool, input.tool_input, text(input.cwd));
-  if (!target) return `${tool} 허락 필요`;
-  const command = kindOf(tool) === 'run' && isObject(input.tool_input) ? commandText(input.tool_input) : undefined;
-  return `${tool} 허락 필요: ${target}${command?.trim().includes('\n') && !target.endsWith('…') ? ' …' : ''}`;
+  const target = permissionTarget(tool, input, redact);
+  return target ? `${tool} 허락 필요: ${target}` : `${tool} 허락 필요`;
+}
+
+function permissionTarget(tool: string, input: Input, redact: Redact | undefined): string | undefined {
+  const raw = rawTarget(tool, input.tool_input, text(input.cwd));
+  if (!raw) return undefined;
+  try {
+    const target = clean(readable(raw.slice(0, ACTIVITY_LIMITS.rawChars), redact), TARGET_CHARS);
+    const command = kindOf(tool) === 'run' && isObject(input.tool_input) ? commandText(input.tool_input) : undefined;
+    return target && command && command.trim().includes('\n') && !target.endsWith('…') ? `${target} …` : target;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Claude 알림(Notification)의 알려진 영어 문구를 우리말로(#942). 모르는 문구는 그대로 둔다 */
