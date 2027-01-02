@@ -336,6 +336,15 @@ describe('터미널 레인의 한 작업', () => {
     h2.emit({ type: 'run_finished', runId: h2.startedRunId(), status: 'done', summary: '끝', usage });
     expect((await running2).costUsd).toBeUndefined();
   });
+
+  it('한도를 기다리는 동안 사람을 부르지 않고 알리며, 기다린 시간도 작업의 상한에 넣는다(ADR-385)', async () => {
+    const h = harness({ runTimeoutMs: 80 });
+    const waiting: Array<[string | undefined, boolean | undefined]> = [];
+    const running = runTerminalTask('s1', 'do it', options({ onWaiting: (note, human) => waiting.push([note, human]) }), { ...h.deps, limitWaiting: () => true });
+    await expect(running).rejects.toThrow('끝나지 않았습니다(사용 한도에 걸려 CLI가 이어 가기를 기다리던 중이었습니다)');
+    expect(waiting).toContainEqual([expect.stringContaining('사용 한도에 걸려'), false]);
+    expect(h.state.cancels).toEqual(['run-1']);
+  });
 });
 
 describe('비정상 종료 뒤 맥락은 우리 실행의 run_finished 또는 세션 멈춤에서만 지운다 (수정 4·5)', () => {

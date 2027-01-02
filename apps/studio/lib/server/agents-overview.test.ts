@@ -334,6 +334,15 @@ describe('끊긴 듯함 추정(ADR-304)', () => {
   });
 });
 
+describe('사용 한도를 기다림(ADR-385)', () => {
+  it('열린 실행과 떠 있는 CLI가 있을 때만 싣는다', () => {
+    const limitWait = { since: '2027-01-02T00:00:00.000Z', until: '2027-01-02T06:00:00.000Z' };
+    expect(terminalStatusOf({ cliAlive: true, limitWait }, snapshot({ running: true }), NOW)).toEqual({ cli: 'up', limitWait });
+    expect(terminalStatusOf({ cliAlive: true, limitWait }, snapshot({ running: false }), NOW)).toEqual({ cli: 'up' });
+    expect(terminalStatusOf({ cliAlive: false, limitWait }, snapshot({ running: true }), NOW)).toEqual({ cli: 'down' });
+  });
+});
+
 describe('쓰다 만 글(ADR-237)', () => {
   it('내보내는 글에서 ESC·제어·글 방향 문자를 뺀다(desk가 화면 줄에 그대로 그린다)', () => {
     expect(terminalStatusOf({ cliAlive: true, draft: '앞\x1b[2J\x1b]0;x\x07뒤\u202e끝\n둘째' }, snapshot(), NOW).draft).toBe('앞[2J]0;x뒤끝\n둘째');

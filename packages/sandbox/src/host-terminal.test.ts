@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AGENT_HOOK_SCRIPT, AGENT_NOTIFICATION_MATCHER, applyPatchPaths, CODEX_HOOK_SCRIPT, CODEX_HOOK_SCRIPT_NAME, GATEWAY_FILE_NAME, HOOK_SCRIPT_NAME } from './docker/agent-terminal';
+import { AGENT_HOOK_SCRIPT, AGENT_NOTIFICATION_MATCHER, agentGatewayFiles, applyPatchPaths, CODEX_HOOK_SCRIPT, CODEX_HOOK_SCRIPT_NAME, GATEWAY_FILE_NAME, HOOK_SCRIPT_NAME } from './docker/agent-terminal';
 import { COMMAND_CODE_MOD } from './commandcode-mod';
 import { openCodeConfigContent } from './opencode-config';
 import { OPENCODE_PLUGIN } from './opencode-plugin';
@@ -221,6 +221,22 @@ describe('hostShellLaunch', () => {
 
   it('관문 폴더가 없으면 지금의 sh 명령 그대로 돈다', () => {
     expect(hostShellLaunch(undefined, { SHELL: '/bin/zsh' })).toEqual({ file: '/bin/sh', args: ['-c', HOST_TERMINAL_COMMAND], env: {} });
+  });
+});
+
+describe('한도를 기다리기로 한 관문 설정(ADR-385)', () => {
+  it('켰을 때만 한도 알림을 더 받고, 그 밖의 글자는 같다', () => {
+    const cli = { kind: 'claude', cliPath: '/usr/local/bin/claude', nodePath: '/n/bin/node' } as const;
+    const written = () => [expectedHostGatewayFiles(address, '/gateway', cli)['settings.json']!.content, JSON.stringify(hostGatewaySettings(address, '/gateway', '/n/bin/node')), agentGatewayFiles(address)['managed-settings.json']!];
+    const before = written();
+    vi.stubEnv('JANGSEUNG_TERMINAL_LIMIT_WAIT', '0');
+    expect(written()).toEqual(before);
+    vi.stubEnv('JANGSEUNG_TERMINAL_LIMIT_WAIT', '1');
+    const quota = '|quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled';
+    const after = written();
+    vi.unstubAllEnvs();
+    expect(after).toEqual(before.map((text) => text.replace(AGENT_NOTIFICATION_MATCHER, `${AGENT_NOTIFICATION_MATCHER}${quota}`)));
+    expect(after).not.toEqual(before);
   });
 });
 

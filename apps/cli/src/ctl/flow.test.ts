@@ -93,6 +93,15 @@ describe('세션 하나를 처음부터 끝까지', () => {
     expect((await run(['wait', id, '--for', 'any', '--timeout', '5'])).out.join('\n')).toContain('끊긴 듯함(추정)');
   });
 
+  it('status: 사용 한도를 기다리면 언제까지인지 보이고, wait는 끝난 것으로 보지 않는다(ADR-385)', async () => {
+    const limitWait = { since: '2027-01-02T00:00:00.000Z', until: '2027-01-02T06:00:00.000Z' };
+    const session = studio.addSession({ state: 'working', workingSince: new Date().toISOString(), terminal: { cli: 'up', limitWait } });
+    const id = session.item.id;
+    expect(JSON.parse((await run(['status', id, '--json'])).out[0]!)).toMatchObject({ phase: 'working', limitWait });
+    expect((await run(['status', id])).out.join('\n')).toContain('사용 한도에 걸려 CLI가 이어 가기를 기다립니다(늦어도 2027-01-02T06:00:00.000Z에 닫습니다)');
+    expect((await run(['wait', id, '--for', 'done', '--timeout', '1'])).code).toBe(EXIT.timeout);
+  });
+
   it('new: --backend·--account·--model은 직접 고름으로 보내고, 규칙일 때는 보내지 않는다', async () => {
     const direct = await run(['new', 'demo', '일', '--backend', 'codex', '--account', 'work', '--model', 'gpt-x']);
     expect(direct.code).toBe(EXIT.ok);

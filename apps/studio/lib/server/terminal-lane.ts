@@ -2,6 +2,7 @@ import type { AgentUsage, RunMetrics } from '@jangseung/agent';
 import type { StudioEvent } from '@/lib/studio-events';
 import { terminalPasteText } from '@/lib/terminal';
 import { openSessionTerminal, sessionTerminalAtStartScreen, sessionTerminalCliAlive, writeSessionTerminal } from './session-terminal';
+import { limitWaitView } from './session-limit-wait';
 import { cancelRun, getSnapshot, openTerminalRunId, sessionFolderTrustFailure, sessionHistory, sessionTerminalTarget, sessionUntrustedSource, setTerminalTaskContext, subscribe, type TerminalTaskContext } from './sessions';
 import type { PlanTaskChecks } from './plan-task-checks';
 import type { TaskCardDone } from './task-cards';
@@ -50,6 +51,8 @@ export interface TerminalTaskDeps {
    * 그 세션에 걸린 "사람을 기다림" 표시(없으면 undefined, B7). 실행을 기다리는 동안 카드 레인에 그대로 보여 준다
    */
   attention: (sessionId: string) => { kind: string; message: string } | undefined;
+  /** 사용 한도에 걸린 실행을 닫지 않고 기다리는 중인가(ADR-385). 사람을 부르지 않는다 */
+  limitWaiting: (sessionId: string) => boolean;
   /** 그 세션에 열려 있는 터미널 실행의 id(없으면 undefined). 비정상 종료 뒤 남은 실행을 찾는다 */
   openRunId: (sessionId: string) => string | undefined;
   /** 실행 하나를 취소한다(CLI에 Esc, 중단 신호를 받은 쪽이 되돌리고 닫는다) */
@@ -93,6 +96,11 @@ function trustFailureNote(reason: string): string {
   return `${WAIT_CLI_NOTE} 이 세션 폴더의 신뢰를 미리 적지 못했습니다(${reason}) — claude가 폴더 신뢰를 물으면 격자에서 그 칸을 열어 "Yes, I trust this folder"를 고르세요.`;
 }
 
+/** 기다리는 시간도 작업의 상한 안에서 센다: 기다림이 상한을 늘리지 않는다 */
+function limitWaitNote(deps: TerminalTaskDeps): string {
+  return `사용 한도에 걸려 CLI가 이어 가기를 기다립니다. 기다리는 시간도 이 작업의 상한(${Math.round(deps.runTimeoutMs / 60_000)}분)에 들어가고, 넘으면 실패로 닫고 되돌립니다.`;
+}
+
 /** CLI가 시작 창에서 멈췄다(보통은 폴더 신뢰). 대신 고르지 않는다(ADR-222). 답하는 명령은 보이는 쪽이 세션 id로 붙인다 */
 function startScreenNote(sessionId: string, deps: TerminalTaskDeps): string {
   const source = deps.untrustedSource(sessionId);
@@ -122,6 +130,7 @@ const defaultDeps: TerminalTaskDeps = {
   setTaskContext: setTerminalTaskContext,
   status: (sessionId) => getSnapshot(sessionId)?.status,
   attention: (sessionId) => getSnapshot(sessionId)?.terminalAttention,
+  limitWaiting: (sessionId) => limitWaitView(sessionId) !== undefined,
   openRunId: openTerminalRunId,
   cancelRun,
   trustFailure: sessionFolderTrustFailure,
@@ -213,7 +222,7 @@ export async function runTerminalTask(
 
     // 5. 그 실행의 끝을 기다린다. 기다리는 동안 CLI가 확인 창에서 멈추면 카드에 그 사실을 보여 준다(B7)
     const finished = await waitForRun(sessionId, deps, () => box.finished, options.onWaiting);
-    if (!finished) throw new Error(`터미널 실행이 ${Math.round(deps.runTimeoutMs / 60_000)}분 안에 끝나지 않았습니다`);
+    if (!finished) throw new Error(`터미널 실행이 ${Math.round(deps.runTimeoutMs / 60_000)}분 안에 끝나지 않았습니다${deps.limitWaiting(sessionId) ? '(사용 한도에 걸려 CLI가 이어 가기를 기다리던 중이었습니다)' : ''}`);
     await deps.sleep(deps.usageGraceMs);
     const ofRun = usages.filter((entry) => entry.runId === started!.runId);
     const usage = ofRun.length > 0 ? sumUsage(ofRun.map((entry) => entry.usage)) : finished.usage;
@@ -383,7 +392,7 @@ async function waitForRun(
     assertAlive(sessionId, deps);
     if (Date.now() - started > deps.runTimeoutMs) return undefined;
     const attention = deps.attention(sessionId);
-    const note = attention ? `칸에서 claude가 확인을 기다립니다: ${attention.message}` : undefined;
+    const note = attention ? `칸에서 claude가 확인을 기다립니다: ${attention.message}` : deps.limitWaiting(sessionId) ? limitWaitNote(deps) : undefined;
     if (note !== shown) {
       shown = note;
       // 입력 대기 알림(idle_prompt)은 CLI가 쉰다는 말이라 사람을 부르지 않는다

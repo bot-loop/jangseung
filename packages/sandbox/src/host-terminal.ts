@@ -12,7 +12,9 @@ import { OPENCODE_CONFIG_NAME, OPENCODE_GATEWAY_DIR_ENV, OPENCODE_PLUGIN, OPENCO
 import {
   AGENT_HOOK_EVENTS,
   AGENT_HOOK_SCRIPT,
+  AGENT_NOTIFICATION_MATCHER,
   agentManagedMcp,
+  agentNotificationMatcher,
   CODEX_GATEWAY_DIR_ENV,
   CODEX_HOOK_SCRIPT,
   CODEX_HOOK_SCRIPT_NAME,
@@ -208,7 +210,13 @@ export async function findHostCli(env: Record<string, string | undefined> = proc
 
 /** 이 컴퓨터용 CLI 설정: 훅 명령이 세션의 관문 폴더에 둔 스크립트를 부른다(텔레메트리도 같은 관문 주소로, 관측 토큰으로 보낸다. 훅 토큰은 싣지 않는다, #1887) */
 export function hostGatewaySettings(address: Pick<AgentGatewayAddress, 'hookUrl' | 'telemetryToken'>, dir: string, nodePath: string): Record<string, unknown> {
-  return JSON.parse(native.terminalHostGatewaySettingsJson(dir, nodePath, address.hookUrl, address.telemetryToken)) as Record<string, unknown>;
+  return JSON.parse(hostGatewaySettingsJson(address, dir, nodePath)) as Record<string, unknown>;
+}
+
+/** 설정의 글자는 코어가 만들고, 한도 알림을 더 받을 때만 matcher를 바꿔 끼운다(ADR-385). 시험용 Rust 엔진은 코어의 글을 그대로 쓴다 */
+function hostGatewaySettingsJson(address: Pick<AgentGatewayAddress, 'hookUrl' | 'telemetryToken'>, dir: string, nodePath: string): string {
+  const json = native.terminalHostGatewaySettingsJson(dir, nodePath, address.hookUrl, address.telemetryToken);
+  return json.replace(JSON.stringify(AGENT_NOTIFICATION_MATCHER), () => JSON.stringify(agentNotificationMatcher()));
 }
 
 /**
@@ -553,7 +561,7 @@ export function expectedHostGatewayFiles(address: AgentGatewayAddress, dir: stri
     };
   }
   return {
-    [SETTINGS_FILE]: file(`${native.terminalHostGatewaySettingsJson(dir, cli.nodePath, address.hookUrl, address.telemetryToken)}\n`),
+    [SETTINGS_FILE]: file(`${hostGatewaySettingsJson(address, dir, cli.nodePath)}\n`),
     [MCP_FILE]: file(`${JSON.stringify(agentManagedMcp(address), null, 2)}\n`),
     [HOOK_SCRIPT_NAME]: file(AGENT_HOOK_SCRIPT),
     [GATEWAY_FILE_NAME]: addressFile,

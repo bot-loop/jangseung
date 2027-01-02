@@ -138,6 +138,13 @@ export type AgentHookEvent = keyof typeof AGENT_HOOK_EVENTS;
  * input 대기는 실행이 열려 있을 때만 사람이 볼 일이라, 거르는 규칙은 세션 쪽에서 한 번 더 본다
  */
 export const AGENT_NOTIFICATION_MATCHER = 'permission_prompt|elicitation_dialog|agent_needs_input|idle_prompt';
+/** 사용 한도 뒤 CLI가 스스로 이어 갔는지, 이어 가지 않는지 알리는 알림(Claude Code 2.1.234부터, ADR-385) */
+const QUOTA_NOTIFICATION_MATCHER = 'quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled';
+
+/** 설정에 적을 알림 matcher. 한도를 기다리기로 했을 때만 한도 알림을 더 받는다(끄면 설정 파일의 글자가 그대로다) */
+export function agentNotificationMatcher(env: Record<string, string | undefined> = process.env): string {
+  return readEnv(env, 'JANGSEUNG_TERMINAL_LIMIT_WAIT')?.trim() === '1' ? `${AGENT_NOTIFICATION_MATCHER}|${QUOTA_NOTIFICATION_MATCHER}` : AGENT_NOTIFICATION_MATCHER;
+}
 /** 터미널을 열기 전에 컨테이너에서 관문에 닿는지 묻는 일이 기다리는 시간(초) */
 const AGENT_PING_SECONDS = 5;
 /**
@@ -467,7 +474,7 @@ export function gatewaySettings(hookCommand: (event: AgentHookEvent) => string, 
       // API 오류로 턴이 끝나면 Stop 대신 온다(#1284). 없으면 실행이 열린 채 남아 다음 요청을 삼킨다
       StopFailure: [{ hooks: [hook('stop-failure')] }],
       // 사람을 기다리는 창이 뜨면 알린다(B7). matcher는 입력의 notification_type을 본다
-      Notification: [{ matcher: AGENT_NOTIFICATION_MATCHER, hooks: [hook('notification')] }],
+      Notification: [{ matcher: agentNotificationMatcher(), hooks: [hook('notification')] }],
       // 권한 확인 창이 뜨는 그 순간 알린다(#920). Notification의 permission_prompt는 몇 초 늦게 온다. 답은 주지 않는다
       PermissionRequest: [{ hooks: [observe('notification')] }],
       // 지켜보기만 하는 훅(#920): 도구의 끝, 서브에이전트, 할 일
