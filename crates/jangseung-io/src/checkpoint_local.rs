@@ -30,6 +30,7 @@ use jangseung_guard::workflow;
 use serde_json::{json, Map, Value};
 
 use crate::checkpoint_remote::{node_error_message, sort_utf16, trim, Fail, Hook, Remembered, Repo, Res};
+use crate::workspace_io::{append_project_file, Failure};
 
 const BACKUP_DIRNAME: &str = "b-studio/discarded";
 /// 백업은 이 개수를 넘으면 오래된 것부터 지운다. 방금 만든 백업은 이 한도를 넘어도 지우지 않는다
@@ -1082,10 +1083,6 @@ impl Repo {
 
     async fn exclude_generated(&self) -> Res<()> {
         let file = node_path::join(&[&self.git_dir_path(), "info", "exclude"]);
-        let parent = node_path::dirname(&file);
-        if let Err(error) = tokio::fs::create_dir_all(&parent).await {
-            return Err(io_fail(error, "mkdir", &parent));
-        }
         let current = read_text(&file).await.unwrap_or_default();
         let lines: HashSet<&str> = current.split('\n').collect();
         let missing: Vec<&str> = GENERATED.iter().copied().filter(|pattern| !lines.contains(pattern)).collect();
@@ -1094,10 +1091,37 @@ impl Repo {
         }
         let separator = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
         let text = format!("{separator}# jangseung 샌드박스 생성물\n{}\n", missing.join("\n"));
-        use tokio::io::AsyncWriteExt;
-        let mut handle = tokio::fs::OpenOptions::new().append(true).create(true).open(&file).await.map_err(|error| io_fail(error, "open", &file))?;
-        if let Err(error) = handle.write_all(text.as_bytes()).await {
-            return Err(io_fail(error, "write", &file));
+        match append_project_file(Path::new(&self.git_dir_path()), "info/exclude", text.as_bytes(), true) {
+            Ok(()) => Ok(()),
+            // 사용자의 git 템플릿에 링크가 있으면 새로 만든 저장소에도 링크가 생긴다. 링크 너머의 사용자 파일은 고치지 않고 세션은 이어 간다
+            Err(Failure::Link) => {
+                eprintln!("[b-studio] {file}이(가) 링크라 무시 목록을 더하지 못했습니다. 샌드박스 생성물이 체크포인트에 들어갈 수 있습니다");
+                Ok(())
+            }
+            Err(other) => Err(Fail::Io(format!("{file}을(를) 쓰지 못했습니다({})", other.code()))),
+        }
+    }
+
+    /// 커밋이 없는 저장소는 `.git`째 복사해 온다. 그 안의 링크는 작업 폴더 밖을 가리킬 수 있고 git은 링크를 따라 쓰므로,
+    /// 링크가 하나라도 있으면 git을 부르기 전에 거절한다. 끝까지 보지 못해도 거절한다
+    fn refuse_links_in_git_dir(&self) -> Res<()> {
+        let root = Path::new(&self.root);
+        let mut pending = vec![root.join(".git")];
+        while let Some(path) = pending.pop() {
+            let kind = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta.file_type(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(io_fail(error, "lstat", &path.to_string_lossy())),
+            };
+            if kind.is_symlink() {
+                let place = path.strip_prefix(root).unwrap_or(&path).display();
+                return Err(Fail::Checkpoint(format!("{place}이(가) 링크라 체크포인트를 만들지 않았습니다. 저장소 밖의 파일을 고치게 됩니다. 링크를 지운 뒤 다시 시작하세요")));
+            }
+            if kind.is_dir() {
+                for entry in std::fs::read_dir(&path).map_err(|error| io_fail(error, "scandir", &path.to_string_lossy()))? {
+                    pending.push(entry.map_err(|error| io_fail(error, "scandir", &path.to_string_lossy()))?.path());
+                }
+            }
         }
         Ok(())
     }
@@ -1115,6 +1139,7 @@ impl Repo {
                 self.git(g!["init", "-q", "-b", "main"]).await?;
             }
         } else {
+            self.refuse_links_in_git_dir()?;
             let toplevel = match self.git(g!["rev-parse", "--show-toplevel"]).await {
                 Ok(output) => Some(resolve_real(&js::trim(&output)).await),
                 Err(_) => None,
@@ -2127,6 +2152,121 @@ mod tests {
         assert_eq!(unb64(blob["content"].as_str().unwrap()).unwrap(), vec![0u8, 1, 255, 65]);
         assert_eq!(repo.file_at("a.txt", &head).await.unwrap(), json!("a\n"));
         assert_eq!(repo.file_at("nope", &head).await.unwrap(), Value::Null);
+    }
+
+    /// 커밋이 없는 저장소는 `.git`째 복사되므로 그 안의 링크가 밖을 가리킬 수 있다
+    #[tokio::test]
+    async fn 첫_설정이_쓸_자리가_링크면_아무것도_쓰지_않고_거절한다() {
+        for place in [".git", ".git/config", ".git/info", ".git/info/exclude"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (dir, outside) = (temp.path().join("work"), temp.path().join("outside"));
+            std::fs::create_dir(&dir).unwrap();
+            sh(&dir, &["init", "-q", "-b", "main"]);
+            std::fs::create_dir_all(dir.join(".git/info")).unwrap();
+            std::fs::write(dir.join(".git/info/exclude"), "# 사용자\n").unwrap();
+            std::fs::rename(dir.join(place), &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join(place)).unwrap();
+            let snapshot = |root: &std::path::Path| {
+                let mut all = Vec::new();
+                let mut dirs = vec![root.to_path_buf()];
+                while let Some(at) = dirs.pop() {
+                    if at.is_dir() {
+                        dirs.extend(std::fs::read_dir(&at).unwrap().map(|entry| entry.unwrap().path()));
+                    } else {
+                        all.push((at.clone(), std::fs::read(&at).unwrap()));
+                    }
+                }
+                all.sort();
+                all
+            };
+            let before = snapshot(&outside);
+            let failure = repo(&dir).init("세션 시작").await.unwrap_err();
+            let Fail::Checkpoint(message) = failure else { panic!("{place}: {failure:?}") };
+            assert_eq!(message, format!("{place}이(가) 링크라 체크포인트를 만들지 않았습니다. 저장소 밖의 파일을 고치게 됩니다. 링크를 지운 뒤 다시 시작하세요"));
+            assert_eq!(snapshot(&outside), before, "{place}: 링크 너머가 바뀌었다");
+            assert!(!dir.join(".git/b-studio-hooks").exists(), "{place}: 거절하기 전에 썼다");
+        }
+    }
+
+    #[tokio::test]
+    async fn 복사해_온_git_폴더_안에_링크가_하나라도_있으면_거절한다() {
+        for place in [".git/objects", ".git/b-studio", ".git/refs/heads/topic", ".git/hooks/pre-commit"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (dir, outside) = (temp.path().join("work"), temp.path().join("outside"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            sh(&dir, &["init", "-q", "-b", "main"]);
+            let link = dir.join(place);
+            let _ = std::fs::remove_dir_all(&link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let Err(Fail::Checkpoint(message)) = repo(&dir).init("세션 시작").await else { panic!("{place}: 거절해야 한다") };
+            assert!(message.starts_with(&format!("{place}이(가) 링크라")), "{message}");
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{place}: 링크 너머에 썼다");
+        }
+    }
+
+    /// 사용자의 git 템플릿에 링크가 있으면 우리가 부른 `git init`·`git clone`도 그 링크를 만든다
+    #[tokio::test]
+    async fn 무시_목록이_링크면_그_너머에_쓰지_않고_설정을_이어_간다() {
+        for place in [".git/info/exclude", ".git/info"] {
+            for dangling in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let (dir, outside) = (temp.path().join("work"), temp.path().join("outside"));
+                std::fs::create_dir(&dir).unwrap();
+                sh(&dir, &["init", "-q", "-b", "main"]);
+                std::fs::create_dir_all(dir.join(".git/info")).unwrap();
+                std::fs::write(dir.join(".git/info/exclude"), "# 사용자\n").unwrap();
+                std::fs::rename(dir.join(place), &outside).unwrap();
+                std::os::unix::fs::symlink(&outside, dir.join(place)).unwrap();
+                let list = if place.ends_with("exclude") { outside.clone() } else { outside.join("exclude") };
+                if dangling {
+                    let _ = std::fs::remove_dir_all(&outside);
+                    let _ = std::fs::remove_file(&outside);
+                }
+                repo(&dir).configure().await.unwrap();
+                assert_eq!(std::fs::read_to_string(&list).ok().as_deref(), (!dangling).then_some("# 사용자\n"), "{place} {dangling}");
+                assert_eq!(outside.exists(), !dangling, "{place}: 링크 너머에 만들었다");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn 무시_목록이_없으면_만들고_있으면_빠진_줄만_더한다() {
+        let temp = tempfile::tempdir().unwrap();
+        sh(temp.path(), &["init", "-q", "-b", "main"]);
+        let _ = std::fs::remove_dir_all(temp.path().join(".git/info"));
+        let list = temp.path().join(".git/info/exclude");
+        repo(temp.path()).configure().await.unwrap();
+        let made = std::fs::read_to_string(&list).unwrap();
+        assert_eq!(made, format!("# jangseung 샌드박스 생성물\n{}\n", GENERATED.join("\n")));
+        repo(temp.path()).configure().await.unwrap();
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), made);
+        std::fs::write(&list, "node_modules/\nmine").unwrap();
+        repo(temp.path()).configure().await.unwrap();
+        let text = std::fs::read_to_string(&list).unwrap();
+        assert!(text.starts_with("node_modules/\nmine\n# jangseung 샌드박스 생성물\n") && text.matches("node_modules/").count() == 1, "{text}");
+    }
+
+    #[tokio::test]
+    async fn 저장소가_없거나_git이_파일이면_링크로_보지_않는다() {
+        for separate in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path().join("work");
+            std::fs::create_dir(&dir).unwrap();
+            if separate {
+                sh(&dir, &["init", "-q", "-b", "main", "--separate-git-dir", temp.path().join("real").to_str().unwrap()]);
+                assert!(dir.join(".git").is_file());
+            }
+            std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+            let mut repo = Repo { author_name: Some("t".into()), author_email: Some("t@e".into()), ..repo(&dir) };
+            match repo.init("세션 시작").await {
+                Ok(_) => assert!(!separate),
+                // 커밋이 없는 worktree를 복사한 경우다. 훅 폴더를 만들다 멈추는 것은 이 검사와 관계없는 지금의 동작이다
+                Err(Fail::Io(message)) => assert!(separate && message.starts_with("ENOTDIR"), "{message}"),
+                Err(other) => panic!("{separate}: {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

@@ -3,16 +3,18 @@
 //! 디스크를 바꾸는 자리는 넷이다: 프로젝트 폴더의 제안 파일, 그 폴더의 `.git/info/exclude`, 등록 파일, 서비스 선택 파일. 이 모듈의 검사는 모두 **막는 쪽**이다.
 //! - 등록 파일을 읽지 못하면 아무것도 쓰지 않는다. 빈 목록으로 보고 덮어쓰면 등록이 모두 사라진다. 모르는 항목과 필드는 그대로 남긴다.
 //! - 사용자가 만든 studio.yaml은 덮어쓰지 않는다.
-//! - 쓸 자리가 일반 파일이 아니면 하나도 쓰지 않고 400으로 답한다. 자리를 본 뒤에 바뀌어도 링크를 따라가지 않는다(`O_NOFOLLOW`). Node와 같은 규칙이다.
+//! - 쓸 자리가 일반 파일이 아니면 하나도 쓰지 않고 400으로 답한다. 자리를 본 뒤에 그 자리나 상위 폴더가 바뀌어도 링크를 따라가지 않는다. Node와 같은 규칙이다.
 //! - 등록 파일의 읽기-고치기-쓰기는 이 프로세스 안에서 한 줄로 선다(`EngineApp::registry_queue`).
 use std::collections::HashSet;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 use jangseung_guard::js;
 use jangseung_guard::js_json::{object, stringify_indent, JsObject, JsValue};
 use jangseung_guard::node_path;
 use jangseung_io::spec_load::load_project;
+use jangseung_io::workspace_io;
 use jangseung_session::json_text::{parse_encoded, ReadFail};
 use sha2::{Digest, Sha256};
 
@@ -22,7 +24,7 @@ use super::create_reads::projects_state_dir;
 use super::json_out::write_str;
 use super::project_detect::{detect, text_of, with_workspace, Detection, GENERATED_DOCKERFILE, SPEC_FILE};
 use super::project_files::{generate, GeneratedFile};
-use super::project_fs::{ensure_plain, node_error, uv_error, Halt, Look};
+use super::project_fs::{ensure_plain, node_error, node_error_named, uv_error, Halt, Look};
 use super::projects::{self, project_id, read_registry, registry_path, spec_error_text};
 use super::serve::{locked, EngineApp, Shared, State};
 
@@ -175,30 +177,33 @@ fn write_generated(root: &str, files: &[GeneratedFile]) -> Result<(), Halt> {
     files.iter().try_for_each(|file| write_file(root, file))
 }
 
-/// 파일 하나를 쓴다. 자리를 본 뒤에 바뀌었을 수 있으므로 여는 순간에도 링크를 따라가지 않는다
+/// 파일 하나를 쓴다. 자리를 본 뒤에 바뀌었을 수 있으므로 studio.yaml은 없을 때만 만들고(늘 폴더 맨 위다), 나머지는 상위 폴더부터 링크 없이 내려가 쓴다
 fn write_file(root: &str, file: &GeneratedFile) -> Result<(), Halt> {
     let target = node_path::join(&[root, &file.path]);
-    let mut options = std::fs::OpenOptions::new();
-    // studio.yaml은 없을 때만 만든다: 본 뒤에 생긴 사용자 파일을 덮어쓰지 않는다
-    let spec = file.path == SPEC_FILE;
-    options.write(true).create(!spec).create_new(spec).truncate(!spec).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut handle = options.open(&target).map_err(|error| match error.raw_os_error() {
-        Some(libc::ELOOP | libc::ENXIO) => place_refusal(&file.path),
-        Some(libc::EEXIST) => Halt::Thrown(format!("{SPEC_FILE}이 이미 있습니다. 새로 고침한 뒤 다시 여세요")),
-        _ => node_error(&error, "open", &target),
-    })?;
-    handle.write_all(file.content.as_bytes()).map_err(|error| Halt::Unknown(format!("{}을(를) 쓰다 멈췄습니다: {error}", file.path)))
+    if file.path == SPEC_FILE {
+        let mut handle = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => Halt::Thrown(format!("{SPEC_FILE}이 이미 있습니다. 새로 고침한 뒤 다시 여세요")),
+            _ => node_error(&error, "open", &target),
+        })?;
+        return handle.write_all(file.content.as_bytes()).map_err(|error| Halt::Unknown(format!("{}을(를) 쓰다 멈췄습니다: {error}", file.path)));
+    }
+    workspace_io::write_project_file(Path::new(root), &file.path, file.content.as_bytes(), false).map_err(|failure| match failure {
+        workspace_io::Failure::Link | workspace_io::Failure::NotRegular | workspace_io::Failure::Os("ENXIO") => place_refusal(&file.path),
+        workspace_io::Failure::Os(name) => node_error_named(name, "open", &target),
+        other => Halt::Unknown(format!("{}을(를) 쓰지 못했습니다({})", file.path, other.code())),
+    })
 }
 
-/// `excludeFromGit(root, files)`: 만든 파일을 `.git/info/exclude`에 넣는다. git 저장소가 아니거나 워크트리(.git이 파일)면 거짓
-fn exclude_from_git(root: &str, files: &[String]) -> Result<bool, Halt> {
+/// `excludeFromGit(root, files)`: 만든 파일을 `.git/info/exclude`에 넣는다. git 저장소가 아니거나 워크트리(.git이 파일)면 거짓.
+/// 압축 파일로 받은 폴더에는 `.git`도 들어올 수 있으므로 쓸 때는 링크를 따라가지 않는다. 링크면 그 너머를 고치지 않고 거짓이다(등록은 막지 않는다).
+/// 줄이 이미 있는지는 git이 읽는 내용으로 보므로 링크를 따라가 읽는다
+pub(super) fn exclude_from_git(root: &str, files: &[String]) -> Result<bool, Halt> {
     let look = Look::default();
     let git_dir = node_path::join(&[root, ".git"]);
     if !look.is_dir(&git_dir) {
         return Ok(false);
     }
-    let info_dir = node_path::join(&[&git_dir, "info"]);
-    let exclude = node_path::join(&[&info_dir, "exclude"]);
+    let exclude = node_path::join(&[&git_dir, "info", "exclude"]);
     let current = look.read_text(&exclude).unwrap_or_default();
     if let Some(reason) = look.unknown() {
         return Err(Halt::Unknown(reason));
@@ -214,12 +219,13 @@ fn exclude_from_git(root: &str, files: &[String]) -> Result<bool, Halt> {
     if missing.is_empty() {
         return Ok(true);
     }
-    std::fs::create_dir_all(&info_dir).map_err(|error| node_error(&error, "mkdir", &info_dir))?;
     let prefix = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
     let text = format!("{prefix}# jangseung이 만든 파일\n{}\n", missing.join("\n"));
-    let mut handle = std::fs::OpenOptions::new().append(true).create(true).open(&exclude).map_err(|error| node_error(&error, "open", &exclude))?;
-    handle.write_all(text.as_bytes()).map_err(|error| Halt::Unknown(format!(".git/info/exclude를 쓰다 멈췄습니다: {error}")))?;
-    Ok(true)
+    match workspace_io::append_project_file(Path::new(root), ".git/info/exclude", text.as_bytes(), true) {
+        Ok(()) => Ok(true),
+        Err(workspace_io::Failure::Link) => Ok(false),
+        Err(other) => Err(Halt::Thrown(format!(".git/info/exclude를 쓰지 못했습니다({})", other.code()))),
+    }
 }
 
 /// `projectIdFor(folder, taken)`: 폴더 이름으로 id를 만든다. 겹치면 뒤에 번호를 붙인다
@@ -523,6 +529,39 @@ fn moved(entry: &JsValue, root: &str, files: &[GeneratedFile]) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 본_뒤에_상위_폴더가_링크로_바뀌어도_그_너머에_쓰지_않는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, outside) = (dir.path().join("shop"), dir.path().join("outside"));
+        for made in [root.join("apps"), outside.join("web")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, root.join("web")).unwrap();
+        std::os::unix::fs::symlink(outside.join("web"), root.join("apps/web")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        for path in ["web/Dockerfile.b-studio", "apps/web/Dockerfile.b-studio", "linked/web/Dockerfile.b-studio"] {
+            let file = GeneratedFile { path: path.to_owned(), content: "만든 글".to_owned() };
+            let Err(Halt::Studio(400, message)) = write_file(root.to_str().unwrap(), &file) else { panic!("{path}: 거절해야 한다") };
+            assert!(message.starts_with(&format!("{path}이(가) 링크이거나")), "{message}");
+        }
+        assert!(!outside.join("Dockerfile.b-studio").exists() && !outside.join("web/Dockerfile.b-studio").exists());
+    }
+
+    #[test]
+    fn 쓸_수_없는_폴더의_오류_글은_node의_fs와_같다() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (root, api) = (dir.path().to_str().unwrap(), dir.path().join("api"));
+        std::fs::create_dir(&api).unwrap();
+        std::fs::set_permissions(&api, std::fs::Permissions::from_mode(0o555)).unwrap();
+        for (path, want) in [("api/Dockerfile.b-studio", "EACCES: permission denied"), ("gone/Dockerfile.b-studio", "ENOENT: no such file or directory")] {
+            let file = GeneratedFile { path: path.to_owned(), content: "만든 글".to_owned() };
+            let Err(Halt::Thrown(message)) = write_file(root, &file) else { panic!("{path}: 실패해야 한다") };
+            assert_eq!(message, format!("{want}, open '{root}/{path}'"));
+        }
+        std::fs::set_permissions(&api, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     #[test]
     fn 본_뒤에_바뀐_자리에도_링크를_따라_쓰거나_사용자_파일을_덮어쓰지_않는다() {

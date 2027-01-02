@@ -75,7 +75,7 @@ describe('스튜디오가 꺼져 있고 그 포트를 다른 프로그램이 쓸
     await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
     expect(await ls(port)).toEqual({ code: EXIT.unreachable, text: '스튜디오가 꺼져 있습니다. 켭니다: jangseung' });
     const chosen = (await ls(port, '--port', String(port))).text;
-    expect(chosen).toContain('스튜디오에 붙지 못했습니다');
+    expect(chosen).toContain('닿지 못했습니다');
     expect(chosen).toContain(String(port));
 
     const studio = await http((request, response) => {

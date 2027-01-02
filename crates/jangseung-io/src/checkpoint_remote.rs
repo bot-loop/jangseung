@@ -124,7 +124,7 @@ pub struct Repo {
 }
 
 /// git이 낸 글자를 TS가 보낸 글자와 견줄 수 있게 인코딩한다
-fn enc(text: &str) -> String {
+pub(crate) fn enc(text: &str) -> String {
     cg::encode_reserved(text)
 }
 
@@ -286,8 +286,15 @@ fn number(n: f64) -> Value {
 
 /// git 하나를 인자 배열로 실행한다(옛 `runGit`·`runGitWithRetry`). 앞에 하드닝(`GIT_HARDENING`)을 붙이고 환경은 `process_env`의 git 환경에 `extra_env`를 더한 것이다.
 /// `full`은 하드닝 뒤의 인자 전부다(위치 `-C`가 필요하면 부르는 쪽이 넣는다). 셸을 거치지 않고, 인덱스 잠금 충돌이면 다시 한다.
-/// `Repo`의 모든 git 실행과 `checkpoint_clone`의 복제(`-C` 없이 부르는 `clone`·`check-ref-format`)가 이 함수 하나를 쓴다
+/// `Repo`의 모든 git 실행과 `checkpoint_clone`의 복제(`-C` 없이 부르는 `clone`·`check-ref-format`)가 이 함수 하나를 쓴다.
+/// 훅을 돌릴 수 있는 명령이면 작업 복사본의 설정에 훅이 없는지 먼저 본다(`checkpoint_hook_gate`)
 pub(crate) async fn exec_git(process_env: &ProcessEnv, git_bin: &str, full: Vec<String>, timeout_ms: Option<u64>, extra_env: &[(&str, &str)]) -> Res<Vec<u8>> {
+    crate::checkpoint_hook_gate::assert_no_config_hooks(process_env, git_bin, &full, extra_env).await?;
+    spawn_git(process_env, git_bin, full, timeout_ms, extra_env).await
+}
+
+/// `exec_git`의 본체. 훅 관문을 지나지 않으므로 관문이 설정을 읽을 때만 직접 부른다
+pub(crate) async fn spawn_git(process_env: &ProcessEnv, git_bin: &str, full: Vec<String>, timeout_ms: Option<u64>, extra_env: &[(&str, &str)]) -> Res<Vec<u8>> {
     let spawned: Vec<String> = cat(vec![GIT_HARDENING.iter().map(|a| (*a).to_owned()).collect(), full.clone()]);
     let mut env = process_env.git();
     for (name, value) in extra_env {
@@ -961,6 +968,12 @@ async fn dispatch(repo: &mut Repo, op: &str, input: &Value, remembered: Option<&
         "recordPullRequest" => repo.record_pull_request(&str_field(input, "url").unwrap_or_default()).await,
         "assertTrustedGit" => repo.assert_trusted_git(need()?).await.map(|()| Value::Null),
         "assertSafeLocalGit" => repo.assert_safe_local_git().await.map(|()| Value::Null),
+        // Node의 `runGit`이 git마다 앞에서 부른다. `args`는 하드닝 뒤의 인자 전부다. 읽지 못하면 거부한다
+        "assertNoConfigHooks" => {
+            let args: Option<Vec<String>> = input.get("args").and_then(Value::as_array).and_then(|items| items.iter().map(|item| item.as_str().map(arg)).collect());
+            let Some(args) = args else { return fail("git 인자를 읽지 못해 훅 설정을 확인하지 못했습니다") };
+            crate::checkpoint_hook_gate::assert_no_config_hooks(&repo.env, &repo.git_bin, &args, &[]).await.map(|()| Value::Null)
+        }
         "pullRequestTarget" => repo.pull_request_target(need()?).await,
         "push" => repo.push(need()?).await,
         "integrateRemote" => repo.integrate_remote(need()?).await,

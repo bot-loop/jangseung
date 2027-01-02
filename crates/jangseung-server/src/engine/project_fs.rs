@@ -132,6 +132,12 @@ pub(super) fn uv_error(error: &std::io::Error) -> Option<(&'static str, &'static
     })
 }
 
+/// `node_error`와 같되 오류를 이름(`EACCES`)으로 받는다(`workspace_io`의 실패)
+pub(super) fn node_error_named(name: &str, call: &str, path: &str) -> Halt {
+    let known = (1..=133 /* 리눅스와 macOS의 오류 번호가 모두 이 안이다 */).map(std::io::Error::from_raw_os_error).find(|error| uv_error(error).is_some_and(|(code, _)| code == name));
+    known.map_or_else(|| Halt::Unknown(format!("파일 시스템 오류의 글을 Node와 같게 쓸 수 없습니다({call}): {name}")), |error| node_error(&error, call, path))
+}
+
 /// Node `fs`가 던지는 오류: `<코드>: <설명>, <호출> '<경로>'`
 pub(super) fn node_error(error: &std::io::Error, call: &str, path: &str) -> Halt {
     match uv_error(error) {

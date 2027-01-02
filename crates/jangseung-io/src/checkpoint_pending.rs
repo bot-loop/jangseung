@@ -7,7 +7,7 @@
 //!
 //! **막는 검사의 입력이다**(읽기만 실행이 작업 복사본을 바꿨는지, 변경 추적기가 무엇을 바꿨는지는 이 값으로 정해진다). 호출부별 막는 쪽/여는 쪽:
 //! - `pending_files`·`pending_fingerprint`·`staged_fingerprints`의 **읽기 실패는 오류**다. 끝까지 읽지 못한 것을 "변경 없음"으로 접지 않는다(부르는 쪽이 "확인하지 못함"으로 닫는다).
-//! - 네 함수 모두 **git을 부르기 전에** 저장소 설정(`assert_safe_local_git`)을 본다. Node의 `pendingFiles`·`pendingFingerprint`는 이 검사 없이 `status`를 부른다(트러블슈팅 474). 하드닝 인자(`core.hooksPath`·`core.fsmonitor=false`·`core.attributesFile`·`--no-replace-objects`·`core.commitGraph=false`)는 `Repo`의 모든 호출에 들어 있다.
+//! - 네 함수 모두 **git을 부르기 전에** 저장소 설정(`assert_safe_local_git`)을 본다. Node의 `pendingFiles`·`pendingChanges`·`pendingPatch`도 같은 확인을 먼저 한다. 하드닝 인자(`core.hooksPath`·`core.fsmonitor=false`·`core.attributesFile`·`--no-replace-objects`·`core.commitGraph=false`)는 `Repo`의 모든 호출에 들어 있다.
 //! - `assert_no_hidden_index_changes`·`assert_no_nested_repos`: 막는 쪽(거부 목록). 모르는 입력(읽지 못한 이름, 못 읽은 `lstat`)은 걸린 것으로 처리한다.
 //! - 지문의 `deleted`: Node와 같다(E4). 파일을 열지 못하거나 읽다 실패하면 내용 대신 `deleted`를 적는다. 읽을 수 있던 파일이 읽을 수 없게 되면 지문이 달라지므로 변경으로 잡힌다.
 //!

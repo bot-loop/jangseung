@@ -1,13 +1,10 @@
-import { execFile } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify, styleText } from 'node:util';
-import { fetchContract, VerificationGate, Workspace, type AgentEvent } from '@jangseung/agent';
+import { styleText } from 'node:util';
+import { CheckpointStore, fetchContract, VerificationGate, Workspace, type AgentEvent } from '@jangseung/agent';
 import type { LoadedProject } from '@jangseung/spec';
 import { runSandboxSession } from '../session';
 import { createLabeler, describe, print, type Label } from '../ui';
-
-const execFileAsync = promisify(execFile);
 
 export interface VerifyCommandOptions {
   keep: boolean;
@@ -84,9 +81,10 @@ function trackFiles(workspace: Workspace, files: readonly string[], label: Label
 
 /** Git이 보는 현재 작업 트리 변경을 프로젝트 루트 기준 상대 경로로 모은다 */
 export async function changedFiles(root: string): Promise<string[]> {
-  const git = (...args: string[]) => execFileAsync('git', ['-C', root, ...args]).then(({ stdout }) => stdout);
+  // 저장소 설정의 필터·훅·fsmonitor가 프로그램을 돌리지 못하게 체크포인트와 같은 확인과 하드닝을 지난다
+  const git = await CheckpointStore.openProjectGit(root);
   // -uall: 추적하지 않는 폴더를 한 항목으로 접지 않고 안의 파일을 하나씩 준다. 폴더 경로를 파일로 넘기면 게이트가 EISDIR로 죽는다
-  const [status, toplevel] = await Promise.all([git('status', '--porcelain=v1', '-uall', '-z'), git('rev-parse', '--show-toplevel')]);
+  const [status, toplevel] = await Promise.all([git(['status', '--porcelain=v1', '-uall', '-z']), git(['rev-parse', '--show-toplevel'])]);
 
   // git rev-parse는 물리 경로를 주므로, 링크를 풀지 않는 resolve와 비교하면 macOS /tmp → /private/tmp 같은 경우 전부 걸러진다
   const [projectRoot, repoRoot] = await Promise.all([realpath(root), realpath(toplevel.trim())]);

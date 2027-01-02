@@ -84,7 +84,7 @@ fn starts_ci(key: &str, prefix: &str) -> bool {
     key.len() >= prefix.len() && key.is_char_boundary(prefix.len()) && eq_ci(&key[..prefix.len()], prefix)
 }
 
-/// 저장소 설정(로컬·worktree 범위, include로 끌어온 것 포함)에 없어야 하는 키(이슈 #699·#706, 대소문자 무시): 원격 주소를 바꾸거나 자격 증명을 가로채는 값, b-studio의 git이 프로그램을 부르게 하는 값(필터, diff·병합 드라이버, 서명 프로그램, 프록시), 작업 폴더를 옮기는 값. include는 펼쳐 읽지만 키 자체도 막는다. 옛 `DANGEROUS_LOCAL_CONFIG`. 정규식의 `.*`는 모든 글자(줄 끝 글자 포함)를 맞춘다
+/// 저장소 설정(로컬·worktree 범위, include로 끌어온 것 포함)에 없어야 하는 키(이슈 #699·#706, 대소문자 무시): 원격 주소를 바꾸거나 자격 증명을 가로채는 값, b-studio의 git이 프로그램을 부르게 하는 값(필터, diff·병합 드라이버, 서명 프로그램, 프록시, 가져올 때 빌려 쓰는 저장소의 ref를 묻는 명령), 작업 폴더를 옮기는 값. include는 펼쳐 읽지만 키 자체도 막는다. 옛 `DANGEROUS_LOCAL_CONFIG`. 정규식의 `.*`는 모든 글자(줄 끝 글자 포함)를 맞춘다
 fn is_dangerous_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     let k = lower.as_str();
@@ -94,7 +94,7 @@ fn is_dangerous_key(key: &str) -> bool {
         // `^url\..*\.insteadof$`: "url." 뒤에 `.insteadof`로 끝나는 나머지가 있어야 한다
         || after("url.").is_some_and(|rest| rest.ends_with(".insteadof") || rest.ends_with(".pushinsteadof"))
         || k.starts_with("credential.")
-        || matches!(k, "core.sshcommand" | "core.gitproxy" | "core.askpass" | "core.worktree")
+        || matches!(k, "core.sshcommand" | "core.gitproxy" | "core.askpass" | "core.worktree" | "core.alternaterefscommand")
         // `^http\.(.*\.)?(extraheader|proxy|ssl|cookiefile)`(끝 앵커 없음): 바로 뒤, 또는 어느 `.` 바로 뒤
         || after("http.").is_some_and(|rest| {
             ["extraheader", "proxy", "ssl", "cookiefile"]
@@ -145,6 +145,51 @@ pub fn dangerous_local_config(output: &str, separate_git_dir: bool) -> Option<Ve
         }
         if is_dangerous_key(key) || (enabled && is_dangerous_when_enabled(key)) {
             let note = if scope == "worktree" { "(config.worktree)" } else { "" };
+            found.push(format!("저장소 설정에 {key}이(가) 있습니다{note}"));
+        }
+    }
+    Some(found)
+}
+
+/// 설정 훅을 돌리지 않는 것을 실제 git으로 확인한 하위 명령(git 2.54, `GIT_OPTIONAL_LOCKS=0`). `checkpoint_hook_gate`의 테스트가 하나씩 돌려 본다.
+/// 허용 목록이다: 여기 없는 명령은 훅을 돌릴 수 있는 것으로 본다(막는 쪽)
+pub const HOOKLESS_COMMANDS: [&str; 23] = [
+    "archive", "cat-file", "check-ignore", "check-ref-format", "clean", "clone", "commit-tree", "config", "diff", "diff-index", "diff-tree", "for-each-ref", "hash-object", "init", "log", "ls-files", "ls-remote", "ls-tree", "merge-base",
+    "rev-list", "rev-parse", "show", "status",
+];
+
+/// 이 git 호출이 설정에 적힌 훅(`hook.<이름>.command`)을 돌릴 수 있는가. `core.hooksPath=/dev/null`은 훅 폴더만 끄고 설정 훅은 끄지 못한다(git 2.54)
+pub fn may_run_config_hooks(args: &[String]) -> bool {
+    let Some(sub) = args.get(subcommand_index(args)) else { return true };
+    let rest = &args[subcommand_index(args) + 1..];
+    match sub.as_str() {
+        // 주소를 읽고 적는 것만 ref를 건드리지 않는다(`rename`·`remove`·`update`는 ref를 쓴다)
+        "remote" => !matches!(rest.first().map(String::as_str), Some("get-url" | "set-url")),
+        // 이름 하나만 주면 읽기다. 값을 함께 주거나 지우면 ref를 쓴다
+        "symbolic-ref" => rest.iter().filter(|arg| !arg.starts_with('-')).count() != 1 || rest.iter().any(|arg| arg.starts_with('-') && !matches!(arg.as_str(), "--quiet" | "--short")),
+        name => !HOOKLESS_COMMANDS.contains(&name),
+    }
+}
+
+/// `git config --list --includes --show-scope --show-origin -z` 출력에서 사용자의 것이 아닌 `hook.*` 설정의 설명. 끄는 값(`enabled=false`)도 막는다:
+/// 이름이 같으면 사용자의 전역 훅을 끈다. 전역·시스템 설정의 훅은 사용자의 것이라 세지 않는다. 범위를 가릴 수 없는 훅은 센다.
+/// 비었거나 형식·범위를 알아보지 못하면 `None`(부르는 쪽이 거부한다). 하드닝의 `-c` 값이 늘 있으므로 빈 출력은 읽지 못한 것이다
+pub fn foreign_config_hooks(output: &str) -> Option<Vec<String>> {
+    let fields: Vec<&str> = output.strip_suffix('\0')?.split('\0').collect();
+    if fields.len() % 3 != 0 {
+        return None;
+    }
+    let mut found = Vec::new();
+    for chunk in fields.chunks(3) {
+        let trusted = match chunk[0] {
+            "system" | "global" | "command" => true,
+            // `unknown`은 Apple git에 딸린 설정 파일의 범위다. 다른 값은 지나가되, 훅이 있으면 누구의 것인지 가릴 수 없으므로 막는다
+            "local" | "worktree" | "submodule" | "unknown" => false,
+            _ => return None,
+        };
+        let key = chunk[2].split('\n').next().unwrap_or_default();
+        if !trusted && starts_ci(key, "hook.") {
+            let note = if chunk[0] == "worktree" { "(config.worktree)" } else { "" };
             found.push(format!("저장소 설정에 {key}이(가) 있습니다{note}"));
         }
     }
@@ -475,15 +520,16 @@ pub fn commit_message(subject: &str, body: Option<&str>, trailers: &[String]) ->
 
 /// 오류 메시지에 넣을 git 하위 명령. 앞에 붙인 위치·설정 옵션(-C, --git-dir, --work-tree, -c)과 그 값은 건너뛴다
 pub fn subcommand(args: &[String]) -> Option<String> {
+    args.get(subcommand_index(args)).cloned()
+}
+
+/// 하위 명령의 자리. 앞은 위치·설정 인자(`-C`·`--git-dir`·`--work-tree`·`-c`)다. 하위 명령이 없으면 끝(또는 그 뒤)이다
+pub fn subcommand_index(args: &[String]) -> usize {
     let mut i = 0;
-    while i < args.len() {
-        if matches!(args[i].as_str(), "-C" | "--git-dir" | "--work-tree" | "-c") {
-            i += 2;
-        } else {
-            return Some(args[i].clone());
-        }
+    while args.get(i).is_some_and(|arg| matches!(arg.as_str(), "-C" | "--git-dir" | "--work-tree" | "-c")) {
+        i += 2;
     }
-    None
+    i
 }
 
 fn is_word(c: char) -> bool {
@@ -612,6 +658,66 @@ mod tests {
     }
 
     #[test]
+    fn 작업_복사본의_훅_설정만_센다() {
+        let foreign = |entries: &[(&str, &str)]| foreign_config_hooks(&config(entries));
+        assert_eq!(foreign(&[("system", "hook.a.command\nx"), ("global", "hook.b.command\nx"), ("command", "hook.c.command\nx"), ("local", "user.name\nx")]), Some(vec![]));
+        assert_eq!(foreign(&[("local", "hook.a.command\nx")]), Some(vec!["저장소 설정에 hook.a.command이(가) 있습니다".into()]));
+        assert_eq!(foreign(&[("worktree", "hook.a.event\npre-commit")]), Some(vec!["저장소 설정에 hook.a.event이(가) 있습니다(config.worktree)".into()]));
+        // 끄는 값, 값 없는 키, 대소문자, 점이 든 이름, 이름 없는 키
+        for entry in ["hook.a.enabled\nfalse", "hook.a.command", "HOOK.a.Command\nx", "hook.a.b.command\nx", "hook.jobs\n1"] {
+            assert_eq!(foreign(&[("local", entry)]).map(|found| found.len()), Some(1), "{entry}");
+        }
+        // 누구의 설정인지 알 수 없는 범위(Apple git에 딸린 파일)는 훅일 때만 막는다
+        assert_eq!(foreign(&[("unknown", "credential.helper\nosxkeychain"), ("submodule", "a.b\nc")]), Some(vec![]));
+        assert_eq!(foreign(&[("unknown", "hook.a.command\nx")]).map(|found| found.len()), Some(1));
+        // 이름이 비슷할 뿐인 키와, 값에 든 글자는 훅이 아니다
+        for entry in ["core.hookspath\n/x", "hooks.a\nx", "user.name\nhook.a.command"] {
+            assert_eq!(foreign(&[("local", entry)]), Some(vec![]), "{entry}");
+        }
+    }
+
+    #[test]
+    fn 훅_설정을_알아보지_못하면_none이다() {
+        assert_eq!(foreign_config_hooks(""), None);
+        assert_eq!(foreign_config_hooks("a\0b\0"), None);
+        // 끝이 잘린 출력, 모르는 범위
+        assert_eq!(foreign_config_hooks("local\0file:.git/config\0user.name\nx"), None);
+        assert_eq!(foreign_config_hooks(&config(&[("somewhere", "user.name\nx")])), None);
+    }
+
+    #[test]
+    fn 훅을_돌릴_수_있는_명령을_가린다() {
+        let runs = |args: &[&str]| may_run_config_hooks(&s(args));
+        for args in [
+            &["-C", "x", "status"][..],
+            &["-C", "x", "--git-dir", "g", "--work-tree", "x", "diff", "HEAD"],
+            &["remote", "get-url", "origin"],
+            &["remote", "set-url", "origin", "u"],
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        ] {
+            assert!(!runs(args), "{args:?}");
+        }
+        for args in [
+            &["-C", "x", "commit"][..],
+            &["-C", "status", "add", "-A"],
+            &["read-tree", "HEAD"],
+            &["remote", "rename", "a", "b"],
+            &["remote"],
+            &["symbolic-ref", "HEAD", "refs/heads/x"],
+            &["symbolic-ref", "--delete", "X"],
+            &["symbolic-ref"],
+            // 모르는 명령, 하위 명령이 없는 것, 하위 명령 앞의 모르는 인자
+            &["frobnicate"],
+            &["-C", "x"],
+            &["-C"],
+            &[],
+            &["--no-pager", "status"],
+        ] {
+            assert!(runs(args), "{args:?}");
+        }
+    }
+
+    #[test]
     fn 위험한_키를_잡는다() {
         for key in [
             "include.path",
@@ -621,6 +727,7 @@ mod tests {
             "credential.helper",
             "core.sshCommand",
             "core.worktree",
+            "core.alternateRefsCommand",
             "http.extraHeader",
             "http.https://x/.proxy",
             "http.sslVerify",

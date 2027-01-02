@@ -765,15 +765,13 @@ mod imp {
         }
     }
 
-    /// 파일을 쓴다. 부모 폴더는 링크 없이 내려가며(`make_dirs`면 없는 것을 만들며) 열고, 파일은 부모 서술자 아래에서 `O_NOFOLLOW`로 연다.
-    /// 일반 파일이 아니면 비우기 전에 거절한다(`NotRegular`). 비우기는 연 파일에 한다(`O_TRUNC`는 일반 파일임을 보기 전이라 쓰지 않는다). FIFO는 `O_NONBLOCK`이라 여는 데서 멈추지 않는다
-    pub fn write_file(root: &Path, relative: &str, data: &[u8], make_dirs: bool) -> Result<(), Failure> {
-        let opened = open_parent(root, relative, true, make_dirs)?;
+    /// 연 부모 아래의 파일을 쓰려고 연다(없으면 만든다). 링크를 따라가지 않고, 일반 파일이 아니면 거절한다
+    fn open_leaf_write(opened: &Opened, extra: libc::c_int) -> Result<File, Failure> {
         let Some(leaf) = &opened.leaf else {
             return Err(Failure::Os("EISDIR"));
         };
         let c = cstring(leaf)?;
-        let fd = match openat(opened.parent.as_raw_fd(), &c, libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0o666) {
+        let fd = match openat(opened.parent.as_raw_fd(), &c, libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | extra, 0o666) {
             Ok(fd) => fd,
             Err(libc::ELOOP | libc::EMLINK) => return Err(Failure::Link),
             Err(code) => return Err(Failure::Os(errno_name(code))),
@@ -783,6 +781,11 @@ mod imp {
         if !meta.is_file() {
             return Err(Failure::NotRegular);
         }
+        Ok(file)
+    }
+
+    fn overwrite(opened: &Opened, data: &[u8]) -> Result<(), Failure> {
+        let file = open_leaf_write(opened, 0)?;
         file.set_len(0).map_err(|error| Failure::Os(errno_name(error.raw_os_error().unwrap_or(0))))?;
         let mut offset = 0usize;
         while offset < data.len() {
@@ -794,6 +797,13 @@ mod imp {
             }
         }
         Ok(())
+    }
+
+    /// 파일을 쓴다. 부모 폴더는 링크 없이 내려가며(`make_dirs`면 없는 것을 만들며) 열고, 파일은 부모 서술자 아래에서 `O_NOFOLLOW`로 연다.
+    /// 일반 파일이 아니면 비우기 전에 거절한다(`NotRegular`). 비우기는 연 파일에 한다(`O_TRUNC`는 일반 파일임을 보기 전이라 쓰지 않는다). FIFO는 `O_NONBLOCK`이라 여는 데서 멈추지 않는다
+    pub fn write_file(root: &Path, relative: &str, data: &[u8], make_dirs: bool) -> Result<(), Failure> {
+        let opened = open_parent(root, relative, true, make_dirs)?;
+        overwrite(&opened, data)
     }
 
     /// `lstat`과 같되 숨긴 이름을 거르지 않는다(생성 파일 이름이 `.env` 계열이어도 본다). 경로의 어느 조각도 링크를 따라가지 않는다
@@ -848,31 +858,13 @@ mod imp {
     /// 부모 폴더는 링크 없이 내려가고 파일은 `O_NOFOLLOW`로 연다
     pub fn write_project_file(root: &Path, relative: &str, data: &[u8], make_dirs: bool) -> Result<(), Failure> {
         let opened = open_parent(root, relative, false, make_dirs)?;
-        let Some(leaf) = &opened.leaf else {
-            return Err(Failure::Os("EISDIR"));
-        };
-        let c = cstring(leaf)?;
-        let fd = match openat(opened.parent.as_raw_fd(), &c, libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0o666) {
-            Ok(fd) => fd,
-            Err(libc::ELOOP | libc::EMLINK) => return Err(Failure::Link),
-            Err(code) => return Err(Failure::Os(errno_name(code))),
-        };
-        let file = File::from(fd);
-        let meta = file.metadata().map_err(|error| Failure::Os(errno_name(error.raw_os_error().unwrap_or(0))))?;
-        if !meta.is_file() {
-            return Err(Failure::NotRegular);
-        }
-        file.set_len(0).map_err(|error| Failure::Os(errno_name(error.raw_os_error().unwrap_or(0))))?;
-        let mut offset = 0usize;
-        while offset < data.len() {
-            match FileExt::write_at(&file, &data[offset..], offset as u64) {
-                Ok(0) => return Err(Failure::Os("EIO")),
-                Ok(written) => offset += written,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(Failure::Os(errno_name(error.raw_os_error().unwrap_or(0)))),
-            }
-        }
-        Ok(())
+        overwrite(&opened, data)
+    }
+
+    /// `write_project_file`과 같은 방법으로 열어 끝에 덧붙인다(`O_APPEND`). 있던 내용은 그대로다
+    pub fn append_project_file(root: &Path, relative: &str, data: &[u8], make_dirs: bool) -> Result<(), Failure> {
+        let mut file = open_leaf_write(&open_parent(root, relative, false, make_dirs)?, libc::O_APPEND)?;
+        std::io::Write::write_all(&mut file, data).map_err(|error| Failure::Os(errno_name(error.raw_os_error().unwrap_or(0))))
     }
 
     /// `remove_file`과 같되 숨긴 이름을 거르지 않는다. 부모는 링크 없이 내려가고 그 이름의 항목만 지운다
@@ -1021,6 +1013,10 @@ mod imp {
         Err(unsupported())
     }
 
+    pub fn append_project_file(_root: &Path, _relative: &str, _data: &[u8], _make_dirs: bool) -> Result<(), Failure> {
+        Err(unsupported())
+    }
+
     pub fn remove_file(_root: &Path, _relative: &str) -> Result<(), Failure> {
         Err(unsupported())
     }
@@ -1035,7 +1031,7 @@ mod imp {
 }
 
 pub use imp::{
-    fingerprint, hash_project_file, lstat, lstat_project_file, read_dir, read_dir_limited, read_file, read_project_file, read_project_prefix, read_regular_file, readlink_project_file, remove_file, remove_project_file, resolve, symlink_project_file,
+    append_project_file, fingerprint, hash_project_file, lstat, lstat_project_file, read_dir, read_dir_limited, read_file, read_project_file, read_project_prefix, read_regular_file, readlink_project_file, remove_file, remove_project_file, resolve, symlink_project_file,
     write_file, write_project_file,
 };
 
@@ -1077,6 +1073,23 @@ mod tests {
         assert_eq!(read_file(root.path(), "file-link", Some(1024.0)), Err(Failure::Link));
         assert_eq!(write_file(root.path(), "file-link", b"tampered", false), Err(Failure::Link));
         assert_eq!(read_project_file(root.path(), "file-link", 1024.0), FileRead::Irregular("심볼릭 링크입니다".to_owned()));
+        assert_eq!(std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(), "outside secret");
+    }
+
+    #[test]
+    fn 덧붙이기는_있던_내용을_두고_링크를_따라가지_않는다() {
+        let (root, outside) = fixture();
+        assert_eq!(append_project_file(root.path(), ".git/info/exclude", b"a\n", true), Ok(()));
+        assert_eq!(append_project_file(root.path(), ".git/info/exclude", b"b\n", false), Ok(()));
+        assert_eq!(std::fs::read_to_string(root.path().join(".git/info/exclude")).unwrap(), "a\nb\n");
+        symlink(outside.path().join("secret.txt"), root.path().join("file-link")).unwrap();
+        symlink(outside.path().join("new.txt"), root.path().join("broken-link")).unwrap();
+        symlink(outside.path(), root.path().join("out")).unwrap();
+        for name in ["file-link", "broken-link", "out/secret.txt", "out/sub/new.txt"] {
+            assert_eq!(append_project_file(root.path(), name, b"x", true), Err(Failure::Link), "{name}");
+        }
+        assert_eq!(append_project_file(root.path(), "api", b"x", false), Err(Failure::Os("EISDIR")));
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
         assert_eq!(std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(), "outside secret");
     }
 

@@ -4,10 +4,11 @@
  * (저장소의 기록·상태는 바뀌지 않는다). 개인 PC 전용이다 — 서버가 아무 경로나 읽고 쓰게 되므로 로컬 폴더를 허용한 모드에서만 쓴다.
  */
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { appendFile, copyFile, lstat, mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { getSystemErrorMap } from 'node:util';
+import { native } from '@jangseung/sandbox';
 import { pickDataPath } from '@jangseung/spec/data-dirs';
 import { loadProject } from '@jangseung/spec';
 import { StudioError } from './errors';
@@ -226,21 +227,21 @@ async function assertPlacesWritable(root: string, files: readonly GeneratedFile[
 }
 
 /**
- * 만들 파일 하나를 쓴다. 자리를 본 뒤에 바뀌었을 수 있으므로 여는 순간에도 링크를 따라가지 않고, studio.yaml은 없을 때만 만든다.
+ * 만들 파일 하나를 쓴다. 자리를 본 뒤에 바뀌었을 수 있으므로 studio.yaml은 없을 때만 만들고(늘 폴더 맨 위다), 나머지는 상위 폴더부터 링크 없이 내려가 쓴다.
  * Rust 엔진의 `project_registry.rs`와 같은 규칙이다
  */
-export async function writeGeneratedFile(root: string, generated: GeneratedFile): Promise<void> {
-  const { O_WRONLY, O_CREAT, O_EXCL, O_TRUNC, O_NOFOLLOW, O_NONBLOCK } = constants;
-  const mode = generated.path === SPEC_FILE ? O_EXCL : O_TRUNC;
-  const handle = await open(path.join(root, generated.path), O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | mode).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ELOOP' || error.code === 'ENXIO') throw placeRefusal(generated.path);
-    throw error.code === 'EEXIST' ? specExists() : error;
-  });
-  try {
-    await handle.writeFile(generated.content);
-  } finally {
-    await handle.close();
+export async function writeGeneratedFile(root: string, { path: file, content }: GeneratedFile): Promise<void> {
+  const target = path.join(root, file);
+  if (file === SPEC_FILE) {
+    return writeFile(target, content, { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      throw error.code === 'EEXIST' ? specExists() : error;
+    });
   }
+  await native.workspaceWriteProjectFile(root, file, Buffer.from(content), false).catch(({ message }: Error) => {
+    if (message === 'LINK' || message === 'NOT_REGULAR' || message === 'OS:ENXIO') throw placeRefusal(file);
+    const [code, text] = [...getSystemErrorMap().values()].find(([name]) => message === `OS:${name}`) ?? [message, '쓰지 못했습니다'];
+    throw new Error(`${code}: ${text}, open '${target}'`);
+  });
 }
 
 /**
@@ -286,7 +287,9 @@ export async function unregisterProject(id: string, file = registryPath()): Prom
 
 /**
  * 만든 파일을 git 추적에서 뺀다. `.git/info/exclude`는 저장소에 커밋되지 않는 개인 무시 목록이라 저장소 기록이 바뀌지 않는다.
- * git 저장소가 아니거나 워크트리(.git이 파일)면 빼지 않고 false를 돌려준다
+ * git 저장소가 아니거나 워크트리(.git이 파일)면 빼지 않고 false를 돌려준다.
+ * 압축 파일로 받은 폴더에는 `.git`도 들어올 수 있으므로 쓸 때는 링크를 따라가지 않는다. 링크면 그 너머를 고치지 않고 false다(등록은 막지 않는다).
+ * 줄이 이미 있는지는 git이 읽는 내용으로 보므로 링크를 따라가 읽는다
  */
 export async function excludeFromGit(root: string, files: readonly string[]): Promise<boolean> {
   const gitDir = path.join(root, '.git');
@@ -297,33 +300,43 @@ export async function excludeFromGit(root: string, files: readonly string[]): Pr
   const wanted = files.map((file) => (file.endsWith(GENERATED_DOCKERFILE) ? GENERATED_DOCKERFILE : `/${file}`));
   const missing = [...new Set(wanted)].filter((line) => !lines.has(line));
   if (missing.length === 0) return true;
-  await mkdir(path.dirname(excludeFile), { recursive: true });
   const prefix = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
   // 사용자 저장소에 남는 글이라 내부 문서 번호를 붙이지 않는다. 이 머리글을 찾아 읽는 코드는 없다(줄 단위로만 비교한다)
-  await appendFile(excludeFile, `${prefix}# jangseung이 만든 파일\n${missing.join('\n')}\n`);
-  return true;
+  const text = Buffer.from(`${prefix}# jangseung이 만든 파일\n${missing.join('\n')}\n`);
+  return native.workspaceAppendProjectFile(root, '.git/info/exclude', text, true).then(
+    () => true,
+    (error: Error) => {
+      if (error.message === 'LINK') return false;
+      throw new Error(`.git/info/exclude를 쓰지 못했습니다(${error.message})`);
+    },
+  );
 }
 
 /**
  * 세션 복사본에 b-studio가 만든 파일을 넣는다. 원본이 git 저장소면 세션은 커밋된 상태만 복제하므로, 추적에서 뺀 생성 파일이 빠진다.
  * 복사본에 없는 것만 넣고, 복사본 저장소의 무시 목록에도 넣어 세션 체크포인트·PR 커밋에 섞이지 않게 한다.
- * gitRoot는 복사본 저장소 폴더(모노레포 하위 폴더 프로젝트면 projectRoot의 상위)
+ * gitRoot는 복사본 저장소 폴더(모노레포 하위 폴더 프로젝트면 projectRoot의 상위).
+ * 복사본의 내용은 커밋에서 오므로 넣을 자리나 그 상위 폴더가 밖을 가리키는 링크일 수 있다. gitRoot부터 조각마다 링크 없이 내려가 쓰고, 링크면 거절한다.
+ * Rust 엔진의 `workdir_files.rs`와 같은 규칙이다
  */
 export async function overlayGeneratedFiles(sourceRoot: string, projectRoot: string, gitRoot: string): Promise<string[]> {
   const candidates = [SPEC_FILE, GENERATED_COMPOSE, ...(await generatedDockerfiles(sourceRoot))];
+  const prefix = path.relative(gitRoot, projectRoot).split(path.sep).join('/');
+  const inRepo = (relative: string) => (prefix ? `${prefix}/${relative}` : relative);
   const copied: string[] = [];
   for (const relative of candidates) {
     const from = path.join(sourceRoot, relative);
-    const to = path.join(projectRoot, relative);
-    if (!(await exists(from)) || (await exists(to))) continue;
-    await mkdir(path.dirname(to), { recursive: true });
-    await copyFile(from, to);
+    if (!(await exists(from)) || (await exists(path.join(projectRoot, relative)))) continue;
+    const content = await readFile(from);
+    await native.workspaceWriteProjectFile(gitRoot, inRepo(relative), content, true).catch((error: Error) => {
+      if (error.message === 'LINK') {
+        throw new StudioError(400, `${relative}을(를) 세션 폴더에 넣지 않았습니다. 커밋된 내용에서 그 자리나 상위 폴더가 링크입니다. 링크를 지우고 커밋한 뒤 다시 시작하세요`);
+      }
+      throw new Error(`${relative}을(를) 세션 폴더에 넣지 못했습니다(${error.message})`);
+    });
     copied.push(relative);
   }
-  if (copied.length > 0) {
-    const prefix = path.relative(gitRoot, projectRoot).split(path.sep).join('/');
-    await excludeFromGit(gitRoot, copied.map((relative) => (prefix ? `${prefix}/${relative}` : relative)));
-  }
+  if (copied.length > 0) await excludeFromGit(gitRoot, copied.map(inRepo));
   return copied;
 }
 

@@ -833,6 +833,9 @@ interface NativeGuard {
   workspaceLstat(root: string, relative: string): Promise<{ kind: 'file' | 'dir' | 'link' | 'other'; size: number }>;
   workspaceReadFile(root: string, relative: string, maxBytes?: number | null): Promise<Buffer>;
   workspaceWriteFile(root: string, relative: string, data: Buffer, makeDirs: boolean): Promise<void>;
+  // workspaceWriteFile과 같되 숨긴 이름을 막지 않는다(우리가 정한 이름의 파일을 넣을 때)
+  workspaceWriteProjectFile(root: string, relative: string, data: Buffer, makeDirs: boolean): Promise<void>;
+  workspaceAppendProjectFile(root: string, relative: string, data: Buffer, makeDirs: boolean): Promise<void>;
   workspaceRemoveFile(root: string, relative: string): Promise<void>;
   workspaceFingerprints(root: string, files: string[]): Promise<string[]>;
   WorkspacePinStore: new () => NativeWorkspacePinStore;

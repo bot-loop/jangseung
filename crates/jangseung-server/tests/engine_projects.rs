@@ -189,6 +189,27 @@ async fn 링크로_된_하위_폴더에는_쓰지_않는다() {
     }
 }
 
+/// 압축 파일로 받은 폴더에는 `.git`도 들어올 수 있다. 무시 목록의 자리가 링크면 사용자의 다른 파일에 줄을 더하게 된다
+#[tokio::test]
+async fn 무시_목록의_자리가_링크면_쓰지_않고_등록한다() {
+    for (place, target, listed) in [(".git/info/exclude", "rc", false), (".git/info/exclude", "none", false), (".git/info", "", false), (".git", "", false), (".git/info/exclude", "done", true)] {
+        let world = World::new();
+        let folder = world.next_app("shop");
+        world.put("outside/rc", "사용자의 다른 파일\n");
+        world.put("outside/done", "/studio.yaml\n/compose.b-studio.yaml\nDockerfile.b-studio\n");
+        let link = world.root.join("work/shop").join(place);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(world.root.join("outside").join(target), &link).unwrap();
+        let engine = world.start().await;
+        let outside = |world: &World| world.tree().into_iter().filter(|(name, _)| name.contains("outside")).collect::<Vec<_>>();
+        let before = outside(&world);
+        assert_eq!(before.len(), 2, "{before:?}");
+        let answer = engine.open(&folder).await;
+        assert_eq!((answer.0, &answer.1["created"], &answer.1["excluded"]), (201, &json!(true), &json!(listed)), "{place} → {target}: {answer:?}");
+        assert_eq!(outside(&world), before, "{place} → {target}: 링크 너머가 바뀌었다");
+    }
+}
+
 #[tokio::test]
 async fn 만들_파일의_자리가_파이프면_멈추지_않고_거절한다() {
     let world = World::new();

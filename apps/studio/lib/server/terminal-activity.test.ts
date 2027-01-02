@@ -543,9 +543,13 @@ describe('권한을 묻는 도구의 내용(ADR-386)', () => {
     expect(activityLog(state)).toBeUndefined();
   });
 
-  it('권한 문구는 명령이 여러 줄이면 뒤가 더 있다고 적는다', () => {
+  it('권한 문구도 같은 길로 다듬고, 명령이 여러 줄이면 뒤가 더 있다고 적는다', () => {
+    expect(permissionMessage({ tool_name: 'Bash', tool_input: { command: `echo ${TOKEN}` } })).not.toContain('ghp_');
+    expect(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'login s3' } }, (text) => text.replaceAll('s3', '[가림]'))).toBe('Bash 허락 필요: login [가림]');
+    expect(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'ls \u202eabc' } })).toBe('Bash 허락 필요: ls abc');
     expect(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'git status\nrm -rf build' } })).toBe('Bash 허락 필요: git status …');
     expect(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'git status\n' } })).toBe('Bash 허락 필요: git status');
+    expect(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'ls' } }, () => { throw new Error('가리지 못함'); })).toBe('Bash 허락 필요');
   });
 });
 

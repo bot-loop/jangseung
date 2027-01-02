@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import { deskExecDir } from '../desk/exec-socket';
 import { runningShells, type RunningShells } from '../desk/shell-keep';
 import { isOwnSocket, socketFetch, studioSocketPath } from '../studio-socket';
+import { isAlive } from './launch';
 
 export interface StopDeps {
   platform: NodeJS.Platform;
@@ -98,14 +99,7 @@ export function createStopDeps(env: NodeJS.ProcessEnv = process.env): StopDeps {
   return {
     platform: process.platform,
     paths: { pid: path.join(launchDir, 'studio.pid'), socket: studioSocketPath(path.join(launchDir, 'run')) },
-    isAlive: (pid) => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    isAlive,
     killGroup: (pid, signal) => {
       process.kill(-pid, signal);
     },

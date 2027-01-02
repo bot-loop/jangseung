@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { encodeLoneSurrogates, native as guard } from '@jangseung/sandbox';
 
@@ -645,8 +646,18 @@ export async function writeNoFollowInside(root: string, absolute: string, data: 
   }
 }
 
+/**
+ * 이미 있는 프로젝트 파일(루트 기준 경로)을 고쳐 쓴다. 링크는 studio.yaml을 읽는 규칙과 같다: 프로젝트 안을 가리키면 그 파일을 고치고, 밖을 가리키면 거절한다.
+ * 실제 위치를 본 뒤에 그 경로가 링크로 바뀌어도 쓰기는 링크를 따라가지 않는다
+ */
+export async function rewriteProjectFile(root: string, file: string, content: string): Promise<void> {
+  const [realRoot, target] = await Promise.all([realpath(root), realpath(path.join(root, file))]);
+  if (!isInside(realRoot, target)) throw new WorkspaceError(`${file}: 프로젝트 밖을 가리키는 링크라 고치지 않았습니다`);
+  await writeNoFollowInside(realRoot, target, content);
+}
+
 /** 지우기. 부모 폴더는 링크 없이 내려가고 그 이름의 항목 하나만 지운다(unlinkat). 링크면 링크만 지우고 너머를 따라가지 않으며 폴더는 지우지 못한다 */
-async function removeNoFollowInside(root: string, absolute: string, label: string): Promise<void> {
+export async function removeNoFollowInside(root: string, absolute: string, label: string): Promise<void> {
   const relative = insideRelative(root, absolute, label);
   try {
     await guard.workspaceRemoveFile(root, relative);

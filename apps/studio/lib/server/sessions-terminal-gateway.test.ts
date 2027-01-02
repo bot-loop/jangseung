@@ -3040,6 +3040,7 @@ describe('Codex 터미널(#825)', () => {
 
   it('권한을 묻는 동안 하려는 일을 활동 기록 통로로만 주고, 기록과 목록에는 남기지 않는다(ADR-386)', async () => {
     const session = await open();
+    const token = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_');
     const ask = (tool_name: string, tool_input: unknown) => session.gateway.notification({ hook_event_name: 'PermissionRequest', tool_name, tool_input });
     const peek = () => sessionTerminalActivityLog(session.id, 'main').permission;
     await session.gateway.prompt({ prompt: '고쳐 줘' });
@@ -3049,7 +3050,7 @@ describe('Codex 터미널(#825)', () => {
     await session.gateway.notification({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Edit' });
     expect(peek()?.lines).toEqual(['- before-line', '+ after-line']);
     // 다음 권한은 앞의 내용을 갈아 끼우고, 내용이 없는 도구면 비운다
-    await ask('Bash', { command: 'first-line\nsecond-line' });
+    await ask('Bash', { command: `deploy ${token}\nsecond-line` });
     expect(peek()?.lines[1]).toBe('second-line');
     await ask('WebFetch', { url: 'https://example.com' });
     expect(peek()).toBeUndefined();
@@ -3059,7 +3060,7 @@ describe('Codex 터미널(#825)', () => {
     expect(peek()).toBeUndefined();
     await ask('Edit', { file_path: 'a.ts', old_string: 'before-line', new_string: 'after-line' });
     const kept = JSON.stringify([getSnapshot(session.id), session.events, sessionTerminalActivity(session.id)]);
-    for (const text of ['before-line', 'after-line', 'second-line']) expect(kept, text).not.toContain(text);
+    for (const text of ['before-line', 'after-line', 'second-line', token]) expect(kept, text).not.toContain(text);
     // 새 요청이 오면 창이 닫힌 것이다
     await session.gateway.prompt({ prompt: '다음' });
     expect(peek()).toBeUndefined();

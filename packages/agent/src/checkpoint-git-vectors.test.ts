@@ -60,7 +60,7 @@ const BLOCKED_KEYS = [
   'include.path', 'INCLUDE.PATH', 'includeIf.gitdir:/x.path', 'includeif.onbranch:x.path',
   'url.a.insteadOf', 'URL.A.INSTEADOF', 'url..insteadof', 'url.a.pushInsteadOf', 'url.https://h/.pushinsteadof',
   'credential.helper', 'credential.https://h.username', 'CREDENTIAL.x',
-  'core.sshCommand', 'core.gitProxy', 'core.askPass', 'core.worktree', 'CORE.WORKTREE', 'Core.SshCommand',
+  'core.sshCommand', 'core.gitProxy', 'core.askPass', 'core.worktree', 'CORE.WORKTREE', 'Core.SshCommand', 'core.alternateRefsCommand', 'CORE.ALTERNATEREFSCOMMAND',
   'http.extraHeader', 'http.proxy', 'http.sslVerify', 'http.cookieFile', 'http.sslfoo', 'http.https://x/.extraheader', 'http.a.b.proxy', 'http.x.sslCAInfo', 'http.proxyAuthMethod',
   'remote.o.pushurl', 'remote.o.receivepack', 'remote.o.uploadpack', 'remote.o.proxy', 'remote.o.vcs', 'remote.o.proxyx', 'remote.a.b.pushurl', 'remote..vcs',
   'protocol.file.allow', 'protocol.allow', 'filter.lfs.clean', 'filter.x', 'diff.external', 'diff.x.textconv', 'diff.x.command', 'diff.a.b.textconv', 'diff..command',
@@ -70,7 +70,7 @@ for (const key of BLOCKED_KEYS) add(`막는 키 ${key}`, () => impl.dangerous(lo
 
 const PASSING_KEYS = [
   'includes.path', 'include', 'includeifx.path', 'url.insteadof', 'url.a.insteadofx', 'url.a.insteadof.x', 'urlx.a.insteadof', 'xurl.a.insteadof',
-  'credentialx.helper', 'credential', 'core.sshcommands', 'core.sshcommand.x', 'core.worktrees', 'xcore.worktree', 'core.worktree\r', 'core.hookspath', 'core.askpass2',
+  'credentialx.helper', 'credential', 'core.sshcommands', 'core.alternaterefsprefixes', 'core.alternaterefscommands', 'core.sshcommand.x', 'core.worktrees', 'xcore.worktree', 'core.worktree\r', 'core.hookspath', 'core.askpass2',
   'http.noproxy', 'httpx.proxy', 'http', 'http.version', 'http.x.version', 'remote.proxy', 'remote.origin.url', 'remote.origin.fetch', 'remote.vcs', 'remoteo.x.proxy',
   'protocols.x', 'protocol', 'filters.x', 'filter', 'diff.external2', 'diff.x.textconvx', 'diff.textconv', 'diff.command', 'diffs.x.command', 'diff.x.commands',
   'merge.driver', 'merge.x.drivers', 'mergex.a.driver', 'gpgx.program', 'gpg', 'user.name', 'user.email', 'branch.main.remote', 'init.defaultbranch', '',

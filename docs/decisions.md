@@ -14172,7 +14172,7 @@ QR 그리기: 의존성 `qrcode-generator@2.0.4`(MIT, 의존성 없음, 순수 J
 | 8 | (복사본, 저장소) `clone`: `inspectSource` 한 번 더 → `check-ref-format --branch b-studio/<프로젝트>-<id>` → `-C <realpath> rev-parse --show-toplevel` → `mkdir -p <부모>` → `clone --quiet --branch <기준> -- <저장소 루트의 realpath> <세션 폴더>`(제한 300초, `-C` 없음, 서버의 작업 폴더에서) → `remote set-url origin <원본 origin>`(있을 때) → `checkout -q -b <브랜치>` → `configure` → `rev-parse HEAD` → `config b-studio.start·base·branch`(+모노레포 하위 폴더면 `subdir`) → `checkpoint(start)` | `clone` 순서는 TS만, `configure`·`checkpoint`는 Rust 코어 | `checkpoint_clone::clone_source`(코어는 `checkpoint_local::dispatch`로 그대로 부른다) |
 | 9 | (복사본, 저장소) `overlayGeneratedFiles`: 원본의 `studio.yaml`·`compose.b-studio.yaml`·두 단계 아래까지의 `Dockerfile.b-studio`(`.`로 시작하거나 `node_modules·build·dist·target·.next·.gradle·out·coverage`인 폴더는 건너뜀) 중 복사본에 없는 것을 복사하고 `.git/info/exclude`에 `Dockerfile.b-studio` 또는 `/<경로>` 줄을 더한다 → `refreshExcludedSnapshot(첫 sha)` | TS만(스냅샷은 Rust 코어) | `workdir_files::overlay_generated_files`, 스냅샷은 `checkpoint_clone::refresh_excluded_snapshot` |
 | 10 | 체크포인트 저장소는 `excludedFiles: generatedFilePaths` 콜백을 가진다(복제 길만) | TS만 | `workdir_files::generated_file_paths`를 `Hook`에 연결 |
-| 11 | (복사본, 저장소 아님·커밋 없음·하위 폴더 불허) `fs.cp(원본, 세션 폴더, { recursive, filter: !GENERATED.test(경로) })` → `new CheckpointStore(세션 폴더, { author })` → `init('세션 시작')` | `cp`는 TS만, `init`은 Rust 코어 | `workdir_files::copy_project`, `checkpoint_clone::init_checkpoint` |
+| 11 | (복사본, 저장소 아님·커밋 없음·하위 폴더 불허) `copyProject(원본, 세션 폴더)`(생성물을 빼고 링크는 글자 그대로) → `new CheckpointStore(세션 폴더, { author })` → `init('세션 시작')`(복사해 온 `.git` 안에 링크가 있으면 거절) | 복사는 TS만, `init`은 Rust 코어 | `workdir_files::copy_project`, `checkpoint_clone::init_checkpoint` |
 | 12 | `init`: `.git` 없으면 `init -q -b main` → `configure`(`core.hooksPath`=`<.git>/b-studio-hooks`, `commit.gpgsign=false`, `user.name`·`user.email`, `info/exclude`에 샌드박스 생성물) → 중첩 저장소 검사 → `add -A` → `commit --allow-empty -m` → `b-studio.start` → 첫 체크포인트 | Rust 코어 | 그대로 부른다 |
 | 13 | (내 폴더) 아무것도 복사하지 않는다. `workDir = source.root`, `stateDir = 세션 폴더`, `new CheckpointStore(source.root, { author, gitDir: <세션 폴더>/.git })` → `init('세션 시작 (내 폴더)')`(`--git-dir`·`--work-tree`로 사용자 폴더의 `.git`과 섞이지 않는다) | `init`은 Rust 코어 | `init_checkpoint(git_dir=Some)` |
 | 14 | 커밋 작성자 = `B_STUDIO_GIT_AUTHOR_NAME`·`_EMAIL`(둘 다 `trim()`이 비지 않을 때만), 없으면 `b-studio <checkpoints@b-studio.local>` | TS만 | `git_author`(부르는 쪽이 환경을 읽어 넘긴다) |
@@ -14191,8 +14191,8 @@ QR 그리기: 의존성 `qrcode-generator@2.0.4`(MIT, 의존성 없음, 순수 J
    - 여러 번·동시에 불려도 같다: 이미 없으면 성공이다. 이 호출이 만들지 못한 폴더(자리가 이미 있었다)는 `prepare_workdir`가 치우지 않는다(다른 세션의 폴더일 수 있다).
    - 되돌리기가 실패하면 원래 오류를 그대로 돌려주고 치우지 못한 것은 `undo_errors`에 싣는다.
 3. **git 실행은 한 함수**: `Repo`의 git 실행 본체(하드닝·환경·인덱스 잠금 재시도·오류 글·인자 배열)를 `exec_git`으로 꺼내 `Repo`와 `checkpoint_clone`이 함께 쓴다. `Repo::git`은 `clone`·`remote`(주소 읽기 말고)를 "원격에 닿는 명령"이라며 막는다. 복제와 `remote set-url`은 로컬 폴더에서 주소를 적을 뿐이라 `exec_git`으로 직접 부르고, 원격 경로(`fetch`·`push`)는 여전히 신뢰 확인을 지나는 길뿐이다. 실행 파일(`git_bin`)은 요청 필드라 시험이 가짜 실행 파일로 바꿔 끼운다.
-4. **복사는 `fs.cp`와 같게**(Node 22.17에서 확인): (a) 뺄 이름은 **원본의 절대 경로 글자 전체**에서 찾는다: 원본 경로에 `/build/`가 있으면 아무것도 복사하지 않는다(사례 `path-has-build-segment`). (b) 폴더는 만든 뒤 원본의 권한 비트를 그대로 적고(umask 무시), 파일은 복사 뒤 같은 비트를 적는다. (c) **상대 링크는 `원본 폴더 + 대상`의 절대 링크로 바뀐다**: 복사본의 링크가 원본 폴더를 가리킨다. Node가 그렇게 해서 같게 두었다. 에이전트가 복사본의 링크로 원본을 바꿀 수 있는 길이라 위험 후보다(Node 동작이라 고치지 않고 보고한다).
-5. **비교 방법: 벡터**(`vectors/gen-workdir-vectors.ts` → `workdir-vectors.json`, `tests/engine_workdir.rs`). 까닭: 기준 사진은 서버를 띄워 HTTP를 견주는 틀인데 이 모듈은 어디에도 이어지지 않아 요청이 닿지 않는다. 벡터는 진짜 TS 함수(`CheckpointStore`·`overlayGeneratedFiles`·`generatedFilePaths`·`fs.cp`)를 임시 폴더에서 돌려 **디스크 모양**을 얼리고 Rust가 같은 입력에서 같은 모양을 내는지 견준다. 모양: 파일 목록·종류·권한 비트·내용 해시·링크 대상, `git status`·`log`·`rev-list --count`·`branch`·`ls-files -s`·`config --local --list`(임시 경로와 40자리 sha는 `<SRC>`·`<HOME>`·`<ROOT>`·`<SHA>`로 바꿈)·`info/exclude`·생성 파일 스냅샷·`.git` 위쪽 이름, 첫 체크포인트의 메시지와 파일, `dirtyFiles`. 실패 사례는 오류 글을 견주고, 실패 뒤에 세션 폴더가 없고 원본이 그대로인지 본다. `prepare_workdir`는 `startSession` 안의 콜백이라 불러 쓸 수 없어 생성기가 그 줄들을 옮겨 두었다. **갈라지지 않게** 생성기는 시작할 때 옮긴 핵심 줄 11개가 `sessions.ts`에 글자 그대로 있는지 확인하고 아니면 멈춘다. Rust 대상은 건너뛰는 길이 없다(사례 수의 하한을 단언하고, Rust가 "모른다"를 돌려주면 시험이 실패한다).
+4. **복사는 링크만 빼고 `fs.cp`와 같게**(Node 22.17에서 확인): (a) 뺄 이름은 **원본의 절대 경로 글자 전체**에서 찾는다: 원본 경로에 `/build/`가 있으면 아무것도 복사하지 않는다(사례 `path-has-build-segment`). (b) 폴더는 만든 뒤 원본의 권한 비트를 그대로 적고(umask 무시), 파일은 복사 뒤 같은 비트를 적는다. (c) **링크는 글자 그대로 옮긴다**(git으로 복제한 세션과 같다). 원본 폴더 안을 가리키는 절대 링크만 복사본의 같은 자리로 바꾼다. 원본 밖을 가리키는 링크는 바꾸지도 따라가지도 않는다. 두 엔진이 같다.
+5. **비교 방법: 벡터**(`vectors/gen-workdir-vectors.ts` → `workdir-vectors.json`, `tests/engine_workdir.rs`). 까닭: 기준 사진은 서버를 띄워 HTTP를 견주는 틀인데 이 모듈은 어디에도 이어지지 않아 요청이 닿지 않는다. 벡터는 진짜 TS 함수(`CheckpointStore`·`overlayGeneratedFiles`·`generatedFilePaths`·`copyProject`)를 임시 폴더에서 돌려 **디스크 모양**을 얼리고 Rust가 같은 입력에서 같은 모양을 내는지 견준다. 모양: 파일 목록·종류·권한 비트·내용 해시·링크 대상, `git status`·`log`·`rev-list --count`·`branch`·`ls-files -s`·`config --local --list`(임시 경로와 40자리 sha는 `<SRC>`·`<HOME>`·`<ROOT>`·`<SHA>`로 바꿈)·`info/exclude`·생성 파일 스냅샷·`.git` 위쪽 이름, 첫 체크포인트의 메시지와 파일, `dirtyFiles`. 실패 사례는 오류 글을 견주고, 실패 뒤에 세션 폴더가 없고 원본이 그대로인지 본다. `prepare_workdir`는 `startSession` 안의 콜백이라 불러 쓸 수 없어 생성기가 그 줄들을 옮겨 두었다. **갈라지지 않게** 생성기는 시작할 때 옮긴 핵심 줄 10개가 `sessions.ts`에 글자 그대로 있는지 확인하고 아니면 멈춘다. Rust 대상은 건너뛰는 길이 없다(사례 수의 하한을 단언하고, Rust가 "모른다"를 돌려주면 시험이 실패한다).
    - 사례 18개(성공 16: 일반 폴더·빈 폴더·빈 폴더 하나·경로에 `/build/`·커밋된 저장소·고친/추적 안 하는 파일·origin 있는 저장소·커밋 없는 저장소·생성 파일 덧씌우기 둘·모노레포 하위 폴더 허용·내 폴더 넷, 실패 2: detached HEAD·내 폴더 안의 중첩 저장소). 일반 폴더에는 링크(상대·절대·끊어진·폴더)·숨긴 파일·실행 권한·`700`/`705` 폴더·빈 폴더·공백과 한글 이름·`node_modules`·`build`·`.next`·`.venv`·`.gradle` 이름이 든다.
 6. **보안 검토의 지적(높음)과 같은 방어**: 사용자의 프로젝트 저장소는 신뢰할 수 없는 설정(`filter.*.clean`·`diff.*.textconv`·`core.sshCommand` …)을 가질 수 있고, `git status`는 바뀐 파일을 필터로 다시 읽어 **호스트에서 임의 명령이 실행된다**. 처음 구현은 `inspect_source`의 `status` 앞에 확인이 없었다(옛 TS도 같다). 고치기 전 시험(`사용자_저장소의_설정이_호스트에서_프로그램을_실행시키지_못한다`)이 표식 파일이 만들어져 실패했다. **체크포인트 경로가 쓰는 같은 함수**(`Repo::assert_safe_local_git`: 저장소 로컬 설정의 위험한 키와 `.git/info/attributes`)를 `status` 앞(`inspect_source`)과, 커밋 없는 저장소를 `.git`째 복사한 뒤 `init`의 `git add -A` 앞(`init_checkpoint`)에 걸었다. 위험하면 `Failed(500)`로 멈추고 세션 폴더를 치운다. `core.fsmonitor`·`core.hooksPath`는 설정 검사 대상이 아니고 모든 git 호출 앞의 `-c`가 이미 무력화한다(시험이 표식 없음을 확인). 내 폴더 방식은 사용자의 `.git`을 열지 않고(체크포인트 저장소가 세션 폴더 안) 복제는 원본의 설정을 가져오지 않는다.
    - **어느 저장소에서**: `status`는 **원본 프로젝트 폴더**(사용자의 저장소)에서 돈다. `clone`은 원본에서 객체만 가져온다(로컬 경로의 복제는 `upload-pack`을 부르지 않고 객체를 복사·연결하며 원본의 `.git/config`·훅을 가져오지 않는다. 시험: 원본에 `post-checkout` 훅·`uploadpack.packObjectsHook`을 두어도 표식이 없다).
@@ -14210,9 +14210,9 @@ QR 그리기: 의존성 `qrcode-generator@2.0.4`(MIT, 의존성 없음, 순수 J
 | `clone_source` `remote set-url`·`checkout -q -b`·`rev-parse`·`config` | 복제본에서 | 아니오(복제본의 설정은 방금 만든 것) | 복제본 |
 | `init_checkpoint`(복사된 `.git`이 있을 때) `add -A`·`commit` | 복사한 저장소에서 | **예**(복사된 사용자 설정의 필터) | `assert_safe_local_git` 먼저(고침) |
 | `init_checkpoint`(내 폴더) | 세션 폴더의 `.git`로 | 아니오(저장소 설정은 방금 만든 것. 사용자의 `.gitattributes`는 거기 정의가 없는 필터를 부르지 못한다) | `--git-dir`·`--work-tree` |
-| `overlay_generated_files` | 파일 복사·`info/exclude` 덧붙이기 | git을 부르지 않는다 | 부모·자리가 링크면 모른다 |
+| `overlay_generated_files` | 파일 복사·`info/exclude` 덧붙이기 | git을 부르지 않는다 | 부모·자리가 링크면 400 |
 
-8. **모르면 `Unknown`(부르는 쪽이 501)**: 원본·저장소가 상대 경로, id·프로젝트 id의 꼴이 틀림, 내 폴더로 점유하지 않은 폴더, **세션 저장소가 원본 폴더 안**(Node는 "자기 자신의 하위로 복사" 오류로 멈추는데 같은 글을 확신할 수 없다), 원본 폴더 자신이 링크, 복사 대상에 파이프·소켓·장치 파일이나 UTF-8이 아닌 이름·링크 대상, 덧붙일 자리의 부모나 그 자리가 링크. 이 경우에도 만든 세션 폴더는 치운다.
+8. **모르면 `Unknown`(부르는 쪽이 501)**: 원본·저장소가 상대 경로, id·프로젝트 id의 꼴이 틀림, 내 폴더로 점유하지 않은 폴더, **세션 저장소가 원본 폴더 안**(Node는 "자기 자신의 하위로 복사" 오류로 멈추는데 같은 글을 확신할 수 없다), 원본 폴더 자신이 링크, 복사 대상에 파이프·소켓·장치 파일이나 UTF-8이 아닌 이름·링크 대상. 이 경우에도 만든 세션 폴더는 치운다.
 
 ### 공개 함수 모양(⑤d-4가 부르는 법)
 ```rust
@@ -14244,19 +14244,18 @@ git_author(name, email) -> Option<Author>
 | 내 폴더 되돌리기가 사용자 폴더를 지움 | 내 폴더 방식은 사용자 폴더를 지우지 않는다, git이 실패하면 …, 벡터 |
 | 되돌리기에서 `remove_session_home`의 확인을 빼고 `remove_dir_all` | 내 폴더 방식은 사용자 폴더를 지우지 않는다 |
 | 실패해도 치우지 않음 | 8개(git 없음·실패·링크·모르는 입력·보안·벡터 …) |
-| 상대 링크를 절대 링크로 바꾸지 않음 | 벡터 |
+| 상대 링크를 절대 링크로 바꿈 | 벡터 |
 | 복사한 폴더에 원본의 권한 비트를 적지 않음 | **처음에는 살아남았다**(벡터의 폴더가 모두 `755`라 umask가 같으면 같았다). `700`·`705` 폴더 사례를 더하자 벡터가 잡았다 |
 | 생성 파일을 `info/exclude`에 넣지 않음 | 벡터 |
 - `cargo test -p bstudio-io --locked --lib checkpoint_remote`(추출한 `exec_git`을 쓰는 기존 시험 11개)와 `-p bstudio-server --lib workdir`도 통과했다.
 
 ### Node와 다르게 남긴 것
-(1) 위험한 저장소 설정이 있으면 멈춘다(Node는 필터를 실행한다). (2) 위 8의 "모르면" 목록. (3) 덧씌울 자리의 끊어진 링크·링크 부모(Node는 링크를 따라 링크 너머에 쓴다)는 쓰지 않고 모른다. (4) 복사 중 읽기·쓰기 오류의 글(Node는 errno 글). (5) 작업 분해의 `seed`는 옮기지 않았다. (6) 세션 폴더 신뢰 기록·프로젝트 읽기 이후 단계는 이 조각 밖이다. (7) id 만들기는 `/dev/urandom`(Unix만).
+(1) 위험한 저장소 설정이 있으면 멈춘다(Node는 필터를 실행한다). (2) 위 8의 "모르면" 목록. (3) 이제 같다: 덧씌울 자리나 그 상위 폴더가 링크면 두 엔진 모두 쓰지 않고 400이다. (4) 복사 중 읽기·쓰기 오류의 글(Node는 errno 글). (5) 작업 분해의 `seed`는 옮기지 않았다. (6) 세션 폴더 신뢰 기록·프로젝트 읽기 이후 단계는 이 조각 밖이다. (7) id 만들기는 `/dev/urandom`(Unix만).
 
 ### 알려진 한계·돌리지 않은 것
 - 어디에도 이어지지 않아 **서버 요청으로 부른 적이 없다**. 실제 docker·실제 CLI·실제 모델·실제 GitHub·3000번 포트를 쓰지 않았다. `cargo test --workspace`·전체 `pnpm test`·`packages/sandbox` 전체·baseline vitest·`cargo clippy`는 돌리지 않았다.
 - 벡터는 한 기계(macOS, git 2.48, Node 22.17)에서 만들었다. 대소문자를 구분하는 볼륨(리눅스)에서의 모양은 재지 않았다. 사례에 쓴 이름은 대소문자만 다른 것이 없다.
 - 시각(커밋 시각 등)·sha는 견주지 않는다(바꿔 적는다). 복사 중 원본이 바뀌는 경합, 아주 큰 원본의 복사 시간은 재지 않았다.
-- 상대 링크를 원본을 가리키는 절대 링크로 바꾸는 Node 동작은 위험 후보로 그대로 옮겼다(결정 4).
 
 ### 덧붙임(2026-12-02, #1534): Node의 같은 자리도 막는다
 - 결정 6에서 "Node도 같다, 고치지 않았다"고 적은 두 자리를 Node에서도 고쳤다. `CheckpointStore.inspectSource`는 `status` 앞에서 같은 확인(`assertSafeLocalGit`)을 하고 `status`에 `--ignore-submodules=all`을 넣는다. `init`은 폴더에 `.git`이 이미 있으면(따로 둔 git 폴더를 쓰는 내 폴더 방식은 빼고) `add` 앞에서 같은 확인을 한다. `.git`이 있는지 읽지 못했으면 있는 것으로 본다(막는 쪽).
@@ -14264,6 +14263,11 @@ git_author(name, email) -> Option<Author>
 - **바뀌는 동작**: 프로젝트 저장소의 **로컬** 설정에 필터·`textconv`·`core.sshCommand` 같은 값이 있으면(예: `git lfs install --local`) 작업 복사본 방식의 세션 만들기가 오류로 멈춘다. 전역 설정에 둔 것은 해당하지 않는다. `inspectSource`를 부르는 다른 자리(이슈를 올릴 수 있는지, 저장소 패널, 작업 분해의 이슈 발행)는 오류를 "원격 없음"으로 다루므로 그 화면에서는 이슈·PR 기능이 보이지 않게 된다.
 - 시험: `packages/agent/src/checkpoints.test.ts`의 "이슈 #1534" 넷. 고치기 전에 셋이 실패했다(멈추지 않고 진행, 서브모듈의 필터가 실행됨). 확인을 하나씩 뺀 변이 둘을 시험이 잡았다. 필터 시험은 파일을 **같은 크기로** 고친다(git은 크기가 다르면 내용을 읽지 않는다, 트러블슈팅 379).
 - 재지 않은 것: 실제 LFS 저장소로 세션을 만들어 보지 않았다. 내 폴더 방식으로 작업한 폴더를 복사본 방식으로 다시 여는 경우는 따로 시험하지 않았다.
+
+### 덧붙임(2027-01-01): 세션 폴더를 준비할 때 링크를 따라가 쓰지 않는다
+- 링크를 옮기는 규칙(결정 4)과 덧씌울 자리의 링크(「Node와 다르게 남긴 것」 (3))를 두 엔진에서 같게 고치고 위의 글도 맞췄다.
+- 커밋이 없는 저장소는 `.git`째 복사한다. 복사해 온 `.git` 안에 링크가 하나라도 있거나 끝까지 읽지 못하면 git을 부르기 전에 400으로 거절한다. 자리를 하나씩 세지 않는다.
+- 무시 목록(`info/exclude`)의 자리가 링크면 쓰지 않고 세션을 이어 가며 서버 로그에 남긴다. git 템플릿으로 이 파일을 링크로 두는 사용자를 막지 않으려는 것이다. 그 세션에서는 샌드박스 생성물이 변경 목록과 체크포인트에 보일 수 있다.
 
 ## ADR-260 Rust 엔진이 세션의 샌드박스 만들기·실패 때의 되돌리기·서버 종료 때의 정리를 Node와 같은 호출·디스크로 하는 모듈을 더하되 만들기 흐름에는 잇지 않고, 종료 정리는 idle을 건너뛰고 컨테이너 방식 터미널만 지운다
 
@@ -20301,7 +20305,7 @@ Claude Code는 2.1.234부터 claude.ai 사용 한도에 걸리면 세션을 연 
 3. **기억에만 둔다.** 스냅샷, 세션 이벤트, 저장 파일에 넣지 않는다. 권한 표시가 풀리거나 다른 표시로 바뀌면 그때 지운다.
 4. **목록(`/api/agents`)에는 시각(`permissionAt`)만 싣고, 내용은 활동 기록 통로로 준다.** 목록은 로그인한 모두가 모든 세션을 본다. 활동 기록 통로는 이 컴퓨터의 요청인지, 세션을 만든 사람이나 관리자인지를 본다.
 5. **시각이 같을 때만 그린다.** 앞 권한의 내용이 다음 권한의 것으로 보이면 사람이 잘못 허락한다.
-6. **활동 기록과 같은 가림과 거름을 쓴다.** 비밀 파일이면 내용을 싣지 않는다. 가리지 못했거나 너무 크거나 경로를 모르면 까닭만 싣는다.
+6. **활동 기록과 같은 가림과 거름을 쓴다.** 비밀 파일이면 내용을 싣지 않는다. 가리지 못했거나 너무 크거나 경로를 모르면 까닭만 싣는다. 권한을 묻는 한 줄도 같은 가림을 거친다.
 7. **보이지 않는 글자는 지우고, 지웠다고 적는다.** 제어 문자열 안에 글을 숨긴 명령이 짧은 명령으로 보이지 않게 한다. 지운 뒤 한 번 더 가린다.
 
 ### 점검(AGENTS.md 「막는 검사를 고칠 때」)

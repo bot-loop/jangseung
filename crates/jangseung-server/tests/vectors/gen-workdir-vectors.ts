@@ -1,5 +1,5 @@
 /**
- * 작업 복사본 준비 벡터 생성기(ADR-259, #1530). 기대값은 진짜 TS(`CheckpointStore.inspectSource`·`clone`·`init`, `overlayGeneratedFiles`, `fs.cp`)가 만든다. 손으로 쓰지 않는다.
+ * 작업 복사본 준비 벡터 생성기(ADR-259, #1530). 기대값은 진짜 TS(`CheckpointStore.inspectSource`·`clone`·`init`, `overlayGeneratedFiles`, `copyProject`)가 만든다. 손으로 쓰지 않는다.
  *
  * 사례마다 임시 폴더에 프로젝트(원본)를 만들고, `sessions.ts`의 `startSession`이 `prepare_workdir`에서 하는 일을 그대로 돌린 뒤
  * 결과 폴더의 **디스크 모양**(파일 목록·종류·권한 비트·내용 해시·링크 대상, `git status`·`git log`·추적 파일·저장소 설정·무시 목록·생성 파일 스냅샷, 첫 체크포인트)을 적는다.
@@ -16,14 +16,13 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CheckpointStore } from '../../../../packages/agent/src/index';
+import { copyProject } from '../../../../apps/studio/lib/server/copy-project';
 import { generatedFilePaths, overlayGeneratedFiles } from '../../../../apps/studio/lib/server/project-registry';
 
 const OUT = process.env.VECTOR_OUT ?? path.join(import.meta.dirname, 'workdir-vectors.json');
-const GENERATED = /[/\\](node_modules|\.next|build|\.gradle|\.venv)([/\\]|$)/;
 const PROJECT_ID = 'demo';
 const SESSION_ID = 'abc12345';
 
@@ -38,12 +37,11 @@ writeFileSync(path.join(homeDir, '.gitconfig'), '[user]\n\tname = Fixture User\n
 // ── 드리프트 보호: 옮긴 줄이 sessions.ts에 있는가 ─────────────────────
 const sessionsSource = readFileSync(path.join(import.meta.dirname, '../../../../apps/studio/lib/server/sessions.ts'), 'utf8');
 const DRIFT_GUARD = [
-  "const GENERATED = /[/\\\\](node_modules|\\.next|build|\\.gradle|\\.venv)([/\\\\]|$)/;",
-  "await cp(source.root, workDir, { recursive: true, filter: (file) => !GENERATED.test(file) });",
+  "await copyProject(source.root, workDir);",
   "checkpoints = new CheckpointStore(workDir, { author });",
   "firstCheckpoint = await checkpoints.init('세션 시작');",
   "firstCheckpoint = await checkpoints.init('세션 시작 (내 폴더)');",
-  "checkpoints = new CheckpointStore(workDir, { author, gitDir: path.join(stateDir, '.git') });",
+  "checkpoints = new CheckpointStore(workDir, { author, gitDir: path.join(stateDir, '.git'), pinWorkTree: { real: pinnedReal } });",
   "} else if (await CheckpointStore.inspectSource(source.root, { allowSubfolder })) {",
   "const allowSubfolder = source.spec.repository?.monorepo === true;",
   "await overlayGeneratedFiles(source.root, await checkpoints.projectRoot(), workDir);",
@@ -221,7 +219,7 @@ async function nodePrepare(fixture: Fixture, source: string, sessionsRoot: strin
       await checkpoints.refreshExcludedSnapshot(firstCheckpoint.sha);
       kind = 'cloned';
     } else {
-      await cp(source, workDir, { recursive: true, filter: (file) => !GENERATED.test(file) });
+      await copyProject(source, workDir);
       checkpoints = new CheckpointStore(workDir, {});
       firstCheckpoint = await checkpoints.init('세션 시작');
     }

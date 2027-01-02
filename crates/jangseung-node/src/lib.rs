@@ -2922,6 +2922,20 @@ pub async fn workspace_write_file(root: String, relative: String, data: Buffer, 
     blocking(move || wio::write_file(std::path::Path::new(&root), &relative, &data, make_dirs)).await?.map_err(wio_error)
 }
 
+/// `workspace_write_file`과 같되 숨긴 이름을 거르지 않는다(프로젝트가 저장소의 `build/…` 같은 폴더 아래에 있을 수 있다)
+#[napi]
+pub async fn workspace_write_project_file(root: String, relative: String, data: Buffer, make_dirs: bool) -> Result<()> {
+    let data = data.to_vec();
+    blocking(move || wio::write_project_file(std::path::Path::new(&root), &relative, &data, make_dirs)).await?.map_err(wio_error)
+}
+
+/// 파일 끝에 덧붙인다. 여는 방법은 `workspace_write_project_file`과 같다
+#[napi]
+pub async fn workspace_append_project_file(root: String, relative: String, data: Buffer, make_dirs: bool) -> Result<()> {
+    let data = data.to_vec();
+    blocking(move || wio::append_project_file(std::path::Path::new(&root), &relative, &data, make_dirs)).await?.map_err(wio_error)
+}
+
 #[napi]
 pub async fn workspace_remove_file(root: String, relative: String) -> Result<()> {
     blocking(move || wio::remove_file(std::path::Path::new(&root), &relative)).await?.map_err(wio_error)
@@ -4013,7 +4027,7 @@ pub fn read_stats(env: Env, input: StatsInputJs) -> Result<AsyncBlock<StatsResul
 use jangseung_io::checkpoint_remote as cr;
 use napi::bindgen_prelude::Promise;
 
-/// `op`: repository · headState · remoteUrl · uncommitTo · recordPullRequest · assertTrustedGit · assertSafeLocalGit · pullRequestTarget · push · integrateRemote · acceptRemote · baseStatus · integrateBase · restoreRememberedHead,
+/// `op`: repository · headState · remoteUrl · uncommitTo · recordPullRequest · assertTrustedGit · assertSafeLocalGit · assertNoConfigHooks · pullRequestTarget · push · integrateRemote · acceptRemote · baseStatus · integrateBase · restoreRememberedHead,
 /// 그리고 로컬 경로·사이드카(D1a): checkpoint · list · patch · fileAt · blobAt · listBlobs · sessionDiff · diffSince · commitBefore ·
 /// discardedBackups · refreshExcludedSnapshot · stageExcludedSnapshot · placeExcludedSnapshot · carryForwardExcludedSnapshot ·
 /// excludedDiff · applyExcludedDiff · pendingExcludedFiles · ignoredChangedSince · backupChanges · pruneBackups,

@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { findStudio, StudioClient } from './desk/client';
@@ -38,6 +39,9 @@ async function listen(at: string | number, handler: (req: IncomingMessage, res: 
   await new Promise<void>((resolve) => (typeof at === 'number' ? server.listen(at, '127.0.0.1', resolve) : server.listen(at, resolve)));
   return server;
 }
+
+/** 포트로 듣는 스튜디오. 표지를 답해야 토큰을 받을 수 있다 */
+const portStudio = async () => ((await listen(0, (_req, res) => res.end('{"app":"b-studio"}'))).address() as AddressInfo).port;
 
 const record = (port: number) => writeFileSync(path.join(launch, 'studio.pid'), JSON.stringify({ pid: 1, port, mode: 'local' }));
 
@@ -89,18 +93,25 @@ describe('스튜디오 찾기', () => {
   });
 
   it('옛 판의 서버(소켓 없음)와 강제로 죽은 서버가 남긴 소켓이면 기록한 포트로 붙는다', async () => {
-    record(3456);
-    expect(await findStudio({ HOME: home }, {})).toEqual({ origin: 'http://127.0.0.1:3456', token: 'tok' });
+    const port = await portStudio();
+    record(port);
+    expect(await findStudio({ HOME: home }, {})).toEqual({ origin: `http://127.0.0.1:${port}`, token: 'tok' });
     // 듣는 쪽이 사라져도 소켓 파일은 남는다(컴퓨터를 다시 켠 뒤와 같다)
     const { spawnSync } = await import('node:child_process');
     spawnSync(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(file)}, () => process.kill(process.pid, 'SIGKILL'))`]);
     expect(existsSync(file) && isOwnSocket(file)).toBe(true);
-    expect(await findStudio({ HOME: home }, {})).toEqual({ origin: 'http://127.0.0.1:3456', token: 'tok' });
+    expect(await findStudio({ HOME: home }, {})).toEqual({ origin: `http://127.0.0.1:${port}`, token: 'tok' });
   });
 
   it('--port를 적으면 소켓을 보지 않는다', async () => {
-    await listen(file, (_req, res) => res.end('{}'));
-    expect(await findStudio({ HOME: home }, { port: 3101 })).toEqual({ origin: 'http://127.0.0.1:3101', token: 'tok' });
+    let asked = 0;
+    await listen(file, (_req, res) => {
+      asked += 1;
+      res.end('{}');
+    });
+    const port = await portStudio();
+    expect(await findStudio({ HOME: home }, { port })).toEqual({ origin: `http://127.0.0.1:${port}`, token: 'tok' });
+    expect(asked).toBe(0);
   });
 
   it('남이 드나드는 폴더의 소켓에는 붙지 않는다', async () => {
@@ -110,8 +121,9 @@ describe('스튜디오 찾기', () => {
       res.end('{}');
     });
     chmodSync(path.dirname(file), 0o777);
-    record(3456);
-    expect(await findStudio({ HOME: home }, {})).toEqual({ origin: 'http://127.0.0.1:3456', token: 'tok' });
+    const port = await portStudio();
+    record(port);
+    expect(await findStudio({ HOME: home }, {})).toEqual({ origin: `http://127.0.0.1:${port}`, token: 'tok' });
     expect(asked).toBe(0);
   });
 });

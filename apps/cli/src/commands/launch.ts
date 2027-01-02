@@ -165,6 +165,16 @@ export function studioOrigin(port: number): string {
   return `http://127.0.0.1:${port}`;
 }
 
+/** pid가 살아 있고 이 사용자의 것인지(신호 0) */
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** `/api/health` 본문에 b-studio 표지(`app`)가 있는지 */
 export function isBStudioHealth(body: string): boolean {
   try {
@@ -644,7 +654,8 @@ async function realProbeLock(frontBinary: string, lockFile: string, cwd: string)
   return { state: 'unknown', reason: result.stderr.trim() || `종료 코드 ${result.code}` };
 }
 
-async function realProbe(url: string, socket?: string): Promise<ProbeResult> {
+/** 리다이렉트를 따라가지 않고 GET 한 번(상한 5초). 쿠키를 싣지 않는다 */
+export async function probe(url: string, socket?: string): Promise<ProbeResult> {
   try {
     const signal = AbortSignal.timeout(5_000);
     const response = socket === undefined ? await fetch(url, { redirect: 'manual', signal }) : await socketFetch(socket, new URL(url).pathname, { signal });
@@ -727,7 +738,7 @@ export function createLaunchDeps(env: NodeJS.ProcessEnv = process.env, platform:
     env,
     repoRoot,
     paths: { log: path.join(launchDir, 'studio.log'), pid: path.join(launchDir, 'studio.pid'), lock: path.join(launchDir, 'studio.lock'), run: path.join(launchDir, 'run') },
-    probe: realProbe,
+    probe,
     portInUse,
     probeLock: (frontBinary, lockFile) => realProbeLock(frontBinary, lockFile, repoRoot),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -737,15 +748,8 @@ export function createLaunchDeps(env: NodeJS.ProcessEnv = process.env, platform:
     lockfileHash: () => realLockfileHash(repoRoot),
     readInstallMarker: () => realReadInstallMarker(installMarker),
     writeInstallMarker: (hash) => realWriteInstallMarker(installMarker, hash),
-    // `jangseung stop`과 같은 방식: 살아 있는지는 신호 0으로, 죽이기는 프로세스 그룹(-pid)으로
-    isAlive: (pid) => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    // `jangseung stop`과 같은 방식: 죽이기는 프로세스 그룹(-pid)으로
+    isAlive,
     killGroup: (pid, signal) => {
       process.kill(-pid, signal);
     },
