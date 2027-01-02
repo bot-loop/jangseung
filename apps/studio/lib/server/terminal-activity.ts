@@ -18,6 +18,7 @@
 import path from 'node:path';
 import { native, stripAnsi } from '@jangseung/sandbox';
 import { redactCredentialShapes } from '@jangseung/sandbox/credential-shapes';
+import { cleanDraftText } from './session-terminal-draft';
 
 /** 대상 한 줄의 상한 */
 const TARGET_CHARS = 120;
@@ -184,6 +185,8 @@ export interface TerminalActivity {
   turnDenied: number;
   /** 에이전트별 최근 활동 기록(#1411). 기억에만 둔다. 화면용 보기(activityView)에는 싣지 않는다 */
   log?: ActivityLogState;
+  /** 지금 권한을 묻는 도구의 내용(ADR-386). 기억에만 둔다. 화면용 보기(activityView)에는 싣지 않는다 */
+  permission?: PermissionPeek;
   /** 상태 줄이 마지막으로 알린 메인 모델 이름(모델별 기록·바뀜 알림의 근거) */
   model?: string;
   modelChange?: ModelChange;
@@ -633,13 +636,15 @@ function todoSummary(todos: readonly TodoItem[]): ActivityTodos {
 
 /**
  * 권한을 묻는 문구(PermissionRequest, #942): 무엇을 묻는지(도구와 대상)를 적는다. 도구 이름이 없으면 빈 글
- * 예: "Bash 허락 필요: rm -rf build"
+ * 예: "Bash 허락 필요: rm -rf build". 명령이 여러 줄이면 첫 줄 뒤에 …를 붙인다
  */
 export function permissionMessage(input: Input): string {
   const tool = clean(text(input.tool_name), LABEL_CHARS);
   if (!tool) return '';
   const target = toolTarget(tool, input.tool_input, text(input.cwd));
-  return target ? `${tool} 허락 필요: ${target}` : `${tool} 허락 필요`;
+  if (!target) return `${tool} 허락 필요`;
+  const command = kindOf(tool) === 'run' && isObject(input.tool_input) ? commandText(input.tool_input) : undefined;
+  return `${tool} 허락 필요: ${target}${command?.trim().includes('\n') && !target.endsWith('…') ? ' …' : ''}`;
 }
 
 /** Claude 알림(Notification)의 알려진 영어 문구를 우리말로(#942). 모르는 문구는 그대로 둔다 */
@@ -713,6 +718,20 @@ export interface AgentActivityLog {
 }
 export interface ActivityLogView {
   agents: AgentActivityLog[];
+  /** 지금 권한을 묻는 도구의 내용. 묻지 않으면 없다 */
+  permission?: PermissionPeek;
+}
+/** 권한을 묻는 도구가 하려는 일: 셸이면 명령, 고치기면 `- `·`+ `를 붙인 바뀌는 줄 */
+export interface PermissionPeek {
+  /** 권한 표시(terminalAttention)의 시각과 같다. 받는 쪽이 앞 권한의 내용을 다음 권한에 붙이지 않게 맞춰 본다 */
+  at: string;
+  lines: string[];
+  /** 줄 수·줄 길이 상한으로 잘렸다 */
+  truncated?: true;
+  /** 보이지 않는 글자(제어 문자, 글 방향 문자 등)를 지웠다. 실제 입력은 보이는 글과 다르다 */
+  stripped?: true;
+  /** 내용을 싣지 않은 까닭. 이때 lines는 비었다 */
+  withheld?: ActivityWithheld;
 }
 
 interface LogSlot {
@@ -1014,24 +1033,38 @@ function patchFiles(patch: string): string[] {
   return files;
 }
 
+/** 조각을 보여도 되는 apply_patch 본문과 건드리는 파일들. 본문이 없으면 undefined, 너무 크거나 경로를 모르거나 비밀 파일이 있으면 던진다 */
+function openPatch(args: Record<string, unknown>): { patch: string; files: string[] } | undefined {
+  const patch = patchText(args);
+  if (patch === undefined) return undefined;
+  if (patch.length > ACTIVITY_LIMITS.rawChars) throw new Withhold('large');
+  const files = patchFiles(patch);
+  if (files.length === 0) throw new Withhold('unknown');
+  if (files.some((file) => isSecretPath(file))) throw new Withhold('secret');
+  return { patch, files };
+}
+
+/** 조각을 보여도 되는 파일의 경로. 모르는 경로거나 비밀 파일이면 던진다 */
+function openFile(args: Record<string, unknown>): string {
+  const file = text(args.file_path) ?? text(args.notebook_path) ?? text(args.path);
+  if (!file) throw new Withhold('unknown');
+  if (isSecretPath(file)) throw new Withhold('secret');
+  return file;
+}
+
 /** 고치기·쓰기 항목의 코드 조각. 비밀 파일·모르는 경로·모르는 모양이면 조각 없이 까닭만 정한다 */
 function fillChanges(entry: ActivityEntry, tool: string, args: Record<string, unknown>, cwd: string | undefined, redact: Redact | undefined): void {
   if (tool.toLowerCase() === 'apply_patch') {
-    const patch = patchText(args);
-    if (patch === undefined) return;
-    if (patch.length > ACTIVITY_LIMITS.rawChars) throw new Withhold('large');
-    const files = patchFiles(patch);
-    if (files.length === 0) throw new Withhold('unknown');
-    if (files.some((file) => isSecretPath(file))) throw new Withhold('secret');
+    const opened = openPatch(args);
+    if (!opened) return;
+    const { patch, files } = opened;
     const cut = snippet(patch, redact, ACTIVITY_LIMITS.codeLines, 'head');
     const file = shownFile(files[0]!, cwd, redact);
     entry.changes = [{ ...(file ? { file } : {}), patch: cut.text, ...(cut.truncated ? { truncated: true as const } : {}) }];
     if (cut.truncated) entry.truncated = true;
     return;
   }
-  const file = text(args.file_path) ?? text(args.notebook_path) ?? text(args.path);
-  if (!file) throw new Withhold('unknown');
-  if (isSecretPath(file)) throw new Withhold('secret');
+  const file = openFile(args);
   const { sources, more } = changeSources(tool, args);
   if (sources.length === 0) return;
   const shown = shownFile(file, cwd, redact);
@@ -1072,6 +1105,101 @@ function fillCommand(entry: ActivityEntry, args: Record<string, unknown>, redact
     return;
   }
   if (exposes) entry.withheld = 'secret';
+}
+
+// ── 권한을 묻는 도구의 내용(ADR-386) ──
+
+/** 카드에 싣는 줄 수의 상한 */
+const PEEK_LINES = 6;
+
+/**
+ * 사람이 읽고 허락할 글: 가린 뒤 보이지 않는 글자와 글 방향을 뒤집는 글자를 지우고, 그 글자가 갈라 놓았던 비밀 값을 한 번 더 가린다.
+ * 가리지 못하거나 원문이 상한을 넘으면 던진다
+ */
+function readable(raw: string, redact: Redact | undefined): string {
+  if (raw.length > ACTIVITY_LIMITS.rawChars) throw new Withhold('large');
+  const flat = scrub(raw, redact).replace(/\r\n?/g, '\n').replace(/\t/g, '  ');
+  return scrub(cleanDraftText(flat), redact);
+}
+
+/** 한 권한의 글들을 읽는 동안 지운 글자가 있었는지 모은다 */
+interface PeekReader {
+  redact: Redact | undefined;
+  stripped: boolean;
+}
+
+function readableLines(raw: string, reader: PeekReader): string[] {
+  const lines = readable(raw, reader.redact).split('\n');
+  const spaced = raw.replace(/[\r\t]/g, '');
+  if (cleanDraftText(stripAnsi(spaced)) !== spaced) reader.stripped = true;
+  if (lines.length > 1 && lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+/** 편집 하나에서 바뀌는 줄: 앞뒤의 같은 줄을 뺀다. 둘 다 넘치면 절반씩 보여 쓰는 줄이 지우는 줄에 밀려나지 않게 한다 */
+function changedLines(source: ChangeSource, reader: PeekReader): { lines: string[]; more: boolean } {
+  let removed = source.removed ? readableLines(source.removed, reader) : [];
+  let added = source.added ? readableLines(source.added, reader) : [];
+  while (removed.length > 0 && added.length > 0 && removed[0] === added[0]) {
+    removed = removed.slice(1);
+    added = added.slice(1);
+  }
+  while (removed.length > 0 && added.length > 0 && removed.at(-1) === added.at(-1)) {
+    removed = removed.slice(0, -1);
+    added = added.slice(0, -1);
+  }
+  // 가린 값이나 보이지 않는 글자만 다르다. 바뀌는 것이 없다고 보이지 않게 한다
+  if (removed.length === 0 && added.length === 0) throw new Withhold('unknown');
+  const half = PEEK_LINES / 2;
+  const keep = Math.max(half, PEEK_LINES - added.length);
+  const shownRemoved = removed.slice(0, keep);
+  const shownAdded = added.slice(0, PEEK_LINES - shownRemoved.length);
+  return {
+    lines: [...shownRemoved.map((line) => `- ${line}`), ...shownAdded.map((line) => `+ ${line}`)],
+    more: shownRemoved.length < removed.length || shownAdded.length < added.length,
+  };
+}
+
+/** 이 도구가 하려는 일의 줄들(자르기 전). 내용이 없는 도구면 undefined, 보이면 안 되거나 판정하지 못하면 던진다 */
+function permissionLines(tool: string, args: Record<string, unknown>, reader: PeekReader): { lines: string[]; more: boolean } | undefined {
+  const kind = kindOf(tool);
+  if (kind === 'run') {
+    const command = commandText(args);
+    return command === undefined ? undefined : { lines: readableLines(command, reader).filter((line) => line.trim() !== ''), more: false };
+  }
+  if (kind !== 'edit' && kind !== 'write') return undefined;
+  if (tool.toLowerCase() === 'apply_patch') {
+    const opened = openPatch(args);
+    if (!opened) return undefined;
+    const lines = readableLines(opened.patch, reader).filter((line) => /^[-+](?![-+]{2} )/.test(line));
+    return { lines: lines.map((line) => `${line[0]} ${line.slice(1)}`), more: false };
+  }
+  openFile(args);
+  const { sources, more } = changeSources(tool, args);
+  if (sources.length === 0) return undefined;
+  const changes = sources.map((source) => changedLines(source, reader));
+  return { lines: changes.flatMap((change) => change.lines), more: more || changes.some((change) => change.more) };
+}
+
+/** CLI가 권한을 묻는다(PermissionRequest). 앞 권한의 내용은 이번 것으로 갈아 끼운다. at은 권한 표시의 시각이다 */
+export function notePermission(state: TerminalActivity, input: Input, at: string, redact?: Redact): void {
+  delete state.permission;
+  const tool = text(input.tool_name);
+  if (!tool) return;
+  const reader: PeekReader = { redact, stripped: false };
+  try {
+    const found = permissionLines(tool, isObject(input.tool_input) ? input.tool_input : {}, reader);
+    if (!found) return;
+    const cut = cutLines(found.lines.join('\n'), PEEK_LINES, 'head');
+    state.permission = { at, lines: cut.text.split('\n'), ...(found.more || cut.truncated ? { truncated: true as const } : {}), ...(reader.stripped ? { stripped: true as const } : {}) };
+  } catch (error) {
+    state.permission = { at, lines: [], withheld: error instanceof Withhold ? error.reason : 'unknown' };
+  }
+}
+
+/** 권한을 더 묻지 않는다 */
+export function clearPermission(state: TerminalActivity): void {
+  delete state.permission;
 }
 
 /** 시작 훅 하나로 만드는 항목. 던지지 않는다 */
@@ -1250,8 +1378,10 @@ function entryView(entry: ActivityEntry): ActivityEntry {
  * 기록을 한 번도 남기지 않았거나 지웠으면 undefined. 크기는 ACTIVITY_LIMITS.totalBytes 안이다(저장할 때 이미 지켰다)
  */
 export function activityLog(state: TerminalActivity | undefined, options: { agent?: string } = {}): ActivityLogView | undefined {
-  const log = state?.log;
-  if (!state || !log) return undefined;
+  if (!state || (!state.log && !state.permission)) return undefined;
+  const permission = state.permission ? { permission: { ...state.permission, lines: [...state.permission.lines] } } : {};
+  const log = state.log;
+  if (!log) return { agents: [], ...permission };
   const agents: AgentActivityLog[] = [];
   if (log.main.slots.length > 0 && (options.agent === undefined || options.agent === 'main')) {
     agents.push({ id: 'main', main: true, entries: log.main.slots.map((slot) => entryView(slot.entry)) });
@@ -1269,5 +1399,5 @@ export function activityLog(state: TerminalActivity | undefined, options: { agen
       });
     }
   }
-  return { agents };
+  return { agents, ...permission };
 }

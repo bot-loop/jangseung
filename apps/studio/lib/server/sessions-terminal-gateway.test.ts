@@ -162,7 +162,7 @@ import { authenticateModelProxyToken } from './model-proxy';
 import { CheckpointStore, contentSha256 } from '@jangseung/agent';
 import type { PlanTaskChecks } from './plan-task-checks';
 import { ensureModelProxyListener } from './model-proxy-listener';
-import { cancelRun, createSession, getSnapshot, setTerminalCheckChanges, rememberedGitForTest, restoreCheckpoint, resumeSession, sessionCapabilities, sessionGateRepeat, sessionHistory, sessionTerminalActivity, sessionTerminalAgents, sessionTerminalTarget, setGitMemoryForTest, setTerminalBoard, setTerminalTaskContext, stopSession, subscribe, terminalGatewayHandlersForTest } from './sessions';
+import { cancelRun, createSession, getSnapshot, setTerminalCheckChanges, rememberedGitForTest, restoreCheckpoint, resumeSession, sessionCapabilities, sessionGateRepeat, sessionHistory, sessionTerminalActivity, sessionTerminalActivityLog, sessionTerminalAgents, sessionTerminalTarget, setGitMemoryForTest, setTerminalBoard, setTerminalTaskContext, stopSession, subscribe, terminalGatewayHandlersForTest } from './sessions';
 
 const saved = { mode: process.env.JANGSEUNG_MODE, auth: process.env.JANGSEUNG_AUTH, sessions: process.env.JANGSEUNG_SESSIONS_DIR, experimental: process.env.JANGSEUNG_EXPERIMENTAL, usage: process.env.JANGSEUNG_USAGE_DIR };
 
@@ -3035,6 +3035,38 @@ describe('Codex 터미널(#825)', () => {
     await new Promise((resolve) => setTimeout(resolve, 1_600));
     await session.gateway.activity!({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'b1' });
     expect(getSnapshot(session.id)!.terminalAttention).toBeUndefined();
+    await stopSession(session.id);
+  }, 30_000);
+
+  it('권한을 묻는 동안 하려는 일을 활동 기록 통로로만 주고, 기록과 목록에는 남기지 않는다(ADR-386)', async () => {
+    const session = await open();
+    const ask = (tool_name: string, tool_input: unknown) => session.gateway.notification({ hook_event_name: 'PermissionRequest', tool_name, tool_input });
+    const peek = () => sessionTerminalActivityLog(session.id, 'main').permission;
+    await session.gateway.prompt({ prompt: '고쳐 줘' });
+    await ask('Edit', { file_path: 'a.ts', old_string: 'before-line', new_string: 'after-line' });
+    expect(peek()).toEqual({ at: getSnapshot(session.id)!.terminalAttention!.at, lines: ['- before-line', '+ after-line'] });
+    // 같은 창을 뒤늦게 알리는 일반 알림은 내용을 지우지 않는다
+    await session.gateway.notification({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Edit' });
+    expect(peek()?.lines).toEqual(['- before-line', '+ after-line']);
+    // 다음 권한은 앞의 내용을 갈아 끼우고, 내용이 없는 도구면 비운다
+    await ask('Bash', { command: 'first-line\nsecond-line' });
+    expect(peek()?.lines[1]).toBe('second-line');
+    await ask('WebFetch', { url: 'https://example.com' });
+    expect(peek()).toBeUndefined();
+    await ask('Bash', { command: 'third-line' });
+    // 되묻기 창으로 바뀌면 권한의 내용이 아니다
+    await session.gateway.notification({ hook_event_name: 'Notification', notification_type: 'elicitation_dialog', message: '고르세요' });
+    expect(peek()).toBeUndefined();
+    await ask('Edit', { file_path: 'a.ts', old_string: 'before-line', new_string: 'after-line' });
+    const kept = JSON.stringify([getSnapshot(session.id), session.events, sessionTerminalActivity(session.id)]);
+    for (const text of ['before-line', 'after-line', 'second-line']) expect(kept, text).not.toContain(text);
+    // 새 요청이 오면 창이 닫힌 것이다
+    await session.gateway.prompt({ prompt: '다음' });
+    expect(peek()).toBeUndefined();
+    // CLI가 끝나거나 세션이 멈춰도 남지 않는다
+    await ask('Bash', { command: 'third-line' });
+    await session.gateway.sessionEnd({});
+    expect(peek()).toBeUndefined();
     await stopSession(session.id);
   }, 30_000);
 

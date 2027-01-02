@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIVITY_LIMITS, DONE_SUBAGENT_KEEP_MS, activityLog, activityView, clearActivityLog, newTerminalActivity, noteActivityHook, noteActivityPing, noteCliEnded, noteStatusline, noteToolDenied, noteToolUse, noteTurnEnded, noteTurnStarted, notificationMessage, permissionMessage, toolTarget, redactTerminalScreen } from './terminal-activity';
+import { ACTIVITY_LIMITS, DONE_SUBAGENT_KEEP_MS, activityLog, activityView, clearActivityLog, clearPermission, newTerminalActivity, noteActivityHook, noteActivityPing, notePermission, noteCliEnded, noteStatusline, noteToolDenied, noteToolUse, noteTurnEnded, noteTurnStarted, notificationMessage, permissionMessage, toolTarget, redactTerminalScreen } from './terminal-activity';
 
 // 에이전트가 지금 하는 일·할 일·문맥 창·마지막 답·서브에이전트(#920). 훅 입력에서 만든다
 
@@ -454,6 +454,98 @@ describe('권한을 묻는 문구(#942)', () => {
     expect(notificationMessage('Claude needs your permission to use Bash')).toBe('Bash 허락 필요');
     expect(notificationMessage('Claude is waiting for your input')).toBe('입력을 기다립니다');
     expect(notificationMessage('무엇을 할까요?')).toBe('무엇을 할까요?');
+  });
+});
+
+describe('권한을 묻는 도구의 내용(ADR-386)', () => {
+  const TOKEN = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_');
+  const at = new Date(AT).toISOString();
+  const peek = (tool_name: string, tool_input: unknown, redact?: (text: string) => string, cwd = '/w') => {
+    const state = newTerminalActivity();
+    notePermission(state, { hook_event_name: 'PermissionRequest', tool_name, tool_input, cwd }, at, redact);
+    return activityLog(state)?.permission;
+  };
+
+  it('셸은 명령의 앞 여섯 줄을, 잘렸으면 잘렸다고 싣는다', () => {
+    expect(peek('Bash', { command: 'pnpm test' })).toEqual({ at, lines: ['pnpm test'] });
+    expect(peek('Bash', { command: 'git status\n\nrm -rf build\n' })).toEqual({ at, lines: ['git status', 'rm -rf build'] });
+    const long = peek('Bash', { command: Array.from({ length: 9 }, (_, n) => `echo ${n}`).join('\n') });
+    expect(long).toEqual({ at, lines: ['echo 0', 'echo 1', 'echo 2', 'echo 3', 'echo 4', 'echo 5'], truncated: true });
+    const wide = peek('Bash', { command: `echo ${'가'.repeat(500)}` });
+    expect(wide?.truncated).toBe(true);
+    expect(wide?.lines[0]).toHaveLength(ACTIVITY_LIMITS.lineChars);
+    expect(wide?.lines[0]?.endsWith('…')).toBe(true);
+    // 배열로 온 명령(codex)도 읽는다
+    expect(peek('shell', { command: ['ls', '-al'] })?.lines).toEqual(['ls -al']);
+  });
+
+  it('고치기는 앞뒤의 같은 줄을 빼고 바뀌는 줄부터 싣는다. 지우는 줄이 많아도 쓰는 줄이 보인다', () => {
+    expect(peek('Edit', { file_path: '/w/a.ts', old_string: 'a\nb\nc', new_string: 'a\nB\nc' })).toEqual({ at, lines: ['- b', '+ B'] });
+    const many = (mark: string) => Array.from({ length: 10 }, (_, n) => `${mark}${n}`).join('\n');
+    expect(peek('Edit', { file_path: '/w/a.ts', old_string: many('o'), new_string: many('n') })).toEqual({ at, lines: ['- o0', '- o1', '- o2', '+ n0', '+ n1', '+ n2'], truncated: true });
+    expect(peek('Edit', { file_path: '/w/a.ts', old_string: many('o'), new_string: 'n' })).toEqual({ at, lines: ['- o0', '- o1', '- o2', '- o3', '- o4', '+ n'], truncated: true });
+    expect(peek('Write', { file_path: '/w/a.ts', content: 'x\ny\n' })).toEqual({ at, lines: ['+ x', '+ y'] });
+    expect(peek('MultiEdit', { file_path: '/w/a.ts', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] })).toEqual({ at, lines: ['- a', '+ b', '- c', '+ d'] });
+    expect(peek('MultiEdit', { file_path: '/w/a.ts', edits: Array.from({ length: 9 }, () => ({ old_string: 'a', new_string: 'b' })) })?.truncated).toBe(true);
+    const patch = '*** Begin Patch\n*** Update File: a.ts\n@@\n same\n-old\n+new\n*** End Patch';
+    expect(peek('apply_patch', { command: patch })).toEqual({ at, lines: ['- old', '+ new'] });
+  });
+
+  it('내용이 없는 도구와 도구 이름이 없는 입력은 싣지 않는다', () => {
+    expect(peek('WebFetch', { url: 'https://example.com' })).toBeUndefined();
+    expect(peek('', { command: 'ls' })).toBeUndefined();
+  });
+
+  it('비밀 파일이거나, 경로를 모르거나, 너무 크거나, 가리지 못하면 내용 대신 까닭만 싣는다', () => {
+    expect(peek('Write', { file_path: '/w/.env', content: 'A=1' })).toEqual({ at, lines: [], withheld: 'secret' });
+    expect(peek('apply_patch', { command: '*** Begin Patch\n*** Update File: a.ts\n+x\n*** Add File: .env\n+A=1\n*** End Patch' })).toEqual({ at, lines: [], withheld: 'secret' });
+    expect(peek('Edit', { old_string: 'a', new_string: 'b' })).toEqual({ at, lines: [], withheld: 'unknown' });
+    expect(peek('Bash', { command: 'x'.repeat(ACTIVITY_LIMITS.rawChars + 1) })).toEqual({ at, lines: [], withheld: 'large' });
+    const broken = () => {
+      throw new Error('가리지 못함');
+    };
+    expect(peek('Bash', { command: 'ls' }, broken)).toEqual({ at, lines: [], withheld: 'unknown' });
+  });
+
+  it('비밀 값을 가린다. 보이지 않는 글자를 끼운 값도 가리고, 가린 값만 다르면 바뀐 줄이 없다고 하지 않는다', () => {
+    const redact = (text: string) => text.replaceAll('hunter2-pass', '[가림]');
+    const split = `${TOKEN.slice(0, 12)}\u200b${TOKEN.slice(12)}`;
+    const all = JSON.stringify([
+      peek('Bash', { command: `curl -H "Authorization: Bearer ${TOKEN}" https://example.com` }, redact),
+      peek('Bash', { command: `echo ${split}` }, redact),
+      peek('Bash', { command: 'login hunter2-\u202epass' }, redact),
+      peek('Write', { file_path: '/w/a.ts', content: `const t = '${TOKEN}'` }, redact),
+      // 잘리는 자리에 걸친 값
+      peek('Bash', { command: `${'x'.repeat(ACTIVITY_LIMITS.lineChars - 10)} ${TOKEN}` }, redact),
+    ]);
+    expect(all).not.toContain('ghp_');
+    expect(all).not.toContain(TOKEN.slice(12));
+    expect(all).not.toContain('hunter2');
+    expect(peek('Edit', { file_path: '/w/a.ts', old_string: 'hunter2-pass', new_string: '[가림]' }, redact)).toEqual({ at, lines: [], withheld: 'unknown' });
+  });
+
+  it('제어 문자와 글 방향 문자를 지우고, 지웠다고 알린다(숨긴 글이 있는 명령이 짧은 명령으로 보이지 않게)', () => {
+    expect(peek('Bash', { command: 'echo \u001b[31mred\u001b[0m\u202e\u2066 a\u0007\u0085b\tc' })).toEqual({ at, lines: ['echo red ab  c'], stripped: true });
+    expect(peek('Bash', { command: 'ls \u001b]0;$(rm -rf build)\u0007' })).toEqual({ at, lines: ['ls '], stripped: true });
+    expect(peek('Write', { file_path: '/w/a.ts', content: 'a\r\n\tb\rc' })).toEqual({ at, lines: ['+ a', '+   b', '+ c'] });
+  });
+
+  it('활동 보기(목록에 싣는 꼴)에는 싣지 않고, 지우면 없다', () => {
+    const state = newTerminalActivity();
+    notePermission(state, { tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }, at);
+    expect(JSON.stringify(activityView(state) ?? {})).not.toContain('rm -rf');
+    expect(activityLog(state, { agent: 'main' })).toEqual({ agents: [], permission: { at, lines: ['rm -rf build'] } });
+    clearPermission(state);
+    expect(activityLog(state)).toBeUndefined();
+    // 내용이 없는 도구로 바뀌면 앞 도구의 내용을 남기지 않는다
+    notePermission(state, { tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }, at);
+    notePermission(state, { tool_name: 'WebFetch', tool_input: { url: 'https://example.com' } }, at);
+    expect(activityLog(state)).toBeUndefined();
+  });
+
+  it('권한 문구는 명령이 여러 줄이면 뒤가 더 있다고 적는다', () => {
+    expect(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'git status\nrm -rf build' } })).toBe('Bash 허락 필요: git status …');
+    expect(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'git status\n' } })).toBe('Bash 허락 필요: git status');
   });
 });
 

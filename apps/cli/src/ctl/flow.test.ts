@@ -102,6 +102,23 @@ describe('세션 하나를 처음부터 끝까지', () => {
     expect((await run(['wait', id, '--for', 'done', '--timeout', '1'])).code).toBe(EXIT.timeout);
   });
 
+  it('status: 권한을 물으면 하려는 일을 보이고, 지금 권한의 것이 아니거나 받지 못하면 한 줄만 보인다(ADR-386)', async () => {
+    const at = '2027-01-02T00:00:00.000Z';
+    const session = studio.addSession({ state: 'working', permissionAt: at, terminal: { cli: 'up', waiting: 'permission', message: 'Edit 허락 필요: a.ts' } });
+    const id = session.item.id;
+    const permission = { at, lines: ['- old', '+ n\u202eew\u001b[2J'], truncated: true as const };
+    session.permission = permission;
+    const shown = (await run(['status', id])).out.join('\n');
+    expect(shown).toContain('    - old\n    + new\n    (… 더 있습니다)');
+    expect(JSON.parse((await run(['status', id, '--json'])).out[0]!)).toMatchObject({ permission: { at, lines: ['- old', '+ new'], truncated: true } });
+    session.permission = { ...permission, at: '2027-01-01T00:00:00.000Z' };
+    expect((await run(['status', id])).out.join('\n')).not.toContain('old');
+    session.permission = undefined;
+    const plain = await run(['status', id]);
+    expect(plain.code).toBe(EXIT.ok);
+    expect(plain.out.join('\n')).toContain('permission: Edit 허락 필요: a.ts');
+  });
+
   it('new: --backend·--account·--model은 직접 고름으로 보내고, 규칙일 때는 보내지 않는다', async () => {
     const direct = await run(['new', 'demo', '일', '--backend', 'codex', '--account', 'work', '--model', 'gpt-x']);
     expect(direct.code).toBe(EXIT.ok);

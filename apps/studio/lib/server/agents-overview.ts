@@ -71,6 +71,11 @@ export interface AgentItem {
   sessionMissing?: boolean;
   /** 세션 터미널을 연 세션일 때만(#835): CLI가 떠 있는지, 권한 확인 창에서 사람을 기다리는지 */
   terminal?: AgentTerminalStatus;
+  /**
+   * 권한을 묻기 시작한 시각(ADR-386). 권한을 기다릴 때만 있다. 묻는 내용(명령·코드)은 여기 싣지 않는다: 이 목록은 로그인한 모두가 보고,
+   * 내용은 세션을 만든 사람과 관리자만 보는 활동 기록 통로가 준다. desk는 이 시각으로 받은 내용이 지금 것인지 가린다
+   */
+  permissionAt?: string;
   /** 게이트의 지금 상태와 게이트를 통과한 체크포인트 수(#835). 세션 스냅샷이 없으면 없다 */
   gate?: AgentGateStatus;
   /** 세션 기록의 실행 비용 합(추정, 가격표 기준). 모르면 없다 */
@@ -540,6 +545,8 @@ function evaluate(row: AgentRow, now: number): AgentItem {
   const reason = attention ? reasonOf(row, attention) : undefined;
   const tokens = row.tokens ?? row.snapshot?.tokens;
   const mergePreview = mergePreviewSummary(row.snapshot);
+  const terminal = row.terminal ? terminalStatusOf(row.terminal, row.snapshot, now) : undefined;
+  const permissionAt = terminal?.waiting === 'permission' ? row.snapshot?.terminalAttention?.at : undefined;
   const runningForMs = state === 'working' && row.runningSince ? Math.max(0, now - Date.parse(row.runningSince)) : undefined;
   return {
     kind: row.kind,
@@ -560,7 +567,8 @@ function evaluate(row: AgentRow, now: number): AgentItem {
     ...(state === 'working' ? { activity: activityOf(row.recent ?? []) } : {}),
     ...(row.group ? { group: row.group } : {}),
     ...(row.sessionMissing ? { sessionMissing: true } : {}),
-    ...(row.terminal ? { terminal: terminalStatusOf(row.terminal, row.snapshot, now) } : {}),
+    ...(terminal ? { terminal } : {}),
+    ...(permissionAt ? { permissionAt } : {}),
     ...(row.snapshot ? { gate: gateStatusOf(row.snapshot, row.recent ?? []) } : {}),
     ...(row.costUsd !== undefined ? { costUsd: row.costUsd } : {}),
     // 메인 행의 상태는 이 항목의 실행 상태다. 장부는 실행 상태를 모른다

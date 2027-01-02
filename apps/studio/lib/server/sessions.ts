@@ -151,7 +151,7 @@ import { gateRepeatNotice, gateRepeatView, stepGateRepeat, type GateRepeatState,
 import { isInterruptInput } from './session-terminal-interrupt';
 import { decideSilence, decideStall, decideUsage, EARLY_USAGE_MS, LATE_USAGE_MS, stallIntervalMs } from './session-terminal-usage';
 import { beginTerminalClose, cliEnded, retryRoute, runTerminalClose, terminalRunClosed, terminalRunOpen, turnFailed, violationRoute, type CloseActions } from './session-terminal-close';
-import { activityLog, activityView, cleanModelName, clearActivityLog, newTerminalActivity, noteActivityHook, noteActivityPing, noteCliEnded, noteStatusline, noteToolDenied, noteToolUse, noteTurnEnded, noteTurnStarted, notificationMessage, permissionMessage, type ActivityLogView, type TerminalActivity, type TerminalActivityView } from './terminal-activity';
+import { activityLog, activityView, cleanModelName, clearActivityLog, clearPermission, newTerminalActivity, noteActivityHook, noteActivityPing, noteCliEnded, notePermission, noteStatusline, noteToolDenied, noteToolUse, noteTurnEnded, noteTurnStarted, notificationMessage, permissionMessage, type ActivityLogView, type TerminalActivity, type TerminalActivityView } from './terminal-activity';
 import { agentRows, capabilitiesOf, newAgentLedger, noteAgentSignal, noteAgentUsage, restoreAgentLedger, serializeAgentLedger, type AgentCapabilities, type TerminalAgentLedger, type TerminalAgentRow, type TerminalAgentState } from './terminal-agents';
 import { decideTurnLimit, modelCallsFromOtlp, usageUnverifiable, type ModelCall } from './session-terminal-telemetry';
 import { agentSignalsFromOtlp, type ApiRequestUsage } from './terminal-telemetry';
@@ -7009,14 +7009,18 @@ function clearSettledTerminalAttention(session: Session): void {
  * 터미널의 CLI가 사람을 기다리기 시작했다(Notification 훅, B7). 스냅샷에 남기고 세션 이벤트로 알린다.
  * 알리기만 하고 판정을 바꾸지 않는다 — 여기서 권한을 대신 허락하거나 CLI의 확인 창을 건너뛰지 않는다
  */
-function setTerminalAttention(session: Session, kind: string, message: string): void {
+function setTerminalAttention(session: Session, kind: string, message: string): string {
+  // 앞 권한의 내용은 새 표시와 맞지 않는다. 권한 표시면 부른 쪽이 새로 넣는다(ADR-386)
+  if (session.terminalActivity) clearPermission(session.terminalActivity);
   const at = new Date().toISOString();
   session.snapshot.terminalAttention = { kind, message, at };
   emit(session, { type: 'terminal_attention', kind, message, at });
+  return at;
 }
 
 /** CLI가 다시 움직였다: 사람을 기다림 표시를 푼다(없으면 아무 일도 하지 않는다) */
 function clearTerminalAttention(session: Session): void {
+  if (session.terminalActivity) clearPermission(session.terminalActivity);
   if (!session.snapshot.terminalAttention) return;
   session.snapshot.terminalAttention = undefined;
   emit(session, { type: 'terminal_attention', at: new Date().toISOString() });
@@ -9409,7 +9413,8 @@ function terminalNotification(id: string, input: HookInput): void {
   }
   // 무엇을 묻는지는 PermissionRequest가 안다(도구와 대상, #942). 같은 권한 창을 몇 초 뒤 알리는 Notification의 일반 문구로 덮지 않는다
   if (input.hook_event_name === 'PermissionRequest') {
-    setTerminalAttention(session, kind, permissionMessage(input));
+    const at = setTerminalAttention(session, kind, permissionMessage(input));
+    notePermission((session.terminalActivity ??= newTerminalActivity()), input, at, activityRedactor(session));
     return;
   }
   const current = session.snapshot.terminalAttention;
