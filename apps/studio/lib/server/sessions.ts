@@ -421,6 +421,8 @@ interface Session {
   terminalHookSeq?: number;
   /** 끊는 키 뒤의 정착 대기 타이머(ADR-304). 훅이 오거나 실행이 닫히거나 세션이 멈추면 지운다 */
   terminalInferTimer?: NodeJS.Timeout;
+  /** 권한·되묻기 창에 사람이 답한 뒤 창이 닫혔는지 보는 타이머(ADR-387). 훅이 와도 취소하지 않는다 */
+  promptAnswerTimer?: NodeJS.Timeout;
   /** 에이전트 도구를 거치지 않은 파일 변경(서비스 안에서 명령이 만든 파일 등)을 코드 화면에 알린다 */
   fileWatcher?: FileWatcher;
   /** 내 폴더에서 새로 만든 폴더를 서비스 컨테이너 안에서 옮겼다 되돌린 시각. 그 이동이 다시 변경 알림으로 오는 것을 거른다 */
@@ -6919,10 +6921,11 @@ function interruptInferable(session: Session, run: ActiveRun & { terminal: Termi
  * 서버가 스스로 보내는 끊기(취소·한도 중단)는 이 길을 거치지 않고 실행을 닫는 쪽이 상태를 정리한다
  */
 export function noteHumanTerminalInput(id: string, data: string): void {
-  if (!isInterruptInput(data)) return;
   const session = store.sessions.get(id);
   const run = session ? openTerminalRun(session) : undefined;
-  if (!session || !run || !interruptInferable(session, run)) return;
+  if (!session || !run) return;
+  if (answerablePrompt(session)) return watchPromptAnswer(session, run, isInterruptInput(data));
+  if (!isInterruptInput(data) || !interruptInferable(session, run)) return;
   // 앞 끊기의 기다림이 남아 있으면 이 키를 기준으로 다시 센다
   clearTimeout(session.terminalInferTimer);
   const baseline = session.terminalHookSeq ?? 0;
@@ -6931,14 +6934,61 @@ export function noteHumanTerminalInput(id: string, data: string): void {
     if (session.terminalInferTimer === timer) session.terminalInferTimer = undefined;
     if ((session.terminalHookSeq ?? 0) !== baseline) return;
     const open = openTerminalRun(session);
-    if (!open || open.id !== runId || !interruptInferable(session, open)) return;
-    if (session.snapshot.terminalInferred) return;
-    const at = new Date().toISOString();
-    session.snapshot.terminalInferred = { kind: 'interrupted', at };
-    emit(session, { type: 'terminal_inferred', kind: 'interrupted', at });
+    if (!open || open.id !== runId) return;
+    inferInterrupted(session, open);
   }, TERMINAL_INTERRUPT_SETTLE_MS);
   timer.unref?.();
   session.terminalInferTimer = timer;
+}
+
+function inferInterrupted(session: Session, run: ActiveRun & { terminal: TerminalRunState }): void {
+  if (!interruptInferable(session, run) || session.snapshot.terminalInferred) return;
+  const at = new Date().toISOString();
+  session.snapshot.terminalInferred = { kind: 'interrupted', at };
+  emit(session, { type: 'terminal_inferred', kind: 'interrupted', at });
+}
+
+/** 답한 뒤 창이 닫혔는지 화면을 보는 횟수. CLI가 화면을 늦게 다시 그릴 수 있다 */
+const PROMPT_ANSWER_CHECKS = 3;
+
+/** 사람의 답을 기다리는 창의 표시가 걸린 claude 세션이면 그 표시 */
+function answerablePrompt(session: Session): SessionSnapshot['terminalAttention'] {
+  const attention = session.snapshot.terminalAttention;
+  if (!attention || !TERMINAL_ATTENTION_ALWAYS.has(attention.kind)) return undefined;
+  return terminalCliKind(session) === 'claude' && sessionTerminalCliAlive(session.snapshot.id) ? attention : undefined;
+}
+
+/**
+ * 권한·되묻기 창이 떠 있을 때 사람이 키를 보냈다(ADR-387). 창에서 거절하면 Claude Code는 턴을 끊고 훅을 부르지 않아, 표시가 다음 요청까지 남는다.
+ * 1초 뒤부터 화면을 보고 입력창이 돌아왔으면(창이 닫혔으면) 사람을 기다림 표시를 푼다. 창이 남아 있거나 화면을 읽지 못하면 그대로 둔다.
+ * 끊는 키로 닫았고 그 뒤 훅이 없으면 끊긴 듯함도 건다. 다른 키는 허락인지 거절인지 모르므로 걸지 않는다. 터미널에는 아무것도 보내지 않는다
+ */
+function watchPromptAnswer(session: Session, run: ActiveRun & { terminal: TerminalRunState }, interrupt: boolean): void {
+  // 답은 여러 키일 수 있다(방향키와 Enter). 마지막 키부터 다시 센다
+  clearTimeout(session.promptAnswerTimer);
+  const shown = session.snapshot.terminalAttention;
+  const baseline = session.terminalHookSeq ?? 0;
+  const arm = (left: number): void => {
+    const timer = setTimeout(() => void check(timer, left), TERMINAL_INTERRUPT_SETTLE_MS);
+    timer.unref?.();
+    session.promptAnswerTimer = timer;
+  };
+  const check = async (timer: NodeJS.Timeout, left: number): Promise<void> => {
+    // 그사이 표시가 풀렸거나 다른 창으로 바뀌었거나 실행이 닫혔거나 새 키가 왔으면 그만둔다. 화면을 읽은 뒤에도 다시 본다
+    const same = () => session.promptAnswerTimer === timer && shown !== undefined && session.snapshot.terminalAttention === shown && openTerminalRun(session) === run;
+    if (!same()) return;
+    const input = await sessionTerminalInputState(session.snapshot.id).catch(() => 'unknown' as const);
+    if (!same()) return;
+    session.promptAnswerTimer = undefined;
+    if (input === 'unknown') {
+      if (left > 1) arm(left - 1);
+      return;
+    }
+    run.terminal.humanPromptAt = undefined;
+    clearTerminalAttention(session);
+    if (interrupt && (session.terminalHookSeq ?? 0) === baseline) inferInterrupted(session, run);
+  };
+  arm(PROMPT_ANSWER_CHECKS);
 }
 
 /** 끊긴 듯함(추정)을 지우고 기다리던 정착 타이머도 거둔다. 없으면 아무 일도 하지 않는다 */
