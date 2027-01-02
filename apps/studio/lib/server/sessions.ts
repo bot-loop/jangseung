@@ -119,6 +119,7 @@ import {
   type Aligned,
   type RestoreReason,
 } from './session-git-realign';
+import { limitWaitView, startLimitWait, terminalLimitWaitMs, withLimitWait } from './session-limit-wait';
 import { classifyPrompt, isReadOnlyPrompt, isReadToolFor, readOnlyAfterWork, terminalToolFilePaths } from './session-terminal-classify';
 import { decidePreTool, decidePrompt, takesCheckChanges, type PreToolDeny, type PreToolFacts, type TerminalLimit } from './session-terminal-prompt';
 import {
@@ -6521,6 +6522,8 @@ interface TerminalRunState {
   stallNudgeMax: number;
   /** 이 실행에 이미 보낸 정체 재촉 수. 움직임이 다시 생겨도 되돌리지 않는다(상한은 실행마다 센다) */
   stallNudgesSent: number;
+  /** 사용 한도에 걸렸을 때 CLI가 이어 가기를 기다릴 수 있는 시간(ms, ADR-385). 0이면 꺼짐(기본). 실행을 열 때 읽어 이 실행에만 적용한다 */
+  limitWaitMs: number;
   /** 재촉을 보내기 전 화면 확인이 진행 중이다(같은 재촉을 겹쳐 시작하지 않는다) */
   stallNudgeBusy?: boolean;
   /**
@@ -6823,6 +6826,8 @@ function stopTerminalStallWatch(session: Session): void {
  */
 function checkTerminalStall(session: Session, stallMs: number): void {
   const run = openTerminalRun(session);
+  // 한도를 기다리는 실행은 조용한 것이 맞다(ADR-385). 상한은 기다림이 따로 본다
+  if (run && limitWaitView(session.snapshot.id)) return;
   // 알릴지·재촉할지는 코어가 정한다(ADR-213, ADR-239). 사람 차례(권한 요청·질문·입력 대기)는 재촉하지 않는 사실로 넘긴다
   const step = decideStall({
     openRun: run !== undefined,
@@ -7340,6 +7345,7 @@ async function beginTerminalRun(
     // 정체 감시 주기를 실행을 열기 전에 읽는다(#B5). 값이 잘못됐으면(오타) 실행을 반쯤 열기 전에 던진다
     const stallMs = terminalStallMs();
     const stallNudgeMax = terminalStallNudgeMax();
+    const limitWaitMs = terminalLimitWaitMs();
     // 켜 둔 확인 선언 변경 허용은 사람의 요청이 연 만들기 실행 하나가 가져간다. 읽기만은 게이트를 돌리지 않으므로 남겨 두고, 도구 호출이 연 실행은 가져가지 않는다(ADR-164, ADR-211)
     // 여기서 읽은 값은 "가져갈 실행인가"에만 쓴다. 가져가는 값은 기다림(지문·감시 위반)이 끝난 뒤 실행을 붙이는 동기 구간에서 다시 읽는다(#1848):
     // 기다리는 사이 사람이 끈 허용은 가져가지 않고, 기다리는 사이 새로 켠 허용은 다음 요청에 남긴다
@@ -7361,6 +7367,7 @@ async function beginTerminalRun(
       stallNotified: false,
       stallNudgeMax,
       stallNudgesSent: 0,
+      limitWaitMs,
       cliAtInput: false,
       openedByTool: !fromPrompt,
       openedMs: Date.now(),
@@ -9324,6 +9331,7 @@ async function terminalCliEnded(id: string): Promise<void> {
  * CLI 종료(`terminalCliEnded`)와 같은 꼴로 닫되 늘 **실패로 닫고 되돌린다**(피드백이 없어도 취소가 아니다). 게이트는 돌리지 않는다 —
  * 오류로 끊긴 턴은 일을 마친 것이 아니어서, 돌려 통과시키면 덜 끝난 일이 `done`이 된다. 검사가 도는 중이면 미룬다(그 검사가 닫는다).
  * CLI는 사용 한도가 풀리면 같은 턴을 이어 갈 수 있다. 그때 오는 쓰기 도구 훅이 새 실행을 연다(닫은 실행에는 붙지 않는다).
+ * `JANGSEUNG_TERMINAL_LIMIT_WAIT`를 켜면 Claude Code의 사용 한도만 닫기를 미루고 CLI가 이어 가기를 기다린다(ADR-385, session-limit-wait.ts).
  * 사람 기다림 표시(terminal_attention)는 만들지 않는다 — CLI는 입력 칸에서 쉬고 있고, 닫힌 실행의 실패 결과가 신호다
  */
 async function terminalTurnFailed(id: string, input: HookInput): Promise<void> {
@@ -9335,8 +9343,21 @@ async function terminalTurnFailed(id: string, input: HookInput): Promise<void> {
   const feedback = run?.terminal.lastFeedback;
   const action = turnFailed(session.life, terminalTicketOf(session), run?.terminal.checking ?? false);
   if (!run || action !== 'failed') return;
-  const reason = `API 오류(${apiErrorKind(typeof input.error === 'string' ? input.error : undefined)})로 턴이 끝나 요청을 닫았습니다.${feedback ? `\n\n앞선 검증 결과:\n${clipText(feedback, 4000)}` : ''}`;
-  await run.terminal.serial(() => abandonTerminalRun(session, run, { status: 'failed', reason }));
+  const close = (why: string) => run.terminal.serial(() => abandonTerminalRun(session, run, { status: 'failed', reason: `${why}${feedback ? `\n\n앞선 검증 결과:\n${clipText(feedback, 4000)}` : ''}` }));
+  if (input.error === 'rate_limit' && run.terminal.limitWaitMs > 0 && terminalCliKind(session) === 'claude') {
+    const held = startLimitWait(id, {
+      runId: run.id,
+      maxMs: run.terminal.limitWaitMs,
+      signal: run.cancel.signal,
+      cliAlive: () => sessionTerminalCliAlive(id),
+      notify: (message) => emit(session, { type: 'agent', runId: run.id, event: { type: 'warning', message } }),
+      // 기다린 시간을 정체로 세지 않는다
+      resumed: () => noteTerminalActivity(session, run),
+      close,
+    });
+    if (held) return;
+  }
+  await close(`API 오류(${apiErrorKind(typeof input.error === 'string' ? input.error : undefined)})로 턴이 끝나 요청을 닫았습니다.`);
 }
 
 /**
@@ -9442,7 +9463,7 @@ export function sessionTerminalActivity(id: string): TerminalActivityView | unde
 
 /** 세션의 관문이 부르는 처리들. 세션은 부를 때마다 id로 찾는다(이어서 작업하면 세션 객체가 바뀐다) */
 function terminalGatewayHandlers(id: string): TerminalGatewayHandlers {
-  return pulseAfterCalls({
+  return pulseAfterCalls(withLimitWait(id, {
     // 세션 시작 훅이 이 안내를 받아 간다. CLI가 떴다는 뜻이기도 하다 — 화면은 그때부터 다른 패널의 글을 터미널에 붙여 넣는다
     note: async () => {
       const note = terminalGatewayNote(terminalSession(id).project, sessionTerminalMode());
@@ -9516,7 +9537,7 @@ function terminalGatewayHandlers(id: string): TerminalGatewayHandlers {
       noteTerminalBusy(id);
       return runTerminalTool(id, name, args);
     },
-  });
+  }));
 }
 
 /** 테스트가 관문의 서버 없이 처리만 부르는 자리 */

@@ -312,6 +312,32 @@ describe('명세 파일을 돌린다', () => {
     expect(end.lanes[0]!.waitingHuman).toBeUndefined();
   }, 40_000);
 
+  it('작업이 사용 한도에 걸려도 기다렸다 이어 가면 그 작업이 시도를 쓰지 않고 끝난다(ADR-385)', async () => {
+    process.env.JANGSEUNG_TERMINAL_LIMIT_WAIT = '1';
+    try {
+      const { terminalGatewayHandlersForTest } = await import('./sessions');
+      let id = '';
+      const notes: Array<string | undefined> = [];
+      fake.agent = async (task, turn, work) => {
+        await good(task, turn, work);
+        const gateway = terminalGatewayHandlersForTest(plans.getTaskPlan(id, 'kim').lanes[0]!.sessionId!);
+        await gateway.stopFailure({ hook_event_name: 'StopFailure', error: 'rate_limit' });
+        const waiting = await until(id, (plan) => plan.lanes[0]!.waiting !== undefined);
+        notes.push(waiting.lanes[0]!.waiting, String(waiting.lanes[0]!.waitingHuman));
+        await gateway.notification({ hook_event_name: 'Notification', notification_type: 'quota_auto_resume_fired' });
+      };
+      id = (await start(header + A)).id;
+      const end = await until(id, ended);
+      expect(notes).toEqual([expect.stringContaining('사용 한도에 걸려 CLI가 이어 가기를 기다립니다'), 'undefined']);
+      expect(end.status).toBe('done');
+      expect(fake.turns).toEqual(['a#1']);
+      expect(taskOf(end, 'a').attempts ?? 0).toBe(0);
+      expect(end.lanes[0]!.waiting).toBeUndefined();
+    } finally {
+      delete process.env.JANGSEUNG_TERMINAL_LIMIT_WAIT;
+    }
+  }, 40_000);
+
   it('이어서 돌리면 확인된 작업은 다시 돌지 않고, 시작할 때의 명세로 돈다', async () => {
     fake.agent = async (task, turn, work) => (task === 'a' ? good(task, turn, work) : file('app/b/wrong.txt', 'x', work));
     const created = await start(header + A + B);

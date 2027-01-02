@@ -87,6 +87,7 @@ export function summaryOf(item: DeskItem): Record<string, unknown> {
     ...(item.terminal ? { cli: item.terminal.cli } : {}),
     ...(item.terminal?.waiting ? { waiting: item.terminal.waiting } : {}),
     ...(item.terminal?.inferred ? { inferred: true } : {}),
+    ...(item.terminal?.limitWait ? { limitWait: item.terminal.limitWait } : {}),
     gate: gateOf(item),
     ...(item.attention ? { attention: item.attention } : {}),
     // 세션이 일하는 Git 브랜치(서버가 아는 때만). 서버 글이라 거른다
@@ -494,6 +495,7 @@ export async function status(ctx: Ctx, ref: string): Promise<number> {
   ctx.out(`프로젝트 ${item.projectName} · ${item.backend ?? '-'}${item.model ? ` (${item.model})` : ''}`);
   if (item.branch && clean(item.branch)) ctx.out(`브랜치 ${clean(item.branch)}`);
   ctx.out(`상태   ${PHASE_LABEL[phase]} · 마지막 활동 ${ago(item.lastActivityAt)}`);
+  if (item.terminal?.limitWait) ctx.out(`한도   사용 한도에 걸려 CLI가 이어 가기를 기다립니다(늦어도 ${clean(item.terminal.limitWait.until)}에 닫습니다)`);
   ctx.out(`게이트 ${GATE_LABEL[gateOf(item)]} · 체크포인트 ${item.gate?.checkpoints ?? 0}개`);
   if (checkpoints === undefined) ctx.out(`체크포인트 목록을 읽지 못했습니다(${'error' in detail ? detail.error : '모름'})`);
   else for (const entry of checkpoints.slice(-5)) ctx.out(`  ${entry.shortSha} ${clean(entry.message)}${entry.incomplete ? ` [미완: ${clean(entry.incomplete)}]` : ''}`);

@@ -31,6 +31,15 @@ describe('사이드바 상태', () => {
     expect(agentStatus({ ...inferred, state: 'idle' }).label).toBe('CLI 대기');
   });
 
+  it('사용 한도를 기다리는 작업은 흐린 글이고, 사람을 기다리는 창과 끊긴 듯함이 앞선다(ADR-385)', () => {
+    const limitWait = { since: '2027-01-02T00:00:00.000Z', until: '2027-01-02T06:00:00.000Z' };
+    const held: DeskItem = { ...base, state: 'working', terminal: { cli: 'up', limitWait } };
+    expect(agentStatus(held)).toEqual({ label: '한도 기다림', tone: 'muted' });
+    expect(urgencyRank(held, false)).toBe(0);
+    expect(agentStatus({ ...held, terminal: { cli: 'up', limitWait, waiting: 'permission' } }).label).toBe('권한 대기');
+    expect(agentStatus({ ...held, terminal: { cli: 'up', limitWait, inferred: 'interrupted' } }).label).toBe('끊긴 듯함(추정)');
+  });
+
   it('기다리는 종류마다 다른 글과 색: 권한은 노랑, 답은 보라, 입력 필요는 청록. 쉬며 기다리면 CLI 대기(#921)', () => {
     expect(agentStatus({ ...base, terminal: { cli: 'up', waiting: 'question' } })).toEqual({ label: '답 기다림', tone: 'warn', color: 'purple' });
     expect(agentStatus({ ...base, terminal: { cli: 'up', waiting: 'input' } })).toEqual({ label: '입력 필요', tone: 'warn', color: 'teal' });

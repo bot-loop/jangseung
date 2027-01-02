@@ -257,6 +257,8 @@ export function agentStatus(item: DeskItem, options: { unseen?: boolean } = {}):
   }
   // 사람이 끊은 턴으로 추정한 것(ADR-304): 작업 중이 아니다. 끝났다는 증거도 아니라 흐린 글로 "추정"임을 밝힌다. 다음 훅이 오면 사라진다
   if (item.state === 'working' && item.terminal?.inferred === 'interrupted') return { label: '끊긴 듯함(추정)', tone: 'muted' };
+  // 사용 한도에 걸려 CLI가 이어 가기를 기다린다(ADR-385). 사람이 할 일이 없어 흐린 글이다
+  if (item.state === 'working' && item.terminal?.limitWait) return { label: '한도 기다림', tone: 'muted' };
   if (item.state === 'working') return { label: '작업 중', tone: 'busy' };
   // 샌드박스와 서비스를 띄우는 중(#944). "켜는 중"은 무엇을 켜는지 몰랐다
   if (item.state === 'booting') return { label: '준비 중', tone: 'busy' };

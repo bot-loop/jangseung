@@ -21,6 +21,7 @@ import { cleanDraftText } from './session-terminal-draft';
 import { START_PENDING_MESSAGE, startScreenShown } from './start-screen';
 import type { ActivityContext, ActivityNow, ActivitySubagent, ActivityTodos, ActivityUsage, TerminalActivityView } from './terminal-activity';
 import type { AgentCapabilities, TerminalAgentRow } from './terminal-agents';
+import { limitWaitView, type LimitWaitView } from './session-limit-wait';
 import { overviewSessions, sessionBackend, sessionCapabilities, sessionBranch, sessionChangeSize, sessionGateRepeat, sessionPendingFiles, sessionHistory, sessionTerminalActivity, sessionTerminalAgents } from './sessions';
 import { listTaskPlans } from './task-plans';
 import { totalTokens } from '@/lib/usage';
@@ -167,6 +168,8 @@ export interface AgentTerminalStatus {
    * 실행이 열려 있고 CLI가 떠 있고 사람을 기다리는 창이 없을 때만 싣는다
    */
   inferred?: 'interrupted';
+  /** 사용 한도에 걸려 CLI가 이어 가기를 기다린다(ADR-385). until은 늦어도 닫는 시각이고 한도가 풀리는 시각이 아니다. 실행이 열려 있고 CLI가 떠 있을 때만 */
+  limitWait?: LimitWaitView;
 }
 
 export type AgentWaitingKind = 'permission' | 'question' | 'input' | 'idle';
@@ -472,7 +475,11 @@ function planGroup(id: string): AgentGroup {
 export async function listAgentOverview(user: string): Promise<{ items: AgentItem[]; totals: AgentTotals }> {
   const pricing = tokenPricing(process.env);
   const sessions = withDeskFacts(await overviewSessions(), {
-    terminal: (id) => sessionTerminalPresence(id),
+    terminal: (id) => {
+      const presence = sessionTerminalPresence(id);
+      const limitWait = limitWaitView(id);
+      return presence && limitWait ? { ...presence, limitWait } : presence;
+    },
     // 기록을 읽지 못한 세션(사라진 보관 기록 등)은 비용을 모르는 것으로 둔다. 목록 전체를 실패시키지 않는다
     costUsd: (id) => {
       try {
@@ -640,6 +647,8 @@ export interface TerminalPresence {
   draft?: string;
   /** 지금 터미널의 앞(전경) 프로세스(#1873). 시작 창으로 보일 때만 부른다. 백엔드가 주지 않으면 없다(모름) */
   foreground?: () => 'cli' | 'shell' | 'other' | 'unknown';
+  /** 사용 한도를 기다리는 중이면 그 시각들(ADR-385) */
+  limitWait?: LimitWaitView;
 }
 
 /** 내보낼 "쓰다 만 글": 제어 문자·방향 문자를 뺀다(desk가 화면 줄에 그대로 그리므로 서버도 거른다) */
@@ -662,7 +671,8 @@ export function terminalStatusOf(terminal: TerminalPresence, snapshot: SessionSn
   const message = waiting && attention?.message ? oneLine(attention.message) : undefined;
   // 추정은 열린 실행(snapshot.running)과 떠 있는 CLI가 있고 사람의 창(권한·질문·입력)이 없을 때만 보인다. 닫힌 실행에 남은 표시는 내보내지 않는다
   const inferred = terminal.cliAlive && snapshot?.running === true && snapshot.terminalInferred && (!waiting || waiting === 'idle') ? snapshot.terminalInferred.kind : undefined;
-  return { cli: terminal.cliAlive ? 'up' : 'down', ...(waiting ? { waiting } : {}), ...(message ? { message } : {}), ...(inferred ? { inferred } : {}), ...(draftOf(terminal.draft) ? { draft: draftOf(terminal.draft) } : {}) };
+  const limitWait = terminal.cliAlive && snapshot?.running === true ? terminal.limitWait : undefined;
+  return { cli: terminal.cliAlive ? 'up' : 'down', ...(waiting ? { waiting } : {}), ...(message ? { message } : {}), ...(inferred ? { inferred } : {}), ...(limitWait ? { limitWait } : {}), ...(draftOf(terminal.draft) ? { draft: draftOf(terminal.draft) } : {}) };
 }
 
 /**
