@@ -50,6 +50,17 @@ describe('터미널 상태', () => {
   });
 });
 
+describe('권한을 묻기 시작한 시각(ADR-386)', () => {
+  const at = '2026-10-22T11:00:00.000Z';
+  const ask = (kind: string, cliAlive = true) => item(source({ snapshot: snapshot({ terminalAttention: { kind, message: 'Bash 허락 필요: ls', at } }), terminal: { cliAlive } }));
+
+  it('권한을 기다릴 때만 싣는다', () => {
+    expect(ask('permission_prompt').permissionAt).toBe(at);
+    expect(ask('elicitation_dialog').permissionAt).toBeUndefined();
+    expect(ask('permission_prompt', false).permissionAt).toBeUndefined();
+  });
+});
+
 describe('게이트 상태', () => {
   it('기록이 없으면 none이고, 게이트를 통과한 체크포인트만 센다(세션 시작 체크포인트는 빼고)', () => {
     expect(item(source()).gate).toEqual({ state: 'none', checkpoints: 0 });

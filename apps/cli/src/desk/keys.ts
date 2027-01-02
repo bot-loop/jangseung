@@ -58,7 +58,7 @@ import { openSwitcher, switcherKey, switcherPaste, type SwitcherState } from './
 import type { Sprite } from './sprite';
 import type { Theme } from './theme';
 import { allSlots, allPanes, bringSession, createTab, currentTab, cycleTab, isShellId, moveTab, openSession, renameTab, showSpace, showTab, SLOT_COUNT, type LastTab, type TabMeta, type TabPanes } from './tabs';
-import type { DeskAccountLimits, DeskItem, DeskLimits, DeskSpend } from './types';
+import type { DeskAccountLimits, DeskItem, DeskLimits, DeskSpend, PermissionPeekView } from './types';
 
 export { isShellId, SHELL_ID, SLOT_COUNT } from './tabs';
 
@@ -257,6 +257,8 @@ export interface DeskState {
   sprites?: Readonly<Record<string, Sprite>>;
   /** 세션 id마다의 사용량 한도(카드 막대). 없으면 막대를 그리지 않는다 */
   limits?: Readonly<Record<string, DeskLimits>>;
+  /** 세션 id → 지금 권한을 묻는 도구의 내용(ADR-386). 권한이 풀리면 지운다 */
+  permissions?: Readonly<Record<string, PermissionPeekView>>;
   /** 움짤 시계(ms, #902). 카드 그림은 이 시각의 프레임을 그린다. 없으면 첫 프레임이다 */
   spriteClock?: number;
   /** 있으면 카드 그림을 Kitty 그래픽으로 그린다(Ghostty·kitty). desk가 보낸 이미지를 들고 있다 */

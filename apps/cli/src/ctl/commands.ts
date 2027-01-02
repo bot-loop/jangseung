@@ -4,6 +4,7 @@
  */
 import { StudioRequestError, type StudioClient } from '../desk/client';
 import { concurrentUsage, concurrentUsageOf, concurrentUsageText, type ConcurrentUsage } from '../desk/concurrent-usage';
+import { asksPermission, peekFor, peekNotes } from '../desk/permission-peek';
 import { cleanText } from '../desk/screen';
 import { markOf, pasteText, PASTE_START, PASTE_END, reacted, typeBlock, type Mark } from '@jangseung/phone-client/shared';
 import type { DeskAccountLimits, DeskItem, DeskProject } from '../desk/types';
@@ -445,7 +446,7 @@ export async function read(ctx: Ctx, ref: string, options: { lines?: number; raw
 export async function status(ctx: Ctx, ref: string): Promise<number> {
   const item = await findSession(ctx, ref);
   // 체크포인트·지금 변경은 세션 기록이 있을 때만 있다. 못 읽은 것은 "없음"이 아니라 "모름"으로 적는다
-  const [detail, live, everyone, accounts] = await Promise.all([
+  const [detail, live, everyone, accounts, permission] = await Promise.all([
     ctx.client.session(item.id).then(
       (value) => ({ value }),
       (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
@@ -457,6 +458,8 @@ export async function status(ctx: Ctx, ref: string): Promise<number> {
     // 동시 실행 알림(#1579)에만 쓴다. 못 읽으면 알림을 싣지 않는다
     sessionsOf(ctx).catch(() => undefined),
     limitAccountsOf(ctx.client),
+    // 권한을 묻는 내용(ADR-386). 옛 스튜디오거나 볼 권한이 없으면 무엇을 묻는지 한 줄만 보인다
+    asksPermission(item) ? ctx.client.agentActivity(item.id).then((log) => peekFor(item, log.permission), () => undefined) : undefined,
   ]);
   const concurrent = everyone && accounts ? concurrentUsageOf(item, concurrentUsage(everyone, accounts, Date.now())) : undefined;
   const checkpoints = 'value' in detail ? detail.value.checkpoints : undefined;
@@ -486,6 +489,7 @@ export async function status(ctx: Ctx, ref: string): Promise<number> {
       ...(item.tokens ? { tokens: item.tokens } : {}),
       ...(item.costUsd === undefined ? {} : { costUsd: item.costUsd }),
       ...(item.mergePreview ? { mergePreview: item.mergePreview } : {}),
+      ...(permission ? { permission } : {}),
       needsAttention: needs,
     });
     return EXIT.ok;
@@ -509,6 +513,10 @@ export async function status(ctx: Ctx, ref: string): Promise<number> {
   if (concurrent) ctx.out(`사용량 알림: ${concurrentUsageText({ running: concurrent.running.length, usedPercent: concurrent.usedPercent, window: concurrent.window })}`);
   ctx.out(needs.length === 0 ? '확인 필요 없음' : `확인 필요 ${needs.length}건`);
   for (const line of needs) ctx.out(`  - ${line}`);
+  if (permission) {
+    ctx.out('허락을 기다리는 내용(답은 그 세션의 터미널에서 합니다)');
+    for (const line of [...permission.lines, ...peekNotes(permission).map((note) => `(${note})`)]) ctx.out(`    ${line}`);
+  }
   for (const unknown of item.mergePreview?.unknown ?? []) ctx.out(`병합 확인 못 함: 세션 ${clean(unknown.peerLabel) || unknown.peer}(${clean(unknown.reason)}) — 충돌 없음이 아닙니다`);
   return EXIT.ok;
 }

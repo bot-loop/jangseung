@@ -5,7 +5,7 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { DeskItem } from '../desk/types';
+import type { DeskItem, PermissionPeekView } from '../desk/types';
 
 export const FAKE_TOKEN = 'fake-local-token';
 const PASTE_START = '\x1b[200~';
@@ -23,6 +23,8 @@ export interface FakeSession {
   startKeys: string[][];
   /** 받아들인 요청 */
   requests: string[];
+  /** 권한을 묻는 도구의 내용. 없으면 활동 기록 통로가 404다(옛 스튜디오) */
+  permission?: PermissionPeekView;
   /** 터미널을 못 여는 까닭(권한 없음 등). 있으면 터미널 통로가 닫힘으로만 답한다 */
   closed?: string;
   /** 인증을 켠 서버로 시험할 때 이 세션을 만든 사람. 다른 사람이 터미널에 쓰려 하면 403 */
@@ -249,6 +251,7 @@ export class FakeStudio {
         return json(200, { ok: true });
       }
       if (sub === '' && req.method === 'GET') return json(200, { id: session.item.id, status: 'ready', running: false, checkpoints: [{ sha: 'abc1234def', shortSha: 'abc1234', message: '로그인 추가', createdAt: new Date().toISOString(), files: ['src/a.ts'], verify: 'full' }] });
+      if (sub === '/agents/activity') return session.permission ? json(200, { agents: [], permission: session.permission }) : json(404, { error: 'not found' });
       if (sub === '/changes') return json(200, { files: [{ file: 'src/b.ts', change: 'modified', added: 3, removed: 1 }], truncated: false });
       if (sub === '/terminal/start-keys' && req.method === 'POST') {
         const body = await this.#body(req);

@@ -25,6 +25,7 @@ import { captureScreenText, cleanField, cleanNoteText, createNoteRedactor, creat
 import { cliVersion } from '../install-mode';
 import { applyListing, listingFailed, type FolderEffect, type FolderState } from './folder';
 import { PaneTerminal } from './pane';
+import { asksPermission, peekFor } from './permission-peek';
 import { ExecServer, deskExecDir, type ExecHost, type ShellInfo } from './exec-socket';
 import { planShell } from './shell-integration';
 import { ShellExec, type ExecRequest } from './shell-exec';
@@ -795,6 +796,8 @@ export class DeskApp {
   #activityTimer: NodeJS.Timeout | undefined;
   /** 활동 기록을 받는 중인 세션 id(세션마다 겹친 요청을 막는다) */
   readonly #activityFetching = new Set<string>();
+  /** 내용을 이미 물어본 권한: 세션 id → 권한 표시의 시각(ADR-386) */
+  #permissionAsked: ReadonlyMap<string, string> = new Map();
   /** 지난번에 받기로 한 세션 id. 새로 들어온 세션은 바로 받는다 */
   #activityPolled = new Set<string>();
   /** 작업 나누기 화면의 계획을 받는 중(앞 요청이 끝나기 전에 또 받지 않는다) */
@@ -4142,8 +4145,40 @@ export class DeskApp {
       this.#slotsChanged();
       this.#saveLayout();
     }
+    this.#syncPermissions();
     this.#reopenResumed(items);
     this.#clearSeen();
+    this.#scheduleRender();
+  }
+
+  /** 권한을 묻는 세션의 내용을 받는다(ADR-386). 권한이 풀렸거나 다른 권한으로 바뀐 것은 바로 지운다. 한 권한에 한 번만 묻는다 */
+  #syncPermissions(): void {
+    const asking = this.#state.items.filter(asksPermission);
+    const entries = asking.flatMap((item) => {
+      const peek = peekFor(item, this.#state.permissions?.[item.id]);
+      return peek ? [[item.id, peek] as const] : [];
+    });
+    this.#state = { ...this.#state, permissions: Object.fromEntries(entries) };
+    const before = this.#permissionAsked;
+    this.#permissionAsked = new Map(asking.map((item) => [item.id, item.permissionAt]));
+    for (const item of asking) if (before.get(item.id) !== item.permissionAt) void this.#loadPermission(item.id);
+  }
+
+  async #loadPermission(id: string): Promise<void> {
+    const load = this.#client.agentActivity;
+    if (!load) return;
+    let raw: unknown;
+    try {
+      raw = (await load.call(this.#client, id)).permission;
+    } catch {
+      // 옛 스튜디오거나 볼 권한이 없다. 무엇을 묻는지 한 줄(terminal.message)은 목록에 있다
+      return;
+    }
+    // 받는 사이 권한이 풀렸거나 바뀌었으면 버린다
+    const item = this.#state.items.find((entry) => entry.id === id);
+    const peek = item && peekFor(item, raw);
+    if (this.#restored || !peek) return;
+    this.#state = { ...this.#state, permissions: { ...this.#state.permissions, [id]: peek } };
     this.#scheduleRender();
   }
 

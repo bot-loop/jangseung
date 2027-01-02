@@ -39,6 +39,8 @@ export interface DeskItem {
    * 옛 서버는 권한만 준다
    */
   terminal?: { cli: 'up' | 'down'; waiting?: 'permission' | 'question' | 'input' | 'idle'; message?: string; draft?: string; inferred?: 'interrupted'; limitWait?: { since: string; until: string } };
+  /** 권한을 묻기 시작한 시각(ADR-386). 권한을 기다릴 때만 있다. 묻는 내용은 활동 기록 통로로 따로 받는다. 옛 서버는 주지 않는다 */
+  permissionAt?: string;
   /** 게이트: 지금 검증 중인가, 마지막 판정, 체크포인트 수 */
   gate?: { state: 'verifying' | 'passed' | 'failed' | 'none'; checkpoints: number; passedStages?: number };
   /** 세션 누적 비용(달러) */
@@ -708,6 +710,20 @@ export interface AgentActivityLogView {
 
 export interface ActivityLogView {
   agents: AgentActivityLogView[];
+  /** 지금 권한을 묻는 도구의 내용(ADR-386). 묻지 않거나 옛 서버면 없다 */
+  permission?: PermissionPeekView;
+}
+
+/** 권한을 묻는 도구가 하려는 일: 셸이면 명령, 고치기면 `- `·`+ `를 붙인 바뀌는 줄 */
+export interface PermissionPeekView {
+  /** 권한 표시의 시각. 목록의 permissionAt과 같을 때만 쓴다 */
+  at: string;
+  lines: string[];
+  truncated?: true;
+  /** 보이지 않는 글자를 지웠다 */
+  stripped?: true;
+  /** 내용을 싣지 않은 까닭 */
+  withheld?: ActivityWithheldView;
 }
 
 /** 휴대폰 연결의 상태(스튜디오 GET /api/phone). 짝 맺은 기기와 귀가 열린 주소 */

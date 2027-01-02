@@ -10,9 +10,10 @@ import type { DeskState } from './keys';
 import { cleanText, fit, fitAnsi, stringWidth, type Rect } from './screen';
 import { agentStatus, attentionKind, backendLabel, compactTokens, deniedWrites, deskSessions, deskSpaces, detailLines, gateStatus, headStatus, lastSignal, STALE_FAILURE_MS, subagentName, titleTails, toolLabel, toolLineLabel, totalTokens, type StatusBadge } from './sidebar';
 import type { KittyImages } from './kitty';
+import { peekRows } from './permission-peek';
 import { defaultSprite, frameAt, spriteLines, subagentSprite, type Sprite } from './sprite';
 import { BOLD, DEFAULT_THEME, fg, RESET, type ColorToken, type Theme } from './theme';
-import type { DeskAgent, DeskItem, DeskLimits, DeskLimitWindow } from './types';
+import type { DeskAgent, DeskItem, DeskLimits, DeskLimitWindow, PermissionPeekView } from './types';
 import { badge, bar, box, contextColor, spread, statusColor, statusText, TONE_COLOR, wrapWords } from './widgets';
 
 /** 카드 두 열을 놓는 카드 폭의 하한 */
@@ -546,6 +547,10 @@ function factsLine(item: DeskItem, width: number, theme: Theme): string {
   return parts.length ? compose(parts.flatMap((segs, at) => (at ? [SEP, ...segs] : segs)), width, theme) : '';
 }
 
+/** 권한을 묻는 내용을 카드에 보이는 줄 수. 고른 카드는 서버가 준 것을 다 보인다 */
+const PEEK_SHOWN = 3;
+const PEEK_SELECTED = 6;
+
 export interface CardInput {
   item: DeskItem;
   selected: boolean;
@@ -556,6 +561,8 @@ export interface CardInput {
   /** 같은 프로젝트에 제목이 같은 세션이 있을 때 제목 뒤에 붙이는 날짜나 id(`titleTails`, #1931). 제목이 넘치면 제목을 줄이고 꼬리는 남긴다 */
   tail?: string;
   limits?: DeskLimits;
+  /** 권한을 묻는 도구의 내용(ADR-386). 지금 묻는 권한의 것이 아니면 그리지 않는다 */
+  permission?: PermissionPeekView;
   /** 한도 경고 줄 자리. 이 화면의 카드 하나라도 경고가 있으면 모든 카드에 둔다(#934) */
   withLimits: boolean;
   /** 할 일·문맥 줄 자리. 없으면 이 카드에 그 값이 있을 때만 둔다(#921) */
@@ -590,7 +597,7 @@ export function cardLines(card: CardInput, width: number, theme: Theme = DEFAULT
     theme,
   ).trimEnd();
   const title = `${left} ${badge(backendLabel(item.backend), theme)}${card.slot ? `${fg(theme, 'accent')} 칸${card.slot}${RESET}` : ''}${card.flagged ? ` ${fg(theme, 'yellow')}!${RESET}` : ''}`;
-  const body = [spread(title, right, text, rightWidth), nowLine(item, text, theme, now)];
+  const body = [spread(title, right, text, rightWidth), nowLine(item, text, theme, now), ...peekRows(item, card.permission, text, theme, card.selected ? PEEK_SELECTED : PEEK_SHOWN)];
   if (withProgress) body.push(progressLine(item, text, theme, now));
   const subagents = subagentLines(item, text, theme, now, card.selected);
   body.push(...subagents);
@@ -703,9 +710,10 @@ interface LineSlots {
   limits: boolean;
   progress: boolean;
   last: boolean;
+  peek: boolean;
 }
-/** 높이가 모자랄 때 줄을 빼는 차례: 마지막 답, 할 일·문맥, 한도 경고 */
-const DROP_ORDER: ReadonlyArray<keyof LineSlots> = ['last', 'progress', 'limits'];
+/** 높이가 모자랄 때 줄을 빼는 차례: 마지막 답, 할 일·문맥, 한도 경고, 권한을 묻는 내용 */
+const DROP_ORDER: ReadonlyArray<keyof LineSlots> = ['last', 'progress', 'limits', 'peek'];
 
 export interface SpaceScreen {
   /** 본문 자리에 놓을 줄. 줄마다 정확히 본문 폭이다 */
@@ -754,12 +762,14 @@ export function spaceScreen(state: DeskState, rect: Rect, now = Date.now()): Spa
     limits: spaceSessions.some((item) => limitWarning(state.limits?.[item.id], item, 80, theme, now) !== ''),
     progress: spaceSessions.some((item) => Boolean((item.todos && item.todos.total > 0) || item.context)),
     last: spaceSessions.some((item) => Boolean(item.lastMessage)),
+    peek: spaceSessions.some((item) => state.permissions?.[item.id] !== undefined),
   };
   const draw = (with_: LineSlots, minRows: (at: number) => number, folded = false) =>
     space.sessions.map((index, at) => {
       const item = sessions[index]!;
       const slot = slotOf.get(item.id);
       const limits = state.limits?.[item.id];
+      const permission = with_.peek ? state.permissions?.[item.id] : undefined;
       const sprite = spriteFor(item, state.sprites);
       const art = { frame: frameAt(sprite, state.spriteClock ?? 0), ...(state.kitty ? { kitty: state.kitty } : {}) };
       return {
@@ -779,6 +789,7 @@ export function spaceScreen(state: DeskState, rect: Rect, now = Date.now()): Spa
             ...(slot ? { slot } : {}),
             ...(tails.has(item.id) ? { tail: tails.get(item.id) } : {}),
             ...(limits ? { limits } : {}),
+            ...(permission ? { permission } : {}),
           },
           cardWidth,
           theme,
