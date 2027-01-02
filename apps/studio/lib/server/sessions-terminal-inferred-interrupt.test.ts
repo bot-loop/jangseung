@@ -27,6 +27,11 @@ const fake = vi.hoisted(() => ({
   interrupts: [] as string[],
   /** 세션 터미널에 CLI가 떠 있는가 */
   cliAlive: true,
+  /** 화면에서 읽은 입력창. 권한·되묻기 창이 떠 있으면 unknown이다 */
+  input: 'unknown' as 'empty' | 'typed' | 'unknown',
+  inputReads: 0,
+  /** 화면 읽기를 붙잡아 둔다. 읽는 사이에 일어난 일을 만들 때 쓴다 */
+  inputHold: undefined as Promise<void> | undefined,
   /** 서비스가 떠 있는 주소(시험마다 계약을 내놓는 작은 서버) */
   serviceUrl: 'http://127.0.0.1:1',
 }));
@@ -90,13 +95,18 @@ vi.mock('./session-terminal', () => ({
   },
   noteSessionTerminalCli: () => {},
   sessionTerminalCliAlive: () => fake.cliAlive,
+  sessionTerminalInputState: async () => {
+    fake.inputReads += 1;
+    await fake.inputHold;
+    return fake.input;
+  },
   sessionTerminalMode: () => 'container',
   warnSessionTerminal: () => {},
   terminalPause: () => undefined,
 }));
 
 import { terminalStatusOf } from './agents-overview';
-import { cancelRun, createSession, getSnapshot, noteHumanTerminalInput, openTerminalRunId, sessionTerminalTarget, stopSession, subscribe, terminalGatewayHandlersForTest } from './sessions';
+import { cancelRun, createSession, getSnapshot, noteHumanTerminalInput, openTerminalRunId, sessionTerminalActivityLog, sessionTerminalTarget, stopSession, subscribe, terminalGatewayHandlersForTest } from './sessions';
 
 const saved = { mode: process.env.JANGSEUNG_MODE, auth: process.env.JANGSEUNG_AUTH, sessions: process.env.JANGSEUNG_SESSIONS_DIR, experimental: process.env.JANGSEUNG_EXPERIMENTAL, usage: process.env.JANGSEUNG_USAGE_DIR };
 
@@ -127,6 +137,9 @@ beforeEach(async () => {
   fake.startHold = undefined;
   fake.holdWord = undefined;
   fake.hold = undefined;
+  fake.input = 'unknown';
+  fake.inputReads = 0;
+  fake.inputHold = undefined;
   fake.interrupts = [];
   fake.cliAlive = true;
   await serveContract();
@@ -426,5 +439,138 @@ describe('끊긴 듯함(추정) 표시 (ADR-304)', () => {
     noteHumanTerminalInput(session.id, ESC);
     await sleep(SETTLE);
     expect(session.ofType('terminal_inferred')).toHaveLength(1);
+  }, 30_000);
+});
+
+describe('권한·되묻기 창에 사람이 답한 뒤 (ADR-387)', () => {
+  const ask = (session: Opened, command = 'rm -rf build') => session.gateway.notification({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command } });
+  const attentionOf = (session: Opened) => getSnapshot(session.id)!.terminalAttention;
+  const peekOf = (session: Opened) => sessionTerminalActivityLog(session.id, 'main').permission;
+  async function asking(): Promise<Opened> {
+    const session = await open();
+    await openRunWithEdit(session);
+    await ask(session);
+    expect(statusOf(session.id).waiting).toBe('permission');
+    return session;
+  }
+
+  it('Esc·Ctrl-C로 거절해 입력창이 돌아오면 권한 대기와 그 내용을 지우고 끊긴 듯함으로 바꾼다. 실행은 열어 둔다', async () => {
+    for (const key of [ESC, CTRL_C]) {
+      const session = await asking();
+      fake.input = 'empty';
+      noteHumanTerminalInput(session.id, key);
+      await sleep(300);
+      expect(attentionOf(session)).toBeDefined();
+      await until('표시 풀림', () => attentionOf(session) === undefined);
+      expect(peekOf(session)).toBeUndefined();
+      expect(statusOf(session.id)).toEqual({ cli: 'up', inferred: 'interrupted' });
+      expect(openTerminalRunId(session.id)).toBeDefined();
+      expect(session.ofType('run_finished')).toEqual([]);
+      expect(session.ofType('reverted')).toEqual([]);
+      // 권한 창이 닫혔으니 그 뒤의 입력 대기 알림은 입력창 신호다
+      await session.gateway.notification({ hook_event_name: 'Notification', notification_type: 'idle_prompt' });
+      expect(statusOf(session.id).waiting).toBe('idle');
+      fake.input = 'unknown';
+    }
+  }, 30_000);
+
+  it('번호나 Enter로 답하면 표시만 푼다. 허락인지 거절인지 모르므로 끊긴 듯함으로 보지 않는다', async () => {
+    for (const key of ['4', '\r']) {
+      const session = await asking();
+      // 사람이 벌써 다음 글을 쓰고 있어도 입력창은 돌아온 것이다
+      fake.input = 'typed';
+      noteHumanTerminalInput(session.id, key);
+      await until('표시 풀림', () => attentionOf(session) === undefined);
+      expect(statusOf(session.id)).toEqual({ cli: 'up' });
+      expect(inferredOf(session)).toBeUndefined();
+      fake.input = 'unknown';
+    }
+  }, 30_000);
+
+  it('창이 남아 있거나 화면을 읽지 못하면 그대로 두고, 세 번까지만 본다', async () => {
+    const session = await asking();
+    noteHumanTerminalInput(session.id, '\x1b[B');
+    await sleep(3 * 1_000 + 1_500);
+    expect(statusOf(session.id).waiting).toBe('permission');
+    expect(peekOf(session)?.lines).toEqual(['rm -rf build']);
+    expect(fake.inputReads).toBe(3);
+  }, 30_000);
+
+  it('화면이 늦게 바뀌어도 푼다. 그사이 권한 알림이 와도 마찬가지다', async () => {
+    const session = await asking();
+    noteHumanTerminalInput(session.id, '4');
+    await session.gateway.notification({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+    await until('첫 확인', () => fake.inputReads === 1);
+    expect(attentionOf(session)).toBeDefined();
+    fake.input = 'empty';
+    await until('표시 풀림', () => attentionOf(session) === undefined);
+  }, 30_000);
+
+  it('그사이 다음 권한 창이 뜨면 그 표시를 지우지 않는다', async () => {
+    const session = await asking();
+    fake.input = 'empty';
+    noteHumanTerminalInput(session.id, '1');
+    await sleep(20);
+    await ask(session, 'rm -rf dist');
+    await sleep(SETTLE);
+    expect(statusOf(session.id).waiting).toBe('permission');
+    expect(peekOf(session)?.lines).toEqual(['rm -rf dist']);
+  }, 30_000);
+
+  it('키를 이어서 누르면 마지막 키부터 세고, 끊는 키 뒤 훅이 왔으면 끊긴 듯함으로 보지 않는다', async () => {
+    const session = await asking();
+    fake.input = 'empty';
+    noteHumanTerminalInput(session.id, '\x1b[B');
+    await sleep(700);
+    noteHumanTerminalInput(session.id, ESC);
+    await sleep(600);
+    expect(attentionOf(session)).toBeDefined();
+    await session.gateway.notification({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+    await until('표시 풀림', () => attentionOf(session) === undefined);
+    expect(inferredOf(session)).toBeUndefined();
+    expect(fake.inputReads).toBe(1);
+  }, 30_000);
+
+  it('화면을 읽는 사이 다음 창이 뜨거나 새 키가 오면 읽은 결과를 쓰지 않는다', async () => {
+    for (const between of ['창', '키'] as const) {
+      const session = await asking();
+      const reads = fake.inputReads;
+      let release = () => {};
+      fake.inputHold = new Promise((resolve) => (release = resolve));
+      fake.input = 'empty';
+      noteHumanTerminalInput(session.id, '1');
+      await until('화면 읽기', () => fake.inputReads === reads + 1);
+      if (between === '창') await ask(session, 'rm -rf dist');
+      else noteHumanTerminalInput(session.id, '\x1b[B');
+      release();
+      await sleep(100);
+      expect(peekOf(session)?.lines).toEqual([between === '창' ? 'rm -rf dist' : 'rm -rf build']);
+      expect(statusOf(session.id).waiting).toBe('permission');
+      if (between === '키') await until('표시 풀림', () => attentionOf(session) === undefined);
+    }
+  }, 30_000);
+
+  it('입력 대기 표시는 키를 보내도 풀지 않고 화면도 읽지 않는다', async () => {
+    const session = await open();
+    await openRunWithEdit(session);
+    await session.gateway.notification({ hook_event_name: 'Notification', notification_type: 'idle_prompt' });
+    fake.input = 'typed';
+    noteHumanTerminalInput(session.id, 'h');
+    await sleep(SETTLE);
+    expect(statusOf(session.id).waiting).toBe('idle');
+    expect(fake.inputReads).toBe(0);
+  }, 30_000);
+
+  it('CLI가 떠 있지 않거나 세션이 멈추면 화면을 읽지 않는다', async () => {
+    const down = await asking();
+    fake.cliAlive = false;
+    noteHumanTerminalInput(down.id, ESC);
+    fake.cliAlive = true;
+    const stopped = await asking();
+    noteHumanTerminalInput(stopped.id, ESC);
+    await stopSession(stopped.id);
+    await sleep(SETTLE);
+    expect(fake.inputReads).toBe(0);
+    expect(attentionOf(down)).toBeDefined();
   }, 30_000);
 });
