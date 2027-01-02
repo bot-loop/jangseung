@@ -1,10 +1,21 @@
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadDeskLayout, saveDeskLayout, type DeskLayout } from './config';
 import { createTabsStore, TABS_FILE } from './tabs-store';
 import type { SavedTab, TabsSnapshot } from './tabs';
+
+/** 이 이름으로 끝나는 파일의 쓰기만 실패한다 */
+const disk = vi.hoisted(() => ({ full: undefined as string | undefined }));
+vi.mock('@jangseung/spec/durable-write', async (original) => {
+  const real = await original<typeof import('@jangseung/spec/durable-write')>();
+  const writeDurableSync: typeof real.writeDurableSync = (file, ...rest) => {
+    if (disk.full && file.endsWith(disk.full)) throw new Error('ENOSPC');
+    real.writeDurableSync(file, ...rest);
+  };
+  return { ...real, writeDurableSync };
+});
 
 /** 0.7.0의 loadDeskLayout·saveDeskLayout을 그대로 옮긴 것(옛 판의 읽고 다시 저장하기). config.ts가 바뀌어도 이 셈은 옛 판 그대로여야 한다 */
 function oldDeskRoundTrip(dir: string, change: (layout: any) => void = () => {}): void {
@@ -36,7 +47,10 @@ let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'desk-tabs-'));
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  disk.full = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const store = () => createTabsStore(dir, { load: () => loadDeskLayout(dir), save: (layout: DeskLayout) => saveDeskLayout(dir, layout) });
 const read = () => JSON.parse(readFileSync(join(dir, TABS_FILE), 'utf8'));
@@ -195,8 +209,7 @@ describe('desk-tabs.json(#2008, ADR-375)', () => {
   it('탭 파일을 쓰지 못하면 배치 파일도 바꾸지 않고 던진다', () => {
     store().save(snapshot(two()));
     const before = readFileSync(join(dir, 'desk-state.json'), 'utf8');
-    // 옆 파일 자리에 폴더가 있으면 탭 파일을 쓸 수 없다
-    mkdirSync(join(dir, `${TABS_FILE}.${process.pid}.tmp`));
+    disk.full = TABS_FILE;
     expect(() => store().save(snapshot([tab('t1', { slots: ['zz'] })]))).toThrow();
     expect(readFileSync(join(dir, 'desk-state.json'), 'utf8')).toBe(before);
   });

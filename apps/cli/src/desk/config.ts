@@ -3,7 +3,8 @@
  * 설정의 잘못된 값은 기본값으로 두고 무엇이 틀렸는지 돌려준다(desk가 아래 줄에 알린다). 배치는 깨졌으면 버린다
  */
 import { pickDataPathIn } from '@jangseung/spec/data-dirs';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { setAsideBroken, writeDurableSync } from '@jangseung/spec/durable-write';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { PaneLayout } from './screen';
@@ -156,17 +157,11 @@ export function loadDeskConfig(dir: string): { config: DeskConfig; warnings: str
 
 /**
  * 설정 화면(#890)에서 바꾼 값을 desk.json에 쓴다. 받은 값만 바꾸고 파일에 있던 다른 값(모르는 키 포함)은 그대로 둔다.
- * 파일이 없거나 JSON 객체가 아니면 받은 값으로 새로 쓴다. 쓰다 끊겨도 앞 파일이 깨지지 않게 옆 파일에 쓰고 바꿔 단다. 실패하면 던진다
+ * 파일이 없으면 받은 값으로 새로 쓴다. 읽지 못하거나 JSON 객체가 아니면 그 파일을 `desk.json.broken`으로 옮기고 새로 쓴다(손으로 적은 값을 되찾을 수 있게). 실패하면 던진다
  */
 export function saveDeskConfig(dir: string, patch: DeskConfig): void {
-  let current: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(pickDataPathIn(dir, CONFIG_FILE), 'utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed as Record<string, unknown>;
-  } catch {
-    // 없거나 깨진 파일은 새로 쓴다
-  }
-  const next: Record<string, unknown> = { ...current };
+  const { values, problem } = readConfigFile(dir);
+  const next: Record<string, unknown> = { ...values };
   for (const [key, value] of Object.entries(patch) as Array<[keyof DeskConfig, DeskConfig[keyof DeskConfig]]>) {
     if (value === undefined) continue;
     // 기능은 바꾼 것만 고치고 파일에 있던 나머지는 남긴다
@@ -176,9 +171,8 @@ export function saveDeskConfig(dir: string, patch: DeskConfig): void {
   }
   const file = pickDataPathIn(dir, CONFIG_FILE);
   mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`);
-  renameSync(temp, file);
+  if (problem) setAsideBroken(file);
+  writeDurableSync(file, `${JSON.stringify(next, null, 2)}\n`);
 }
 
 /** 밖 터미널이 24비트 색을 그리는가. 설정이 앞서고, auto면 COLORTERM을 본다(truecolor·24bit가 아니면 256색으로 낮춘다) */
@@ -210,11 +204,9 @@ export function loadDeskLayout(dir: string): DeskLayout | undefined {
   return { layout, slots, focus, zoom: values.zoom === true, sidebarHidden: values.sidebarHidden === true, ...(flagged ? { flagged } : {}), ...(unseenDone ? { unseenDone } : {}) };
 }
 
-/** 배치를 쓴다. 쓰다 끊겨도 앞 파일이 깨지지 않게 옆 파일에 쓰고 바꿔 단다. 실패하면 던진다 */
+/** 배치를 쓴다. 실패하면 던진다 */
 export function saveDeskLayout(dir: string, layout: DeskLayout): void {
   const file = pickDataPathIn(dir, LAYOUT_FILE);
   mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify({ ...layout, slots: layout.slots.map((id) => id ?? null) }, null, 2)}\n`);
-  renameSync(temp, file);
+  writeDurableSync(file, `${JSON.stringify({ ...layout, slots: layout.slots.map((id) => id ?? null) }, null, 2)}\n`);
 }

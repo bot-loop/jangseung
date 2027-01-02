@@ -43,4 +43,12 @@ describe('model observations', () => {
 
     expect(observations()).toEqual([{ modelId: 'good', passed: false, latencyMs: 500, costUsd: 0.01 }]);
   });
+
+  it('깨진 기록은 새로 쓰기 전에 옆으로 옮겨 둔다', () => {
+    const file = isolatedFile();
+    writeFileSync(file, '[{"modelId":"good","passed":true,"latencyMs":5');
+    recordObservation({ modelId: 'next', passed: true, latencyMs: 1 });
+    expect(readFileSync(`${file}.broken`, 'utf8')).toBe('[{"modelId":"good","passed":true,"latencyMs":5');
+    expect(observations()).toEqual([{ modelId: 'next', passed: true, latencyMs: 1 }]);
+  });
 });

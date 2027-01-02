@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
-import { lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { writeDurable } from '@jangseung/spec/durable-write';
 
 /**
  * 내 폴더 세션이 만들 때 잰 사용자 폴더의 실제 경로를 세션 상태 폴더의 체크포인트 저장소(`.git/`) 안 작은 파일에 남긴다(#1885). Rust 엔진도 같은 파일·같은 형식으로 쓰고 읽는다(`crates/jangseung-server/src/engine/local_folder_pin.rs`, #1903): 읽기 규칙을 바꾸면 양쪽을 함께 바꾼다. 스냅샷 스키마는 바꾸지 않고, 상태 폴더 바깥 목록에 새 파일이 보이지 않아 Rust 기준 사진도 그대로다.
@@ -13,17 +13,9 @@ export async function measureRealFolder(workDir: string): Promise<string | null>
   return realpath(workDir).then((real) => (path.isAbsolute(real) ? real : null), () => null);
 }
 
-/** 임시 파일에 쓴 뒤 rename한다(0600). 쓰지 못하면 던진다 */
+/** 0600으로 쓴다. 쓰지 못하면 던진다 */
 export async function writePinnedFolder(stateDir: string, real: string): Promise<void> {
-  const target = path.join(stateDir, PINNED_FOLDER_FILE);
-  const temp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    await writeFile(temp, real, { mode: 0o600, flag: 'wx' });
-    await rename(temp, target);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => {});
-    throw error;
-  }
+  await writeDurable(path.join(stateDir, PINNED_FOLDER_FILE), real, { mode: 0o600 });
 }
 
 /**

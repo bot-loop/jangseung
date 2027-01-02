@@ -4,10 +4,11 @@
  *
  * 읽을 때는 fail closed다(agent-tty/model-file.ts와 같은 규칙): 링크·FIFO 같은 특수 파일·다른 사용자의 파일·
  * 그룹/다른 사용자 권한이 있는 파일·상한을 넘는 파일은 열지 않고 알림만 낸다(desk는 멈추지 않는다).
- * 쓸 때는 같은 폴더의 임시 파일에 600으로 쓰고 바꿔 단다(쓰다 끊겨도 앞 파일이 깨지지 않는다)
+ * 우리 파일인데 깨졌으면 옆으로 옮겨 다음 저장이 덮지 않게 한다. 쓸 때는 600으로 새로 써서 바꿔 단다(목적지가 링크면 링크 자체를 갈아 끼운다)
  */
 import { pickDataPathIn } from '@jangseung/spec/data-dirs';
-import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { setAsideBroken, writeDurableSync } from '@jangseung/spec/durable-write';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const DRAFT_FILE = 'desk-drafts.json';
@@ -39,6 +40,14 @@ export function createDraftStore(dir: string): DeskDraftStore {
 
 export function loadDrafts(file: string): { drafts: Drafts; warning?: string } {
   const none = (reason: string) => ({ drafts: new Map<string, string>(), warning: `쓰던 글 임시 저장 파일을 읽지 않았습니다(${reason}): ${file}` });
+  const broken = (reason: string) => {
+    const read = none(reason);
+    try {
+      return { ...read, warning: `${read.warning}. ${setAsideBroken(file)}으로 옮겨 두었습니다` };
+    } catch {
+      return { ...read, warning: `${read.warning}. 옮겨 두지 못해 다음 저장이 덮어씁니다` };
+    }
+  };
   let fd: number;
   try {
     // O_NOFOLLOW: 마지막 조각이 링크면 열지 않는다. O_NONBLOCK: FIFO에서 열기가 멈추지 않게 한다(종류는 아래 fstat에서 거절한다)
@@ -68,10 +77,10 @@ export function loadDrafts(file: string): { drafts: Drafts; warning?: string } {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return none('JSON이 아닙니다');
+    return broken('JSON이 아닙니다');
   }
   const body = (parsed as { drafts?: unknown } | null)?.drafts;
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return none('꼴이 맞지 않습니다');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return broken('꼴이 맞지 않습니다');
   const drafts: Drafts = new Map();
   for (const [key, text] of Object.entries(body)) {
     if (key.length === 0 || key.length > MAX_KEY_LENGTH || typeof text !== 'string' || text === '' || !draftFits(text)) continue;
@@ -95,40 +104,5 @@ export function saveDrafts(dir: string, drafts: ReadonlyMap<string, string>): vo
     return;
   }
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  // wx(O_EXCL)는 이미 있는 파일·링크 위에 쓰지 않는다. 앞 시도가 남긴 임시 파일은 치우고 한 번 더 한다
-  const open = (): number => openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  let fd: number;
-  try {
-    fd = open();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    unlinkSync(temp);
-    fd = open();
-  }
-  try {
-    // umask가 권한을 깎지 못하게 하는 것이 아니라(깎기만 한다), 넓어지지 않게 확실히 600으로 맞춘다
-    fchmodSync(fd, 0o600);
-    writeSync(fd, `${JSON.stringify({ version: 1, drafts: Object.fromEntries(kept) })}\n`);
-  } catch (error) {
-    closeSync(fd);
-    try {
-      unlinkSync(temp);
-    } catch {
-      // 지우지 못한 임시 파일은 다음 저장이 치운다
-    }
-    throw error;
-  }
-  closeSync(fd);
-  // 같은 폴더 안의 바꿔 달기: 목적지가 링크여도 링크 자체를 갈아 끼우고 그 너머는 건드리지 않는다
-  try {
-    renameSync(temp, file);
-  } catch (error) {
-    try {
-      unlinkSync(temp);
-    } catch {
-      // 다음 저장이 치운다
-    }
-    throw error;
-  }
+  writeDurableSync(file, `${JSON.stringify({ version: 1, drafts: Object.fromEntries(kept) })}\n`, { mode: 0o600 });
 }

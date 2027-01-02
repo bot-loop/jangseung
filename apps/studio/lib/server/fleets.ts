@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { FleetCandidate, FleetMemberStatus, FleetMemberView, FleetView } from '@/lib/fleet-types';
@@ -16,6 +16,7 @@ import { createStartGate, FIRST_CANCELLED_NOTE, WAIT_FIRST_RESPONSE_NOTE, type S
 import { runTerminalTask, terminalLaneDriver, type TerminalTaskDeps } from './terminal-lane';
 import { readEnv } from '@jangseung/spec/env';
 import { pickCachePath } from '@jangseung/spec/data-dirs';
+import { writeDurableSync } from '@jangseung/spec/durable-write';
 
 const MAX_MEMBERS = 4;
 const MAX_REQUEST = 20_000;
@@ -475,10 +476,7 @@ function ensureLoaded(): void {
 function persist(fleet: FleetView): void {
   const directory = root();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = path.join(directory, `${fleet.id}.json`);
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(fleet, null, 2), { mode: 0o600 });
-  renameSync(temp, file);
+  writeDurableSync(path.join(directory, `${fleet.id}.json`), JSON.stringify(fleet, null, 2), { mode: 0o600 });
 }
 
 function root(): string {

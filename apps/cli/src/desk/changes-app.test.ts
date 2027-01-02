@@ -156,6 +156,22 @@ describe('지금 변경 화면(#924)', () => {
     expect(ctx.commentStore.saved.a![1]).toMatchObject({ file: 'api/Order.java', line: 2, side: 'new', text: '이름을 amount로' });
   });
 
+  it('저장하면서 깨진 의견 파일을 옮겼으면 화면에 알린다', async () => {
+    const ctx = setup();
+    const save = ctx.commentStore.save;
+    ctx.commentStore.save = (id, comments) => (save(id, comments), '의견 파일이 깨져 옮겼습니다');
+    ctx.io.type('\x02d');
+    await tick();
+    ctx.io.type('\r');
+    for (let at = 0; at < 3; at += 1) ctx.io.type('\x1b[B');
+    ctx.io.type('c');
+    ctx.io.type('새 의견');
+    ctx.io.type('\r');
+    await tick();
+    expect(ctx.commentStore.saved.a).toHaveLength(1);
+    expect(screenText(ctx.io)).toContain('의견 파일이 깨져 옮겼습니다');
+  });
+
   it('S는 화면을 닫고 세션을 칸에 연 뒤 묶은 의견을 줄바꿈으로 보내지 않고 넣는다', async () => {
     const open: DeskComment = { id: 'c1', file: 'api/Order.java', line: 2, side: 'new', code: '  int total;', text: '이름을 amount로', createdAt: '2026-10-25T00:00:00Z' };
     const ctx = setup({ comments: { a: [open] } });

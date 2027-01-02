@@ -3,9 +3,9 @@
  * 폴더에 studio.yaml이 없으면 project-detect가 제안한 파일을 폴더에 쓰고, git 저장소면 `.git/info/exclude`로 추적에서 뺀다
  * (저장소의 기록·상태는 바뀌지 않는다). 개인 PC 전용이다 — 서버가 아무 경로나 읽고 쓰게 되므로 로컬 폴더를 허용한 모드에서만 쓴다.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { appendFile, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, lstat, mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pickDataPath } from '@jangseung/spec/data-dirs';
@@ -14,6 +14,7 @@ import { StudioError } from './errors';
 import { detectProject, GENERATED_COMPOSE, GENERATED_DOCKERFILE, generateFiles, SPEC_FILE, withWorkspace, type GeneratedFile, type ProjectDetection } from './project-detect';
 import { writeServiceSelection } from './service-selection';
 import { readEnv } from '@jangseung/spec/env';
+import { writeDurable } from '@jangseung/spec/durable-write';
 
 export interface RegisteredProject {
   id: string;
@@ -93,14 +94,7 @@ async function updateRegistry(file: string, change: (projects: unknown[]) => Pro
 
 async function writeRegistry(data: { version: 1; projects: unknown[] }, file: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, `${JSON.stringify(data, null, 2)}\n`);
-    await rename(temporary, file);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
+  await writeDurable(file, `${JSON.stringify(data, null, 2)}\n`);
 }
 
 function sha256(content: string): string {

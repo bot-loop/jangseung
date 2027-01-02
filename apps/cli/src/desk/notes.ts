@@ -9,9 +9,10 @@ import { redactCredentials } from '@jangseung/agent';
 import { MIN_SECRET_LENGTH, parseDotenv, Redactor, stripAnsi } from '@jangseung/sandbox';
 import { redactCredentialShapes, redactCutShapes, redactPrivateKeys } from '@jangseung/sandbox/credential-shapes';
 import { pickDataPathIn } from '@jangseung/spec/data-dirs';
+import { writeDurableSync } from '@jangseung/spec/durable-write';
 import { readEnv } from '@jangseung/spec/env';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, hostname, userInfo } from 'node:os';
 import path, { isAbsolute, resolve } from 'node:path';
 import type { DeskState } from './keys';
@@ -389,22 +390,7 @@ export function createNoteStore(configDir: string): DeskNoteStore {
       const id = newId(new Date(note.createdAt));
       const body = `${JSON.stringify({ ...note, id }, null, 2)}\n`;
       if (Buffer.byteLength(body) > MAX_NOTE_BYTES) throw new Error('메모가 너무 큽니다');
-      const temp = path.join(dir, `.${id}.tmp`);
-      const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-      try {
-        fchmodSync(fd, 0o600);
-        writeFileSync(fd, body);
-        renameSync(temp, path.join(dir, `${id}.json`));
-      } catch (error) {
-        try {
-          unlinkSync(temp);
-        } catch {
-          // 이미 옮겼거나 지울 수 없다
-        }
-        throw error;
-      } finally {
-        closeSync(fd);
-      }
+      writeDurableSync(path.join(dir, `${id}.json`), body, { mode: 0o600 });
       return id;
     },
   };

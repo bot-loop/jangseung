@@ -22,6 +22,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { readEnv } from '@jangseung/spec/env';
+import { syncContent } from '@jangseung/spec/durable-write';
 
 export type TrustResult = { ok: true; changed: boolean } | { ok: false; reason: string; /** 설정 파일이 없어서 못 쓴 경우 */ missing?: true };
 
@@ -278,6 +279,8 @@ async function rewriteConfig(file: string, options: TrustOptions, mutate: (proje
       try {
         await out.writeFile(serialize(config));
         await out.chmod(before.mode);
+        // 이 파일은 claude의 로그인과 설정이 든 사용자의 것이다. 이름을 바꾸기 전에 내용을 디스크에 내린다(ADR-388)
+        await syncContent(out);
       } finally {
         await out.close();
       }

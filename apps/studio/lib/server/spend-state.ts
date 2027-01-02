@@ -10,9 +10,10 @@
  *    단가가 없으면 비용을 지어내지 않고 "단가 없음"으로 둔다. 그런 줄이 하나라도 있으면 합계 비용도 내지 않는다.
  */
 import { copyFileSync, readFileSync } from 'node:fs';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentUsage } from '@jangseung/agent';
+import { writeDurable } from '@jangseung/spec/durable-write';
 import { estimateCostUsd, matchTokenPrices } from '../token-types';
 import type { TokenPricing } from './token-report';
 import { usageStateDir } from './usage-state';
@@ -235,9 +236,7 @@ export function createSpendStore(dir: string, options: { flushMs?: number } = {}
     }
     const run = async () => {
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-      await writeFile(temp, JSON.stringify(snapshot), { mode: 0o600 });
-      await rename(temp, file);
+      await writeDurable(file, JSON.stringify(snapshot), { mode: 0o600 });
     };
     writing = writing.then(run, run).catch((error: unknown) => {
       console.error('[b-studio] 날마다의 토큰 기록을 쓰지 못했습니다', error);

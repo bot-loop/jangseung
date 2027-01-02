@@ -7,7 +7,8 @@
  * - 쓰기 직전에 다시 읽어 탭 단위로 합친다. 이 desk가 바꾼 탭은 이 desk의 것, 아니면 파일의 것이다
  */
 import { pickDataPathIn } from '@jangseung/spec/data-dirs';
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { setAsideBroken, writeDurableSync } from '@jangseung/spec/durable-write';
+import { copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { DeskLayout } from './config';
 import { gridFor, leafCount, MAX_PANES, presetFor, presetOf, PRESET_GRIDS, type PaneGrid, type PaneLayout } from './screen';
@@ -184,10 +185,7 @@ export function createTabsStore(dir: string, layoutFile: LayoutFile): DeskTabsSt
   let baseOrder: string[] = [];
   let baseLast: LastTab[] = [];
 
-  const aside = () => {
-    const path = file();
-    renameSync(path, `${path}.broken`);
-  };
+  const aside = () => setAsideBroken(file());
   /** 버리는 탭이 있으면 저장이 덮기 전에 원래 내용을 남긴다 */
   const keepCopy = () => {
     const path = file();
@@ -316,10 +314,7 @@ export function createTabsStore(dir: string, layoutFile: LayoutFile): DeskTabsSt
       };
       const path = file();
       mkdirSync(dirname(path), { recursive: true });
-      const temp = `${path}.${process.pid}.tmp`;
-      writeFileSync(temp, `${JSON.stringify({ ...content, tabs: content.tabs.map((tab) => ({ ...tab, slots: tab.slots.map((id) => id ?? null) })) }, null, 2)}\n`, { mode: 0o600 });
-      chmodSync(temp, 0o600);
-      renameSync(temp, path);
+      writeDurableSync(path, `${JSON.stringify({ ...content, tabs: content.tabs.map((tab) => ({ ...tab, slots: tab.slots.map((id) => id ?? null) })) }, null, 2)}\n`, { mode: 0o600 });
       seen = content;
       for (const tab of merged.tabs) inFile.add(tab.id);
       dirty.clear();

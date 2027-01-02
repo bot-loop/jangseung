@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { writeDurableSync } from '@jangseung/spec/durable-write';
 import { localTokenPath } from './local-token';
 import type { DraftSeal } from './session-terminal-draft';
 
@@ -30,10 +31,7 @@ export function draftSealKey(env: Record<string, string | undefined> = process.e
   let key = readKey(file);
   if (!key) {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const staged = `${file}.${randomBytes(8).toString('hex')}.tmp`;
-    writeFileSync(staged, `${randomBytes(32).toString('hex')}\n`, { mode: 0o600, flag: 'wx' });
-    renameSync(staged, file);
-    chmodSync(file, 0o600);
+    writeDurableSync(file, `${randomBytes(32).toString('hex')}\n`, { mode: 0o600 });
     key = readKey(file);
     if (!key) throw new Error('쓰다 만 글의 열쇠를 만들지 못했습니다');
   }

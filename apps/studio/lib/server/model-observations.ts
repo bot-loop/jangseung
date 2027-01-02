@@ -1,21 +1,26 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ModelObservation } from '@jangseung/agent';
 import { readEnv } from '@jangseung/spec/env';
 import { pickCachePath } from '@jangseung/spec/data-dirs';
+import { setAsideBroken, writeDurableSync } from '@jangseung/spec/durable-write';
 
 const LIMIT = 5_000;
 
 export function observations(): ModelObservation[] {
+  return read().kept;
+}
+
+function read(): { kept: ModelObservation[]; broken?: true } {
   try {
     const parsed: unknown = JSON.parse(readFileSync(filePath(), 'utf8'));
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(valid).slice(-LIMIT);
+    if (!Array.isArray(parsed)) return { kept: [], broken: true };
+    return { kept: parsed.filter(valid).slice(-LIMIT) };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kept: [] };
     console.error('[b-studio] 모델 실측 기록을 읽지 못했습니다', error);
-    return [];
+    return { kept: [], broken: true };
   }
 }
 
@@ -23,10 +28,9 @@ export function recordObservation(observation: ModelObservation): void {
   if (!valid(observation)) throw new Error('모델 실측값이 올바르지 않습니다');
   const file = filePath();
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const next = [...observations(), observation].slice(-LIMIT);
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
-  renameSync(temp, file);
+  const { kept, broken } = read();
+  if (broken) setAsideBroken(file);
+  writeDurableSync(file, JSON.stringify([...kept, observation].slice(-LIMIT), null, 2), { mode: 0o600 });
 }
 
 function filePath(): string {
